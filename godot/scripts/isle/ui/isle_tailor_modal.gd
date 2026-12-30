@@ -24,6 +24,7 @@ const McSkinImporter = preload("res://scripts/voxel_character/voxel_mc_skin_impo
 signal shop_checkout_requested(cart: Array)
 signal boutique_checkout_requested(cart: Array, equipped: Dictionary, equipped_variant: Dictionary, wear_now: bool)
 signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary, worn_design: Dictionary)
+signal wardrobe_lock_toggled(scope: String, slot: String)
 signal open_studio_requested()
 signal closed()
 
@@ -139,6 +140,8 @@ var _pag_bar_rect: Rect2 = Rect2()
 var _page_prev_rect: Rect2 = Rect2()
 var _page_next_rect: Rect2 = Rect2()
 var _undo_rect: Rect2 = Rect2()
+var _lock_slot_rect: Rect2 = Rect2()
+var _lock_outfit_rect: Rect2 = Rect2()
 var _secondary_cta_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
 
@@ -440,6 +443,12 @@ func get_layout_audit() -> Dictionary:
 	if _decal_clear_rect.has_area():
 		rects.append(_decal_clear_rect)
 		interactive.append(_decal_clear_rect)
+	if _lock_slot_rect.has_area():
+		rects.append(_lock_slot_rect)
+		interactive.append(_lock_slot_rect)
+	if _lock_outfit_rect.has_area():
+		rects.append(_lock_outfit_rect)
+		interactive.append(_lock_outfit_rect)
 	if _secondary_cta_rect.has_area():
 		rects.append(_secondary_cta_rect)
 		interactive.append(_secondary_cta_rect)
@@ -973,12 +982,18 @@ func _compute_layout() -> void:
 		_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
 		_secondary_cta_rect = Rect2(_cta_rect.position.x - sec_w - 6.0, foot_y, sec_w, foot_h)
 		_undo_rect = Rect2(_secondary_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
+		_lock_slot_rect = Rect2()
+		_lock_outfit_rect = Rect2()
 	else:
 		var cta_w := 116.0 if _is_compact else 132.0
 		var undo_w := foot_h + M.SP_4
 		_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
 		_secondary_cta_rect = Rect2()
 		_undo_rect = Rect2(_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
+		var lk_w := 56.0 if _is_compact else 68.0
+		var lk_gap := 4.0 if _is_compact else 6.0
+		_lock_slot_rect = Rect2(roundf(px + pad), foot_y, lk_w, foot_h)
+		_lock_outfit_rect = Rect2(roundf(_lock_slot_rect.end.x + lk_gap), foot_y, lk_w, foot_h)
 
 	if _decal_popup_open:
 		_layout_decal_popup(right_x, grid_top, right_w, _body_rect.end.y - grid_top - 6.0)
@@ -1050,6 +1065,10 @@ func _collect_hit_rects() -> Dictionary:
 		hits["decal_btn"] = _decal_btn_rect
 	if _decal_clear_rect.has_area():
 		hits["decal_clear"] = _decal_clear_rect
+	if _lock_slot_rect.has_area():
+		hits["lock_slot"] = _lock_slot_rect
+	if _lock_outfit_rect.has_area():
+		hits["lock_outfit"] = _lock_outfit_rect
 	if _secondary_cta_rect.has_area():
 		hits["sec_cta"] = _secondary_cta_rect
 	for ti in range(_tab_rects.size()):
@@ -1310,6 +1329,20 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
+		if mode == "wardrobe" and _lock_slot_rect.has_area() and _lock_slot_rect.has_point(mp):
+			var lock_sl := _active_slot()
+			_focus_edit_slot = lock_sl
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			wardrobe_lock_toggled.emit("slot", lock_sl)
+			queue_redraw()
+			accept_event()
+			return
+		if mode == "wardrobe" and _lock_outfit_rect.has_area() and _lock_outfit_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			wardrobe_lock_toggled.emit("outfit", "")
+			queue_redraw()
+			accept_event()
+			return
 		for c in _card_rects:
 			if (c["rect"] as Rect2).has_point(mp):
 				var it := c["item"] as Dictionary
@@ -1493,9 +1526,20 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _secondary_cta_rect, "package" if can_pay else "", "收入衣柜", "normal" if can_pay else "locked", can_pay and _kstate.is_pressed("sec_cta"), can_pay and _kstate.is_hovered("sec_cta"))
 		M.draw_icon_keycap(self, _cta_rect, "check" if can_pay else "", "换上买下", "coral" if can_pay else "locked", can_pay and _kstate.is_pressed("cta"), can_pay and _kstate.is_hovered("cta"))
 	else:
+		var act_lock_sl := _active_slot()
+		var is_sl_locked := closet != null and bool(closet.locked_slots.get(act_lock_sl, false))
+		var is_all_locked := closet != null and bool(closet.outfit_locked)
+		if _lock_slot_rect.has_area():
+			var sl_lbl := "锁部" if _is_compact else ("锁" + String(SLOT_BADGE_ZH.get(act_lock_sl, "部位")))
+			M.draw_icon_keycap(self, _lock_slot_rect, "lock", sl_lbl, "mint" if is_sl_locked else "normal", _kstate.is_pressed("lock_slot"), _kstate.is_hovered("lock_slot") or is_sl_locked)
+		if _lock_outfit_rect.has_area():
+			var all_lbl := "整套" if _is_compact else "锁整套"
+			M.draw_icon_keycap(self, _lock_outfit_rect, "lock", all_lbl, "mint" if is_all_locked else "normal", _kstate.is_pressed("lock_outfit"), _kstate.is_hovered("lock_outfit") or is_all_locked)
+		var st_x0 := (_lock_outfit_rect.end.x + 6.0) if _lock_outfit_rect.has_area() else (px + pad)
 		if not _status_msg.is_empty():
-			var st_w := maxf(48.0, _undo_rect.position.x - (px + pad) - 8.0)
-			M.draw_status_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, "ok", false)
+			var st_w := _undo_rect.position.x - st_x0 - 6.0
+			if st_w >= 48.0:
+				M.draw_status_pill(self, Rect2(st_x0, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, "ok", false)
 		M.draw_icon_keycap(self, _undo_rect, "undo", "", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
 		M.draw_icon_keycap(self, _cta_rect, "check", "换上穿搭", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
@@ -1507,6 +1551,13 @@ func _draw() -> void:
 				M.draw_key_hint(self, card.rect, card.item.get("name", "摘下"))
 		elif _kstate.is_hovered("undo"):
 			M.draw_key_hint(self, _undo_rect, "还原穿搭")
+		elif _kstate.is_hovered("lock_slot") and _lock_slot_rect.has_area():
+			var sl_h := _active_slot()
+			var sl_lk := closet != null and bool(closet.locked_slots.get(sl_h, false))
+			M.draw_key_hint(self, _lock_slot_rect, ("解锁" if sl_lk else "锁定") + String(SLOT_BADGE_ZH.get(sl_h, "部位")))
+		elif _kstate.is_hovered("lock_outfit") and _lock_outfit_rect.has_area():
+			var all_lk := closet != null and bool(closet.outfit_locked)
+			M.draw_key_hint(self, _lock_outfit_rect, "解锁整套" if all_lk else "锁定整套")
 		elif icon_tabs:
 			for i in _tab_rects.size():
 				if _kstate.is_hovered("tab_%d" % i):
@@ -1583,8 +1634,10 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 			continue
 		if icon_card and cur_worn_id == gid and mode == "wardrobe" and _status_msg.is_empty() and _tab_id != "all":
 			var label_y := M.text_baseline_y(_cta_rect.position.y, _cta_rect.size.y, 12)
-			var label_w := _undo_rect.position.x - _body_rect.position.x - M.SP_8
-			M.draw_text(self, f, Vector2(_body_rect.position.x, label_y), M.fit_text_px(String(it.name), label_w, 12), HORIZONTAL_ALIGNMENT_LEFT, label_w, 12, M.COL_INK_DEEP)
+			var label_x0 := (_lock_outfit_rect.end.x + 6.0) if _lock_outfit_rect.has_area() else _body_rect.position.x
+			var label_w := _undo_rect.position.x - label_x0 - M.SP_8
+			if label_w >= 40.0:
+				M.draw_text(self, f, Vector2(label_x0, label_y), M.fit_text_px(String(it.name), label_w, 12), HORIZONTAL_ALIGNMENT_LEFT, label_w, 12, M.COL_INK_DEEP)
 		var slot_dye := int(_draft_var.get(sl, _active_dye)) if is_worn else _active_dye
 		var thumb_dye := slot_dye if _can_use_dye_in_current_mode(gid, slot_dye) else _valid_dyes_for_garment(gid)[0]
 		var gtex := _get_garment_thumb(sl, gid, thumb_dye)

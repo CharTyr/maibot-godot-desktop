@@ -281,7 +281,7 @@ func _check_housekeeping() -> void:
 	var house := k.home.request_house_upgrade(k.onboarding, true, k.tile_map)
 	check(house.ok, "unlock real home storage", house)
 	var routine := k.hero_life.routine
-	check(routine.preference("喜欢阅读", "read") > 0 and routine.preference("不喜欢阅读", "read") < 0 and routine.preference("以前读过书", "read") == 0, "explicit preferences only")
+	check(routine.preference({"hobbies": ["阅读"]}, "read") > 0 and routine.preference({"hobbies": ["音乐"]}, "read") == 0 and routine.preference(null, "read") == 0, "explicit preferences only")
 	k.diy.unlock_chef_recipes(k.db)
 	k.pockets.add_item("crop_potato", 1)
 	k.pockets.add_item("crop_potato", 1, -1, "", {"gift_from": "starter_uchi"})

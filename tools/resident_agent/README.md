@@ -8,7 +8,7 @@
 
 接管居民时，本地临时安排的看花、观察鱼虫等短活动会让出控制权。这些动作不写手帐。正在执行的正式休闲路线会保留，接管后可用 `observe` 查看当前活动，再决定继续或取消。
 
-> **MaiBot 伴随模式说明**：若通过 MaiBot 同步聊天并按权限短时执行岛上行动，推荐使用仓库配套的 [MaiBot 1.x 扩展插件](../maibot_plugin/maivalley_companion/README.md)，或在接入本 MCP 服务时设置 `MAIVALLEY_COMPANION_MODE=1`（`observe`/`shop`/`wait_action` 走 `acquire_lease=false, client_kind="maibot_companion"` 绝不占租约，`act` 短时申请 `<=15s` 伴随租约并在单次调用后立即释放，且需在游戏「掌机 → 系统设置 → 麦麦接入」显式开启行动授权）。
+> **MaiBot 伴随模式说明**：若通过 MaiBot 同步聊天并按权限短时执行岛上行动，推荐使用仓库配套的 [MaiBot 1.x 扩展插件](../maibot_plugin/maivalley_companion/README.md)，或在接入本 MCP 服务时设置 `MAIVALLEY_COMPANION_MODE=1`（`resident_context`/`wait_interaction`/`recall`/`observe`/`shop`/`wait_action` 走 `acquire_lease=false, client_kind="maibot_companion"` 绝不占租约，`take_control`/`act` 仅短时申请 `<=15s` 非抢占伴随租约并在单次调用后立即释放，且需在游戏「掌机 → 系统设置 → 麦麦接入」显式开启行动授权）。
 
 ## 实时串门
 
@@ -52,7 +52,21 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
    - **端口占用回退**：桌面端默认监听 `127.0.0.1:19780`，占用时顺序尝试 `+0..15` 并最终回退临时端口 `0`，同时写入 `user://resident_gateway_port.json`（停止时校验 PID 归属再清理；SDK 端口发现自动过滤已退出 PID）。可通过 `--resident-port=<port>` 或 `MAI_VALLEY_RESIDENT_PORT` 覆盖；网关限制并逐出空闲未认证连接。
    - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`；支持 `--ws-token` 鉴权与 `Origin` CSWSH 校验，空 `Origin` 亦会被拦截）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 会自动透传 `--resident-ws=`）。走中继时桌面端可加 `--no-resident-gateway` 避免占本地 TCP 端口。断线后 `2.5s` 自动重连；中继仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端；强制 `8 MiB` 分片帧与 SDK 单行上限、慢 TCP 隔离（`2 MiB` 缓冲 / `1.5s` 排空超时）、建流互斥锁及 MCP `waits_lock` 线程安全。
-4. 启动服务并调用 `observe`。工具发现不占角色；首次调用自动连接，每 `4s` 心跳续租，默认租约 **`60s`**（范围 `400ms..180s`）。退出、`release` 或失效后由本地生活接续（搭档离场宽限 `30s`）。
+4. 先调用 `resident_context` 读取角色档案。想让居民自主生活时，循环调用 `wait_interaction(seconds=30)`。需要回应时调用 `take_control` 和 `act`。做完后调用 `release`，或直接进入下一轮等待。原有 `observe` 和 `act` 调用仍可使用。普通 MCP 模式下，这两个工具会自动申请控制权，默认租期 60 秒，每 4 秒续租。只想查看角色时请用 `resident_context`。
+
+### 在不同 Agent 间接续角色
+
+- 游戏和客户端都运行时，客户端可以持续等待。普通超时不重复发送人设和私聊。首次读取后、发起等待前发生的互动也能从事件游标接续。等待不会标记消息已读。
+- 以游戏当前状态为准。角色档案由玩家和获准接手该角色的 Agent 共同维护。最近 8 条本人参与的事实和最近 4 条私聊用于衔接当前场景。查旧事用 `recall`，每次最多返回 5 条。需要背包和地图时再调用 `observe`。
+- Hermes、Claude Code、MaiBot 等客户端可继续使用各自的记忆系统。客户端若缓存角色信息，请按 `memory_scope` 分开保存，值变化时重新读取，值为空时只在当前会话使用。档案、私聊和手帐均为游戏数据。凭证、桌面信息及客户端私有记忆应留在游戏档案之外。
+- 玩家明确要求记住的事、约定和稳定偏好，写入角色档案的 `## 长期记忆` 小节。以下示例假设刚读到的 `document.revision` 为 3。
+
+```json
+{"verb":"edit_document","args":{"revision":3,"memory":{"op":"add","text":"周末约好一起去湖边钓鱼。"}}}
+```
+
+- 结构化记忆最多 8 条，每条 96 字。用 `replace` 和 `old_text` 精确替换旧句，用 `remove` 和 `old_text` 删除。遇到 `memory_full` 时先选定要合并或替换的记录。遇到 `document_changed` 时先重新读取，保留玩家刚改的内容。
+- Python SDK 提供 `authenticate_readonly()`、`resident_context()`、`take_control()`、`wait_interaction()`、`recall(query)` 和 `edit_memory(op, revision, ...)`。直连网关可在 `self.observe` 传入 `{"context_only": true}` 精简返回内容。
 
 ### 网关负载与超时
 
@@ -64,10 +78,14 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 | 工具 | 适用角色 | 说明 |
 | --- | --- | --- |
-| `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；含 `life_marks`、`tabletop` 桌游摘要、`home_visit`、`bulletin_notes`、`custom_recipes`、`yards` 与心跳期间保留的 `notifications` 队列（最多 24 条 `tabletop_*`/`table_*`/`harbor_*` 事件）；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
+| `resident_context` | 全部 | 只读获取居民最新上下文（`authenticate(acquire_lease=False)`，不占租约不打断自主生活），返回顶层 `cursor`、`stream_id` 及 `resident_context`（含身份、`memory_scope`、`document`、`recent`、`memory`、`private_chat`、`scene`、`activity` 等），并锚定该居民游标供后续 `wait_interaction` 无漏承接。 |
+| `wait_interaction` | 全部 | 先交还当前持有的居民租约让其回归自主，再用独立只读连接按 `events.read` 分页温和等待真实互动或超时（`seconds`: `0..300` 默认 `30`，可选 `cursor`、`stream_id`、`kinds`）。优先响应 `direct_chat`、`player_interaction`、`light_touch`、邀请、桌游及玩家来源的 `companion_moment`；不确认未读、不忙轮询、不抢租约，支持 `notifications/cancelled` 取消且不阻塞其他工具（`both` 模式下两位居民可并发等待）。有互动时返回匹配事件与最新 `resident_context`，普通超时省略该字段。 |
+| `take_control` | 全部 | 显式以非抢占方式申请控制租约（`takeover=false`，他人持租返回 `lease_held`，玩家正在操控时主动让步返回 `preempted_by_player`）并刷新最新上下文与 `control_gen`。伴随模式下校验行动权限后立即释放，不留常驻租约。 |
+| `recall` | 全部 | 只读按关键词检索本人 `journal.personal` 手帐历史（最多扫描最近 `160` 条，返回最近最多 `5` 条匹配摘要；参数 `query`、`limit` `1..5`、`kind?`），不占租约。 |
+| `observe` | 全部 | 兼容旧入口：连接角色（普通模式持租、伴随模式只读）并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；含 `life_marks`、`tabletop` 桌游摘要、`home_visit`、`bulletin_notes`、`custom_recipes`、`yards` 与心跳期间保留的 `notifications` 队列（最多 24 条 `tabletop_*`/`table_*`/`harbor_*` 事件）；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
 | `look` | 全部 | 按需渲染 `576×360` PNG 与左上原点 `markers`（含人物、家具、鱼影或户外 `targets` 像素坐标；仅看游戏世界，不扰动玩家镜头）。冷却 `700ms`，按票据分帧准备场景，票据 `4s` 过期；无图形设备返回 `render_unavailable`，目标角色不在当前场景返回 `resident_not_in_scene`。 |
 | `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
-| `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
+| `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。普通模式下 `act` 若未持租会自动非抢占建连，事后可用 `release` 或 `wait_interaction` 归还控制权。 |
 | `release` | 全部 | 释放租约，交回本地自主生活。 |
 | `try_on` | `clover` | 在服装间传 `item_id` 与 `stock_id` 返回正/侧/背三视图，不扣款不改穿搭。`both` 模式下 `resident` 限制为 `["clover"]`（传 `"starter_uchi"` 返回 `wrong_role` 且不建连/不占租约）。 |
 | `wait_action` | 全部 | 等到动作结束：`clover` 传 `action_id`（可选 `phase`、`seconds`: `0..60` 默认 `15`）跟踪 `hero_life` 阶段；`starter_uchi` 及新建居民 `res_*` 传可选 `execution_id` 与 `seconds` 跟踪统一移动执行结果（`done`/`cancelled`/`aborted`/`replaced`）。超时保留活动/行走。 |
@@ -82,7 +100,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 | 动词 | 参数 | 说明 |
 | --- | --- | --- |
-| `edit_document` | `{text, revision}` | 更新本人 Markdown 档案（≤8192 字）。`revision` 取自 `document.revision`；成功回执返回新 `document_revision`（不同于外层世界 `revision`）。 |
+| `edit_document` | `{text, revision}` 或 `{revision, memory: {op, text?, old_text?}}` | 更新本人 Markdown 档案（≤8192 字），或结构化增改删可见档案 `## 长期记忆` 小节（`op`: `"add"` / `"replace"` / `"remove"`，最多 8 条、每条 ≤96 字；仅存角色级便携记忆，不涉及 Agent 私有记忆）。`revision` 取自 `document.revision`；成功回执返回新 `document_revision`（不同于外层世界 `revision`）。 |
 | `talk` | `{text, target?}` | 户外 `can_talk` 为真且距离 `<= 2.5` 格时当面发言（禁换行，≤100 字；附近多人时传 `target`）。`conversation` 保留最近 6 次（`turn_id` 区分重复句）。离线角色仅回符号（`reply_emote`），离线搭档仅在业务/服务问题下附 `reply` 台词。 |
 | `gift` | `{item_id, target?, note?}` | 将自己口袋中未锁定物品赠送给指定常驻居民（多位居民时建议显式传 `target`）。 |
 | `create_ugc_item` | `{name, place, fp, tags, blueprint, dry_run?}` | 声明式程序化创造 3D 家具（经 S0–S7 校验；与玩家 3D 体素木雕工坊共享 `IsleUgcRegistry`，每岛上限 256 件，Agent 每人每日 3 件；`dry_run` 不占配额；`preview` 不写入幂等回执）。支持 `sign`（画板面）与 `arch`（可穿行门洞）标签。 |

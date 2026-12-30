@@ -148,7 +148,9 @@ func advance(k: Node, seconds: float, loading := false, actor_cid := HERO) -> Di
 
 
 static func protected(item: Dictionary) -> bool:
-	var meta: Dictionary = item.get("meta", {})
+	if bool(item.get("locked", false)):
+		return true
+	var meta: Dictionary = item.get("meta", {}) if (item.get("meta") is Dictionary) else {}
 	return meta.get("protected", false) or meta.has("gift_from") or meta.get("locked", false) or meta.get("keepsake", false)
 
 

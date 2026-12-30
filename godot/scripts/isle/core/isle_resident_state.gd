@@ -10,6 +10,7 @@ const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
 const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleToolRingScript = preload("res://scripts/isle/player/isle_tool_ring.gd")
 const IsleResidentBodyScript = preload("res://scripts/isle/core/isle_resident_body.gd")
+const IsleResidentTraitsScript = preload("res://scripts/isle/core/isle_resident_traits.gd")
 const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 
 const VALID_ROLES := ["hero", "manager", "resident"]
@@ -35,6 +36,12 @@ var closet: IsleClosetScript
 var tool_ring: IsleToolRingScript
 var body: IsleResidentBodyScript
 var document: Dictionary = {}
+var traits: Array = []
+var hobbies: Array = []
+var duties: Array = []
+var chronotype: String = IsleResidentTraitsScript.DEFAULT_CHRONOTYPE
+var last_auto_shop_day: int = -1
+var last_auto_decor_day: int = -1
 
 var _db: IsleContentDBScript
 var _import_errors: Array[String] = []
@@ -73,7 +80,31 @@ func reset_fresh(_seed: int = 0) -> void:
 	tool_ring.reset_fresh(0)
 	body.reset_fresh(0)
 	document = {}
+	traits = []
+	hobbies = []
+	duties = []
+	chronotype = IsleResidentTraitsScript.DEFAULT_CHRONOTYPE
+	last_auto_shop_day = -1
+	last_auto_decor_day = -1
 	_import_errors.clear()
+
+
+func set_personality_profile(p_traits: Array, p_hobbies: Array, p_chronotype: String, p_duties: Variant = null) -> Dictionary:
+	var errs := IsleResidentTraitsScript.validate_all(p_traits, p_hobbies, p_chronotype, p_duties)
+	if not errs.is_empty():
+		return {"ok": false, "reason": errs[0], "errors": errs}
+	traits = IsleResidentTraitsScript.copy_clean_strings(p_traits)
+	hobbies = IsleResidentTraitsScript.copy_clean_strings(p_hobbies)
+	chronotype = p_chronotype
+	if p_duties != null:
+		duties = IsleResidentTraitsScript.copy_clean_strings(p_duties as Array)
+	return {
+		"ok": true,
+		"traits": traits.duplicate(),
+		"hobbies": hobbies.duplicate(),
+		"duties": duties.duplicate(),
+		"chronotype": chronotype,
+	}
 
 
 static func is_valid_char_id(raw: Variant) -> bool:
@@ -139,6 +170,18 @@ func export_state() -> Dictionary:
 		out["display_name"] = display_name
 		out["preset"] = preset
 		out["recipe"] = recipe.duplicate(true)
+	if not traits.is_empty():
+		out["traits"] = traits.duplicate()
+	if not hobbies.is_empty():
+		out["hobbies"] = hobbies.duplicate()
+	if not duties.is_empty():
+		out["duties"] = duties.duplicate()
+	if chronotype != IsleResidentTraitsScript.DEFAULT_CHRONOTYPE:
+		out["chronotype"] = chronotype
+	if last_auto_shop_day >= 0:
+		out["last_auto_shop_day"] = last_auto_shop_day
+	if last_auto_decor_day >= 0:
+		out["last_auto_decor_day"] = last_auto_decor_day
 	return out
 
 
@@ -330,6 +373,52 @@ func import_state(d: Dictionary) -> void:
 			else:
 				document = {"text": String(txt_v), "revision": rev_i}
 
+	if d.has("traits"):
+		var tr_errs := IsleResidentTraitsScript.validate_traits(d["traits"])
+		if not tr_errs.is_empty():
+			for te in tr_errs:
+				_import_errors.append(te)
+		else:
+			traits = IsleResidentTraitsScript.copy_clean_strings(d["traits"] as Array)
+
+	if d.has("hobbies"):
+		var hb_errs := IsleResidentTraitsScript.validate_hobbies(d["hobbies"])
+		if not hb_errs.is_empty():
+			for he in hb_errs:
+				_import_errors.append(he)
+		else:
+			hobbies = IsleResidentTraitsScript.copy_clean_strings(d["hobbies"] as Array)
+
+	if d.has("duties"):
+		var du_errs := IsleResidentTraitsScript.validate_duties(d["duties"])
+		if not du_errs.is_empty():
+			for de in du_errs:
+				_import_errors.append(de)
+		else:
+			duties = IsleResidentTraitsScript.copy_clean_strings(d["duties"] as Array)
+
+	if d.has("chronotype"):
+		var ch_errs := IsleResidentTraitsScript.validate_chronotype(d["chronotype"])
+		if not ch_errs.is_empty():
+			for ce in ch_errs:
+				_import_errors.append(ce)
+		else:
+			chronotype = String(d["chronotype"])
+
+	if d.has("last_auto_shop_day"):
+		var s_day_v: Variant = d["last_auto_shop_day"]
+		if not _is_valid_strict_int(s_day_v) or int(s_day_v) < -1:
+			_import_errors.append("invalid_last_auto_shop_day")
+		else:
+			last_auto_shop_day = int(s_day_v)
+
+	if d.has("last_auto_decor_day"):
+		var d_day_v: Variant = d["last_auto_decor_day"]
+		if not _is_valid_strict_int(d_day_v) or int(d_day_v) < -1:
+			_import_errors.append("invalid_last_auto_decor_day")
+		else:
+			last_auto_decor_day = int(d_day_v)
+
 
 func from_dict(d: Dictionary) -> void:
 	import_state(d)
@@ -374,6 +463,18 @@ func validate_state() -> Array[String]:
 		var rev_i := _parse_strict_positive_int(document.get("revision"))
 		if not (txt_v is String) or String(txt_v).length() > DOCUMENT_LIMIT or rev_i < 1:
 			errs.append("%s:invalid_document" % prefix)
+	for te in IsleResidentTraitsScript.validate_traits(traits):
+		errs.append("%s:%s" % [prefix, te])
+	for he in IsleResidentTraitsScript.validate_hobbies(hobbies):
+		errs.append("%s:%s" % [prefix, he])
+	for de in IsleResidentTraitsScript.validate_duties(duties):
+		errs.append("%s:%s" % [prefix, de])
+	for ce in IsleResidentTraitsScript.validate_chronotype(chronotype):
+		errs.append("%s:%s" % [prefix, ce])
+	if last_auto_shop_day < -1:
+		errs.append("%s:invalid_last_auto_shop_day" % prefix)
+	if last_auto_decor_day < -1:
+		errs.append("%s:invalid_last_auto_decor_day" % prefix)
 	for e in wallet.validate_state():
 		errs.append("%s:wallet:%s" % [prefix, e])
 	for e in pockets.validate_state():

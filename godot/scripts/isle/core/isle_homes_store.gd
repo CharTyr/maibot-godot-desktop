@@ -13,13 +13,16 @@ const IsleResidentsStoreScript = preload("res://scripts/isle/core/isle_residents
 const HERO_HOME_ID := "home_clover"
 const PARTNER_CABIN_ID := "home_partner_cabin"
 const VALID_KINDS := ["player_home", "partner_cabin"]
-const MAX_PLAYER_HOMES := 8
+const VALID_VENUE_SIGN_MOUNTS := ["none", "wall", "side", "stand"]
+const VALID_VENUE_KEYS := ["sign_mount", "sign_design_id", "manager_cid"]
+const MAX_PLAYER_HOMES := 32
 const MAX_HOME_ID_LEN := 64
 const MAX_HOME_DISPLAY_NAME_LEN := 24
+const MAX_SIGN_DESIGN_ID_LEN := 64
 
 var db: IsleContentDBScript
 var order: Array[String] = []
-var by_id: Dictionary = {} # home_id -> {id, kind, placement_id, display_name?, home?: IsleHome, cabin_pending?: bool}
+var by_id: Dictionary = {} # home_id -> {id, kind, placement_id, display_name?, venue?, home?: IsleHome, cabin_pending?: bool}
 var _hero_home_ref: IsleHomeScript
 var _import_errors: Array[String] = []
 
@@ -60,6 +63,83 @@ static func is_valid_display_name(raw: Variant) -> bool:
 	if IsleResidentStateScript.has_forbidden_control_chars(s):
 		return false
 	return s.strip_edges().length() <= MAX_HOME_DISPLAY_NAME_LEN
+
+
+static func is_valid_sign_design_id(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if s.is_empty():
+		return true
+	if IsleResidentStateScript.has_forbidden_control_chars(s) or s.length() > MAX_SIGN_DESIGN_ID_LEN:
+		return false
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var is_lower := cp >= 0x61 and cp <= 0x7A
+		var is_digit := cp >= 0x30 and cp <= 0x39
+		if not (is_lower or is_digit or cp == 0x5F or cp == 0x2D):
+			return false
+	return true
+
+
+static func is_valid_venue_manager_cid(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if s.is_empty():
+		return true
+	return IsleResidentStateScript.is_valid_char_id(s)
+
+
+static func default_venue() -> Dictionary:
+	return {
+		"sign_mount": "none",
+		"sign_design_id": "",
+		"manager_cid": "",
+	}
+
+
+static func is_default_venue(v: Dictionary) -> bool:
+	return (
+		String(v.get("sign_mount", "none")) == "none"
+		and String(v.get("sign_design_id", "")).is_empty()
+		and String(v.get("manager_cid", "")).is_empty()
+	)
+
+
+static func validate_venue_dict(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "reason": "invalid_venue_type", "venue": default_venue()}
+	var d := raw as Dictionary
+	for rk in d.keys():
+		if not (rk is String) or not (String(rk) in VALID_VENUE_KEYS):
+			return {"ok": false, "reason": "unknown_venue_key", "venue": default_venue()}
+	var sm := "none"
+	if d.has("sign_mount"):
+		if not (d["sign_mount"] is String):
+			return {"ok": false, "reason": "invalid_venue_sign_mount", "venue": default_venue()}
+		sm = String(d["sign_mount"])
+		if not (sm in VALID_VENUE_SIGN_MOUNTS):
+			return {"ok": false, "reason": "invalid_venue_sign_mount", "venue": default_venue()}
+	var sdid := ""
+	if d.has("sign_design_id"):
+		if not is_valid_sign_design_id(d["sign_design_id"]):
+			return {"ok": false, "reason": "invalid_venue_sign_design_id", "venue": default_venue()}
+		sdid = String(d["sign_design_id"])
+	var mcid := ""
+	if d.has("manager_cid"):
+		if not is_valid_venue_manager_cid(d["manager_cid"]):
+			return {"ok": false, "reason": "invalid_venue_manager_cid", "venue": default_venue()}
+		mcid = String(d["manager_cid"])
+	return {
+		"ok": true,
+		"reason": "",
+		"venue": {
+			"sign_mount": sm,
+			"sign_design_id": sdid,
+			"manager_cid": mcid,
+		},
+	}
 
 
 func _bind_home_instance(hid: String, entry: Dictionary) -> void:
@@ -124,6 +204,10 @@ func get_home_entry(home_id: String) -> Dictionary:
 	}
 	if entry.has("display_name") and not String(entry.get("display_name", "")).strip_edges().is_empty():
 		out["display_name"] = String(entry.get("display_name", "")).strip_edges()
+	if entry.has("venue") and entry["venue"] is Dictionary:
+		var vn := get_home_venue(home_id)
+		if not is_default_venue(vn):
+			out["venue"] = vn
 	if entry.has("cabin_pending"):
 		out["cabin_pending"] = bool(entry.get("cabin_pending", false))
 	return out
@@ -194,12 +278,6 @@ func get_home_display_name(
 	p_db: Variant = null
 ) -> String:
 	var clean_id := home_id.strip_edges()
-	if clean_id == HERO_HOME_ID:
-		if onboarding != null:
-			var pnm := String(onboarding.get("player_name")).strip_edges()
-			if not pnm.is_empty():
-				return "%s的家" % pnm
-		return "主宅"
 	if clean_id == PARTNER_CABIN_ID:
 		return "搭档小屋"
 	if by_id.has(clean_id):
@@ -207,6 +285,12 @@ func get_home_display_name(
 		var explicit_nm := String(entry.get("display_name", "")).strip_edges()
 		if not explicit_nm.is_empty():
 			return explicit_nm
+	if clean_id == HERO_HOME_ID:
+		if onboarding != null:
+			var pnm := String(onboarding.get("player_name")).strip_edges()
+			if not pnm.is_empty():
+				return "%s的家" % pnm
+		return "主宅"
 	if residents_store != null and residents_store.has_method("list_resident_ids"):
 		var occ_ids := get_residents_in_home(clean_id, residents_store as IsleResidentsStoreScript)
 		if not occ_ids.is_empty():
@@ -410,6 +494,89 @@ func get_residents_in_home(home_id: String, residents_store: IsleResidentsStoreS
 	return out
 
 
+func is_home_vacant(home_id: String, residents_store: IsleResidentsStoreScript) -> bool:
+	var clean_id := home_id.strip_edges()
+	if clean_id.is_empty() or residents_store == null or not by_id.has(clean_id):
+		return false
+	var entry := by_id[clean_id] as Dictionary
+	if String(entry.get("kind", "")) != "player_home":
+		return false
+	return get_residents_in_home(clean_id, residents_store).is_empty()
+
+
+func set_home_display_name(home_id: String, display_name: String) -> Dictionary:
+	var clean_id := home_id.strip_edges()
+	if not by_id.has(clean_id):
+		return {"ok": false, "reason": "unknown_home"}
+	var entry := by_id[clean_id] as Dictionary
+	if String(entry.get("kind", "")) != "player_home":
+		return {"ok": false, "reason": "not_player_home"}
+	if not is_valid_display_name(display_name):
+		return {"ok": false, "reason": "invalid_display_name"}
+	var clean_nm := display_name.strip_edges()
+	if clean_nm.is_empty():
+		entry.erase("display_name")
+	else:
+		entry["display_name"] = clean_nm
+	by_id[clean_id] = entry
+	return {"ok": true, "home_id": clean_id, "display_name": clean_nm}
+
+
+func get_home_venue(home_id: String) -> Dictionary:
+	var clean_id := home_id.strip_edges()
+	if not by_id.has(clean_id):
+		return default_venue()
+	var entry := by_id[clean_id] as Dictionary
+	if String(entry.get("kind", "")) != "player_home" or not entry.has("venue"):
+		return default_venue()
+	var chk := validate_venue_dict(entry["venue"])
+	if not bool(chk["ok"]):
+		return default_venue()
+	return (chk["venue"] as Dictionary).duplicate(true)
+
+
+func set_home_venue(home_id: String, cfg: Dictionary) -> Dictionary:
+	var clean_id := home_id.strip_edges()
+	if not by_id.has(clean_id):
+		return {"ok": false, "reason": "unknown_home"}
+	var entry := by_id[clean_id] as Dictionary
+	if String(entry.get("kind", "")) != "player_home":
+		return {"ok": false, "reason": "not_player_home"}
+	var chk := validate_venue_dict(cfg)
+	if not bool(chk["ok"]):
+		return {"ok": false, "reason": String(chk["reason"])}
+	var vn := chk["venue"] as Dictionary
+	if is_default_venue(vn):
+		entry.erase("venue")
+	else:
+		entry["venue"] = vn.duplicate(true)
+	by_id[clean_id] = entry
+	return {"ok": true, "home_id": clean_id, "venue": vn.duplicate(true)}
+
+
+func clear_resident_as_venue_manager(cid: String) -> void:
+	var clean_cid := cid.strip_edges()
+	if clean_cid.is_empty():
+		return
+	for hid in order:
+		if not by_id.has(hid):
+			continue
+		var entry := by_id[hid] as Dictionary
+		if String(entry.get("kind", "")) != "player_home" or not entry.has("venue"):
+			continue
+		if not (entry["venue"] is Dictionary):
+			continue
+		var vn := (entry["venue"] as Dictionary).duplicate(true)
+		if String(vn.get("manager_cid", "")).strip_edges() != clean_cid:
+			continue
+		vn["manager_cid"] = ""
+		if is_default_venue(vn):
+			entry.erase("venue")
+		else:
+			entry["venue"] = vn
+		by_id[hid] = entry
+
+
 func export_state() -> Dictionary:
 	var out_by: Dictionary = {}
 	for hid in order:
@@ -423,10 +590,16 @@ func export_state() -> Dictionary:
 			"placement_id": String(entry.get("placement_id", "")),
 		}
 		if kind == "player_home":
-			if hid != HERO_HOME_ID and entry.has("display_name"):
+			if entry.has("display_name"):
 				var dn := String(entry.get("display_name", "")).strip_edges()
 				if not dn.is_empty():
 					row["display_name"] = dn
+			if entry.has("venue") and entry["venue"] is Dictionary:
+				var v_chk := validate_venue_dict(entry["venue"])
+				if bool(v_chk["ok"]):
+					var vn := v_chk["venue"] as Dictionary
+					if not is_default_venue(vn):
+						row["venue"] = vn
 			var h_obj := entry.get("home", null) as IsleHomeScript
 			row["home"] = h_obj.to_dict() if h_obj != null else IsleHomeScript.new().to_dict()
 		elif kind == "partner_cabin":
@@ -516,12 +689,23 @@ func import_state(d: Dictionary) -> void:
 			"placement_id": String(pid_v).strip_edges(),
 		}
 		if row.has("display_name"):
-			if kind != "player_home" or hid == HERO_HOME_ID or not is_valid_display_name(row["display_name"]):
+			if kind != "player_home" or not is_valid_display_name(row["display_name"]):
 				_import_errors.append("invalid_home_display_name_%s" % hid)
 			else:
 				var dn := String(row["display_name"]).strip_edges()
 				if not dn.is_empty():
 					entry["display_name"] = dn
+		if row.has("venue"):
+			if kind != "player_home":
+				_import_errors.append("invalid_home_venue_%s" % hid)
+			else:
+				var v_chk := validate_venue_dict(row["venue"])
+				if not bool(v_chk["ok"]):
+					_import_errors.append("invalid_home_venue_%s:%s" % [hid, String(v_chk["reason"])])
+				else:
+					var vn := v_chk["venue"] as Dictionary
+					if not is_default_venue(vn):
+						entry["venue"] = vn
 		if kind == "player_home":
 			var h_obj: IsleHomeScript
 			if hid == HERO_HOME_ID:
@@ -632,8 +816,15 @@ func validate_state() -> Array[String]:
 			else:
 				seen_pids[pid] = hid
 		if entry.has("display_name"):
-			if kind != "player_home" or hid == HERO_HOME_ID or not is_valid_display_name(entry["display_name"]):
+			if kind != "player_home" or not is_valid_display_name(entry["display_name"]):
 				errs.append("invalid_home_display_name_%s" % hid)
+		if entry.has("venue"):
+			if kind != "player_home":
+				errs.append("invalid_home_venue_%s" % hid)
+			else:
+				var v_chk := validate_venue_dict(entry["venue"])
+				if not bool(v_chk["ok"]):
+					errs.append("invalid_home_venue_%s:%s" % [hid, String(v_chk["reason"])])
 		if kind == "player_home":
 			player_home_count += 1
 			var h_obj := entry.get("home", null) as IsleHomeScript

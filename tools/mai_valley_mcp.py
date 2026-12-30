@@ -12,7 +12,13 @@ import time
 import uuid
 from pathlib import Path
 
-from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentError
+from mai_valley_resident_sdk import (
+    MEMORY_OPS,
+    MaiValleyResidentClient,
+    MaiValleyResidentError,
+    _as_nonneg_int,
+    extract_context_cursor_state,
+)
 
 LEASE_TTL_MS = 60000
 COMPANION_LEASE_TTL_MS = 15000
@@ -304,7 +310,8 @@ def tools_for(cid: str):
         "多屋室内生活：enter_home {home_id?, room_id?} 进门入室，leave_home {} 出门，go_room {room_id} 换房，sit {uid?, slot?} 落座，read_book {bookshelf_uid?, seat_uid?} 取书阅读，"
         "在自己住所室内可用 set_light {room, uid?, on} 开关灯、store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?, home_id?} 存取仓储/冰箱、decorate {room, kind:place/move/stow, ...} 布置房间；"
         "住宅改建共资：renovation {op:observe_renovation/preview_renovation/propose_renovation/deposit_funds/deposit_materials/commission_procurement/revise_project/cancel_project/start_construction, home_id?, ...} 支持任意居民用本人钱包自愿合资；"
-        "当 can_talk 为真，talk {text, target?} 和身边的常住居民当面说话（最多100字，附近多人时传 target）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
+        "当 can_talk 为真，talk {text, target?} 和身边的常住居民当面说话（最多100字，附近多人时传 target）；"
+        "edit_document 支持全文更新 {text, revision} 或结构化便携长期记忆 {revision, memory: {op: add|replace|remove, text?, old_text?}}（持久化在居民可见档案「## 长期记忆」小节，最多 8 条、每条 ≤96 字；游戏仅提供角色级便携记忆，不读写各 Agent 私有记忆）。重试同一请求沿用 request_id。"
     )
     if cid == "clover":
         description = hero_desc + yard_desc + shared_desc
@@ -315,6 +322,19 @@ def tools_for(cid: str):
     else:
         description = resident_desc + shared_desc
     result = [
+        tool("resident_context", "只读获取居民最新上下文（含身份、memory_scope 分区提示、档案 document、近期经历 recent、便携长期记忆 memory、private_chat、scene、activity、cursor 与 stream_id），不申请租约也不打断自主生活，并锚定游标供 wait_interaction 承接期间互动。", dict(opt_res)),
+        tool("wait_interaction", "先交还当前持有的居民租约让其自主生活，再只读等待真实互动或超时（优先 direct_chat、player_interaction、light_touch、邀请、桌游及玩家来源的 companion_moment；不确认未读、不忙轮询、不抢租约、可取消且不阻塞其他工具）。有互动时返回事件与最新上下文。普通超时省略上下文，客户端可继续等待。",
+             {"seconds": {"type": "integer", "minimum": 0, "maximum": 300, "default": 30},
+              "cursor": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+              "stream_id": STRING,
+              "kinds": {"type": "array", "items": STRING, "minItems": 1, "maxItems": 32},
+              **opt_res}, ()),
+        tool("take_control", "显式非抢占接手居民控制权（takeover=false，不抢他人租约，玩家操控时让步返回 preempted_by_player）并刷新最新上下文与控制代次；完成后可调用 release 或 wait_interaction 归还。", dict(opt_res)),
+        tool("recall", "只读按关键词检索本人手帐历史（journal.personal），返回最近最多 5 条匹配摘要，不申请租约。",
+             {"query": STRING,
+              "limit": {"type": "integer", "minimum": 1, "maximum": 5, "default": 5},
+              "kind": STRING,
+              **opt_res}, ("query",)),
         tool("observe", "连接角色并观察当前生活。isle.bulletin_notes 是过滤后的公告，isle.home_visit 提供串门区域和发言代次；出行只限玩家手动操作。首次观察含离开期间的经历。已有活动可直接接续。", dict(opt_res)),
         tool("look", "按需看一眼角色周围的游戏画面。返回 PNG 和人物、家具编号的像素位置，原点在左上。", dict(opt_res)),
         tool("shop", "查看真实库存、价格、在途商品和管理者可用的陈列位置。", dict(opt_res)),
@@ -387,6 +407,30 @@ def validate_verb_args(cid: str, verb: str, args: dict):
     """Validate consolidated singleplayer verb schemas and strict role fences before dispatch."""
     if not isinstance(args, dict):
         return error("invalid_params")
+    if verb == "edit_document" and "memory" in args and args["memory"] is not None:
+        if "text" in args:
+            return error("invalid_params")
+        mem = args["memory"]
+        if not isinstance(mem, dict):
+            return error("invalid_params")
+        rev = args.get("revision")
+        if type(rev) is not int or rev < 0:
+            return error("invalid_params")
+        mem_op = mem.get("op")
+        if not isinstance(mem_op, str) or mem_op not in MEMORY_OPS:
+            return error("invalid_params")
+        if mem_op == "add":
+            if not isinstance(mem.get("text"), str) or not mem["text"].strip():
+                return error("invalid_params")
+        elif mem_op == "replace":
+            if not isinstance(mem.get("old_text"), str) or not mem["old_text"].strip():
+                return error("invalid_params")
+            if not isinstance(mem.get("text"), str) or not mem["text"].strip():
+                return error("invalid_params")
+        elif mem_op == "remove":
+            if not isinstance(mem.get("old_text"), str) or not mem["old_text"].strip():
+                return error("invalid_params")
+        return None
     schema = VERB_SCHEMAS.get(verb)
     if schema is None:
         return None
@@ -726,6 +770,85 @@ class _SingleSlot:
         self.client: MaiValleyResidentClient | None = None
         self.recap = None
         self._retained_notifications: deque[dict] = deque(maxlen=MAX_RETAINED_NOTIFICATIONS)
+        self._event_stream_id: str = ""
+        self._event_cursor: int | None = None
+
+    def _resolve_port(self) -> int:
+        raw_port = os.environ.get("MAIVALLEY_PORT", "").strip()
+        if raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535:
+            return int(raw_port)
+        return MaiValleyResidentClient.discover_local_port(19780)
+
+    def _client_kind(self) -> str | None:
+        return "maibot_companion" if self.companion_mode else None
+
+    def has_active_lease(self) -> bool:
+        with self.lock:
+            return bool(self.client is not None and self.client.lease_id)
+
+    def _seed_event_cursor(self, stream_id: str, cursor: int | None):
+        sid = stream_id.strip() if isinstance(stream_id, str) else ""
+        cur = _as_nonneg_int(cursor)
+        with self.lock:
+            if sid and self._event_stream_id and sid != self._event_stream_id:
+                self._event_stream_id = sid
+                self._event_cursor = cur
+                return
+            if sid and not self._event_stream_id:
+                self._event_stream_id = sid
+            if self._event_cursor is None and cur is not None:
+                self._event_cursor = cur
+
+    def _record_event_cursor(self, stream_id: str, cursor: int | None):
+        sid = stream_id.strip() if isinstance(stream_id, str) else ""
+        cur = _as_nonneg_int(cursor)
+        with self.lock:
+            if sid and self._event_stream_id and sid != self._event_stream_id:
+                self._event_stream_id = sid
+                self._event_cursor = cur
+                return
+            if sid:
+                self._event_stream_id = sid
+            if cur is not None:
+                self._event_cursor = cur
+
+    def _snapshot_event_cursor(self) -> tuple[str, int | None]:
+        with self.lock:
+            return (self._event_stream_id, self._event_cursor)
+
+    def _open_readonly_client(self, *, timeout: float = 6.0) -> tuple[MaiValleyResidentClient | None, dict | None, str]:
+        token = _resolve_token_for(self.cid, self.single_mode, self.companion_mode)
+        if not token:
+            return None, error("missing_token", char_id=self.cid), ""
+        port = self._resolve_port()
+        client = MaiValleyResidentClient(port=port, timeout=timeout)
+        try:
+            auth = client.authenticate(
+                token,
+                char_id=self.cid,
+                acquire_lease=False,
+                client_kind=self._client_kind(),
+            )
+            if not isinstance(auth, dict) or not auth.get("ok"):
+                extra = {
+                    k: auth[k]
+                    for k in ("holder_kind", "holder_lease_expires_in_ms", "expected_char_id")
+                    if isinstance(auth, dict) and k in auth
+                }
+                client.close()
+                return None, error((auth or {}).get("reason", "authentication_failed"), char_id=self.cid, **extra), token
+            if client.char_id != self.cid:
+                observed = client.char_id
+                client.close()
+                return None, error("identity_mismatch", char_id=self.cid, observed_char_id=observed), token
+            return client, None, token
+        except MaiValleyResidentError as exc:
+            client.close()
+            reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+            return None, error(reason or "gateway_error", char_id=self.cid), token
+        except (OSError, TimeoutError, ValueError, OverflowError):
+            client.close()
+            raise
 
     def disconnect(self):
         if self.client:
@@ -756,26 +879,35 @@ class _SingleSlot:
                 except (OSError, MaiValleyResidentError, ValueError):
                     self.disconnect()
 
-    def connect(self, *, acquire_lease: bool = True, client_kind: str | None = None, lease_ttl_ms: int = LEASE_TTL_MS):
+    def connect(
+        self,
+        *,
+        acquire_lease: bool = True,
+        client_kind: str | None = None,
+        lease_ttl_ms: int = LEASE_TTL_MS,
+        takeover: bool = False,
+    ):
         token = _resolve_token_for(self.cid, self.single_mode, self.companion_mode)
         if not token:
             return error("missing_token", char_id=self.cid)
-        raw_port = os.environ.get("MAIVALLEY_PORT", "").strip()
-        if raw_port.isascii() and raw_port.isdigit() and 1 <= int(raw_port) <= 65535:
-            port = int(raw_port)
-        else:
-            port = MaiValleyResidentClient.discover_local_port(19780)
+        port = self._resolve_port()
         client = MaiValleyResidentClient(port=port, timeout=6)
         try:
             auth = client.authenticate(
                 token,
                 char_id=self.cid,
                 lease_ttl_ms=lease_ttl_ms if acquire_lease else None,
+                takeover=takeover,
                 acquire_lease=acquire_lease,
                 client_kind=client_kind,
             )
             if not auth.get("ok"):
-                return error(auth.get("reason", "authentication_failed"))
+                extra = {
+                    k: auth[k]
+                    for k in ("holder_kind", "holder_lease_expires_in_ms")
+                    if k in auth
+                }
+                return error(auth.get("reason", "authentication_failed"), **extra)
             if client.char_id != self.cid:
                 return error("identity_mismatch")
             self.recap = auth.get("offline_summary", {}).get("isle_recap")
@@ -785,16 +917,288 @@ class _SingleSlot:
                 client.close()
         return None
 
-    def release(self):
+    def release(self, reason: str = "graceful_release"):
         with self.lock:
             try:
                 if self.client and self.client.lease_id:
-                    return self.client.release()
+                    return self.client.release(reason=reason)
                 return {"ok": True, "released": False}
             except (OSError, MaiValleyResidentError, ValueError):
                 return error("connection_lost")
             finally:
                 self.disconnect()
+
+    def release_if_leased(self, reason: str = "wait_interaction") -> bool:
+        with self.lock:
+            if not (self.client and self.client.lease_id):
+                return False
+            res = self.release(reason=reason)
+            return bool(isinstance(res, dict) and (res.get("released", False) or not res.get("ok", True)))
+
+    def resident_context(self) -> dict:
+        """Pure read-only resident context query (never acquires/disturbs any lease or blocks waits)."""
+        for attempt in range(2):
+            ro_client = None
+            try:
+                ro_client, failure, _ = self._open_readonly_client(timeout=6.0)
+                if failure:
+                    return failure
+                assert ro_client is not None
+                res = ro_client.resident_context(char_id=self.cid, ensure_cursor=True)
+                if isinstance(res, dict) and res.get("ok"):
+                    self._seed_event_cursor(
+                        str(res.get("stream_id", "") or ""),
+                        _as_nonneg_int(res.get("cursor")),
+                    )
+                    res["read_only"] = True
+                    res["has_lease"] = self.has_active_lease()
+                return res if isinstance(res, dict) else error("observe_failed", char_id=self.cid)
+            except MaiValleyResidentError as exc:
+                reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+                return error(reason or "gateway_error", char_id=self.cid)
+            except (OSError, TimeoutError, ValueError, OverflowError):
+                if attempt:
+                    return error("check_game_port_and_token_file", char_id=self.cid)
+            finally:
+                if ro_client is not None:
+                    ro_client.close()
+        return error("check_game_port_and_token_file", char_id=self.cid)
+
+    def recall(self, args: dict) -> dict:
+        """Pure read-only keyword search over this resident's `journal.personal` history (max 5)."""
+        raw_q = args.get("query")
+        if not isinstance(raw_q, str) or not raw_q.strip():
+            return error("invalid_params")
+        limit = args.get("limit", 5)
+        kind = str(args.get("kind", "") or "").strip()
+        for attempt in range(2):
+            ro_client = None
+            try:
+                ro_client, failure, _ = self._open_readonly_client(timeout=6.0)
+                if failure:
+                    return failure
+                assert ro_client is not None
+                return ro_client.recall(raw_q, limit=limit, kind=kind, char_id=self.cid)
+            except MaiValleyResidentError as exc:
+                reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+                return error(reason or "gateway_error", char_id=self.cid)
+            except (OSError, TimeoutError, ValueError, OverflowError):
+                if attempt:
+                    return error("check_game_port_and_token_file", char_id=self.cid)
+            finally:
+                if ro_client is not None:
+                    ro_client.close()
+        return error("check_game_port_and_token_file", char_id=self.cid)
+
+    def _take_control_companion(self) -> dict:
+        """Companion-mode take_control: verifies action permission & refreshes context on a short
+        non-preemptive lease, then releases immediately so companion mode holds zero standing lease."""
+        with self.lock:
+            for attempt in range(2):
+                self.disconnect()
+                try:
+                    failure = self.connect(
+                        acquire_lease=True,
+                        client_kind="maibot_companion",
+                        lease_ttl_ms=COMPANION_LEASE_TTL_MS,
+                        takeover=False,
+                    )
+                    if failure:
+                        return failure
+                    assert self.client is not None
+                    ctx_res = self.client.resident_context(char_id=self.cid, ensure_cursor=True)
+                    if not isinstance(ctx_res, dict) or not ctx_res.get("ok"):
+                        return ctx_res if isinstance(ctx_res, dict) else error("observe_failed", char_id=self.cid)
+                    self._seed_event_cursor(
+                        str(ctx_res.get("stream_id", "") or ""),
+                        _as_nonneg_int(ctx_res.get("cursor")),
+                    )
+                    control_owner = str(ctx_res.get("control_owner", "") or "")
+                    if control_owner == "player":
+                        return {
+                            "ok": False,
+                            "reason": "preempted_by_player",
+                            "char_id": self.cid,
+                            "has_lease": False,
+                            "companion_short_lease": True,
+                            "control_owner": "player",
+                            "control_gen": ctx_res.get("control_gen"),
+                            "world_epoch": ctx_res.get("world_epoch"),
+                            "cursor": ctx_res.get("cursor"),
+                            "stream_id": ctx_res.get("stream_id", ""),
+                            "resident_context": ctx_res.get("resident_context", {}),
+                        }
+                    return {
+                        "ok": True,
+                        "char_id": self.cid,
+                        "has_lease": False,
+                        "companion_short_lease": True,
+                        "world_epoch": ctx_res.get("world_epoch"),
+                        "control_gen": ctx_res.get("control_gen"),
+                        "control_owner": control_owner or "agent",
+                        "cursor": ctx_res.get("cursor"),
+                        "stream_id": ctx_res.get("stream_id", ""),
+                        "resident_context": ctx_res.get("resident_context", {}),
+                    }
+                except MaiValleyResidentError as exc:
+                    reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+                    return error(reason or "gateway_error", char_id=self.cid)
+                except (OSError, TimeoutError, ValueError, OverflowError):
+                    if attempt:
+                        return error("check_game_port_and_token_file", char_id=self.cid)
+                finally:
+                    if self.client is not None:
+                        if self.client.lease_id:
+                            try:
+                                self.client.release(reason="companion_short_turn_done")
+                            except Exception:
+                                pass
+                        self.disconnect()
+        return error("check_game_port_and_token_file", char_id=self.cid)
+
+    def take_control(self) -> dict:
+        """Explicitly acquires a non-preemptive resident lease (`takeover=False`) and refreshes context."""
+        if self.companion_mode:
+            return self._take_control_companion()
+        with self.lock:
+            for attempt in range(2):
+                try:
+                    if self.client is not None and self.client.lease_id:
+                        hb = self.client.heartbeat(lease_ttl_ms=LEASE_TTL_MS)
+                        if not (isinstance(hb, dict) and hb.get("ok")):
+                            self.disconnect()
+                    if self.client is None or not self.client.lease_id:
+                        self.disconnect()
+                        failure = self.connect(
+                            acquire_lease=True,
+                            client_kind=None,
+                            lease_ttl_ms=LEASE_TTL_MS,
+                            takeover=False,
+                        )
+                        if failure:
+                            return failure
+                    assert self.client is not None
+                    ctx_res = self.client.resident_context(char_id=self.cid, ensure_cursor=True)
+                    if not isinstance(ctx_res, dict) or not ctx_res.get("ok"):
+                        self.release(reason="take_control_observe_failed")
+                        return ctx_res if isinstance(ctx_res, dict) else error("observe_failed", char_id=self.cid)
+                    self._seed_event_cursor(
+                        str(ctx_res.get("stream_id", "") or ""),
+                        _as_nonneg_int(ctx_res.get("cursor")),
+                    )
+                    control_owner = str(ctx_res.get("control_owner", "") or "")
+                    if control_owner == "player":
+                        self.release(reason="preempted_by_player")
+                        return {
+                            "ok": False,
+                            "reason": "preempted_by_player",
+                            "char_id": self.cid,
+                            "has_lease": False,
+                            "control_owner": "player",
+                            "control_gen": ctx_res.get("control_gen"),
+                            "world_epoch": ctx_res.get("world_epoch"),
+                            "cursor": ctx_res.get("cursor"),
+                            "stream_id": ctx_res.get("stream_id", ""),
+                            "resident_context": ctx_res.get("resident_context", {}),
+                        }
+                    out = {
+                        "ok": True,
+                        "char_id": self.cid,
+                        "has_lease": bool(self.client.lease_id),
+                        "lease_id": self.client.lease_id,
+                        "world_epoch": ctx_res.get("world_epoch"),
+                        "control_gen": ctx_res.get("control_gen"),
+                        "control_owner": control_owner or "agent",
+                        "cursor": ctx_res.get("cursor"),
+                        "stream_id": ctx_res.get("stream_id", ""),
+                        "resident_context": ctx_res.get("resident_context", {}),
+                    }
+                    if self.recap is not None:
+                        out["recap"] = self.recap
+                        self.recap = None
+                    return out
+                except MaiValleyResidentError as exc:
+                    self.disconnect()
+                    reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+                    return error(reason or "gateway_error", char_id=self.cid)
+                except (OSError, TimeoutError, ValueError, OverflowError):
+                    self.disconnect()
+                    if attempt:
+                        return error("check_game_port_and_token_file", char_id=self.cid)
+        return error("check_game_port_and_token_file", char_id=self.cid)
+
+    def validate_wait_interaction_args(self, args: dict):
+        if not isinstance(args, dict):
+            return error("invalid_params")
+        if "kinds" in args and args["kinds"] is not None:
+            kinds = args["kinds"]
+            if not isinstance(kinds, list) or not kinds or any(not isinstance(k, str) or not k.strip() for k in kinds):
+                return error("invalid_params")
+        if "stream_id" in args and args["stream_id"] is not None:
+            if not isinstance(args["stream_id"], str) or not args["stream_id"].strip():
+                return error("invalid_params")
+        return None
+
+    def wait_interaction_run(
+        self,
+        args: dict,
+        cancel: threading.Event,
+        *,
+        released_lease: bool,
+        start_stream_id: str,
+        start_cursor: int | None,
+    ) -> dict:
+        """Runs on a cancellable background thread with its own read-only socket.
+
+        NEVER holds `self.lock` across polling/sleeping and NEVER acquires a lease.
+        """
+        ro_client: MaiValleyResidentClient | None = None
+        token = ""
+        try:
+            for attempt in range(2):
+                try:
+                    ro_client, failure, token = self._open_readonly_client(timeout=4.0)
+                    if failure:
+                        failure["released_lease"] = released_lease
+                        return failure
+                    break
+                except (OSError, TimeoutError, ValueError, OverflowError):
+                    if attempt or cancel.is_set():
+                        if cancel.is_set():
+                            return error("cancelled", char_id=self.cid, released_lease=released_lease)
+                        return error("check_game_port_and_token_file", char_id=self.cid, released_lease=released_lease)
+            assert ro_client is not None
+            res = ro_client.wait_interaction(
+                timeout_s=float(args.get("seconds", 30)),
+                cursor=start_cursor,
+                stream_id=start_stream_id if start_stream_id else None,
+                kinds=args.get("kinds"),
+                release_lease=False,
+                token=token,
+                char_id=self.cid,
+                client_kind=self._client_kind(),
+                poll_interval_s=0.5,
+                max_poll_interval_s=1.2,
+                cancel_event=cancel,
+            )
+            if not isinstance(res, dict):
+                return error("wait_failed", char_id=self.cid, released_lease=released_lease)
+            # An uneventful timeout should not re-inject the profile and private messages.
+            if res.get("timed_out") and not res.get("stream_changed") and not res.get("cursor_gap"):
+                res.pop("resident_context", None)
+            res["released_lease"] = released_lease
+            res["has_lease"] = self.has_active_lease()
+            return res
+        except MaiValleyResidentError as exc:
+            reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+            return error(reason or "gateway_error", char_id=self.cid, released_lease=released_lease)
+        except (OSError, TimeoutError, ValueError, OverflowError):
+            if cancel.is_set():
+                return error("cancelled", char_id=self.cid, released_lease=released_lease)
+            return error("connection_lost", char_id=self.cid, released_lease=released_lease)
+        finally:
+            if ro_client is not None:
+                ro_client.close()
 
     def _call_companion(self, name: str, args: dict, request: str, target_exec_id: int = -1):
         """Short-lived companion mode: read-only calls NEVER acquire a resident lease;
@@ -938,6 +1342,10 @@ class _SingleSlot:
         if name == "look":
             return self.client.look()
         obs = self.client.observe()
+        if isinstance(obs, dict):
+            obs_sid, obs_cur = extract_context_cursor_state(obs)
+            if obs_cur is not None or obs_sid:
+                self._seed_event_cursor(obs_sid, obs_cur)
         world = obs.get("isle", {})
         if "scene" not in world:
             return error("isle_not_ready")
@@ -980,6 +1388,12 @@ class _SingleSlot:
     def call(self, name: str, args: dict, target_exec_id: int = -1):
         if name == "release":
             return self.release()
+        if name == "resident_context":
+            return self.resident_context()
+        if name == "recall":
+            return self.recall(args)
+        if name == "take_control":
+            return self.take_control()
         if name == "try_on" and self.cid != "clover":
             return error("wrong_role")
         if name == "act":
@@ -1102,16 +1516,39 @@ class Resident:
         return result
 
 
+def _valid_value(field, value):
+    ftype = field["type"]
+    if ftype == "string":
+        if not isinstance(value, str) or not value or len(value) < field.get("minLength", 0):
+            return False
+        if "enum" in field and value not in field["enum"]:
+            return False
+        return True
+    if ftype == "integer":
+        return type(value) is int and field["minimum"] <= value <= field["maximum"]
+    if ftype == "boolean":
+        return type(value) is bool
+    if ftype == "object":
+        return isinstance(value, dict)
+    if ftype == "array":
+        if not isinstance(value, list):
+            return False
+        if "minItems" in field and len(value) < field["minItems"]:
+            return False
+        if "maxItems" in field and len(value) > field["maxItems"]:
+            return False
+        item_schema = field.get("items")
+        if isinstance(item_schema, dict):
+            return all(_valid_value(item_schema, item) for item in value)
+        return True
+    return True
+
+
 def valid(schema, args):
     if not isinstance(args, dict) or not set(schema["required"]) <= args.keys() <= schema["properties"].keys():
         return False
     for key, value in args.items():
-        field = schema["properties"][key]
-        if field["type"] == "string" and (not isinstance(value, str) or not value or value not in field.get("enum", [value])):
-            return False
-        if field["type"] == "integer" and (type(value) is not int or not field["minimum"] <= value <= field["maximum"]):
-            return False
-        if field["type"] == "object" and not isinstance(value, dict):
+        if not _valid_value(schema["properties"][key], value):
             return False
     return True
 
@@ -1120,7 +1557,7 @@ def main():
     resident = Resident()
     write_lock = threading.Lock()
     waits_lock = threading.Lock()
-    waits = {}
+    waits: dict[str | int, dict] = {}
 
     def send(rid, **payload):
         with write_lock:
@@ -1139,6 +1576,28 @@ def main():
         finally:
             with waits_lock:
                 waits.pop(rid, None)
+        if not cancel.is_set():
+            answer(rid, result)
+
+    def wait_interaction_worker(rid, args, cancel, sl, released_lease, start_stream_id, start_cursor):
+        result = None
+        try:
+            result = sl.wait_interaction_run(
+                args,
+                cancel,
+                released_lease=released_lease,
+                start_stream_id=start_stream_id,
+                start_cursor=start_cursor,
+            )
+        finally:
+            # Retire the wait and commit its cursor together, serialized with cancellation.
+            with sl.lock, waits_lock:
+                waits.pop(rid, None)
+                if not cancel.is_set() and result and result.get("ok"):
+                    sl._record_event_cursor(
+                        str(result.get("stream_id", "") or ""),
+                        _as_nonneg_int(result.get("cursor")),
+                    )
         if not cancel.is_set():
             answer(rid, result)
 
@@ -1161,8 +1620,8 @@ def main():
                     if isinstance(target, (str, int)) and not isinstance(target, bool):
                         with waits_lock:
                             pending = waits.get(target)
-                        if pending:
-                            pending.set()
+                            if pending:
+                                pending["cancel"].set()
                 continue
             rid = msg["id"]
             if not isinstance(rid, (str, int)) or isinstance(rid, bool):
@@ -1196,7 +1655,7 @@ def main():
                     send(rid, error={"code": -32602, "message": "Invalid tool or arguments"})
                 elif name == "wait_action":
                     with waits_lock:
-                        busy_wait = bool(waits)
+                        busy_wait = any(w.get("tool") == "wait_action" for w in waits.values())
                     if busy_wait:
                         answer(rid, error("wait_in_progress"))
                         continue
@@ -1214,9 +1673,38 @@ def main():
                         session = sl.client
                     cancel_ev = threading.Event()
                     with waits_lock:
-                        waits[rid] = cancel_ev
+                        waits[rid] = {"cancel": cancel_ev, "tool": "wait_action", "cid": sl.cid}
                     t_args = (rid, args, cancel_ev, initial, session, sl)
                     threading.Thread(target=wait_action, args=t_args, daemon=True).start()
+                elif name == "wait_interaction":
+                    sl = resident.slot_for(args)
+                    bad_args = sl.validate_wait_interaction_args(args)
+                    if bad_args is not None:
+                        answer(rid, bad_args)
+                        continue
+                    with waits_lock:
+                        busy_wait = any(
+                            w.get("tool") == "wait_interaction" and w.get("cid") == sl.cid
+                            for w in waits.values()
+                        )
+                    if busy_wait:
+                        answer(rid, error("wait_in_progress"))
+                        continue
+                    # Release any held lease synchronously in input order before yielding to autonomy.
+                    released_lease = sl.release_if_leased(reason="wait_interaction")
+                    tracked_sid, tracked_cur = sl._snapshot_event_cursor()
+                    start_stream_id = args["stream_id"].strip() if "stream_id" in args else tracked_sid
+                    if "cursor" in args:
+                        start_cursor = args["cursor"]
+                    elif "stream_id" in args and tracked_sid and start_stream_id != tracked_sid:
+                        start_cursor = None
+                    else:
+                        start_cursor = tracked_cur
+                    cancel_ev = threading.Event()
+                    with waits_lock:
+                        waits[rid] = {"cancel": cancel_ev, "tool": "wait_interaction", "cid": sl.cid}
+                    t_args = (rid, args, cancel_ev, sl, released_lease, start_stream_id, start_cursor)
+                    threading.Thread(target=wait_interaction_worker, args=t_args, daemon=True).start()
                 else:
                     answer(rid, resident.call(name, args))
             else:
@@ -1224,7 +1712,7 @@ def main():
     finally:
         resident.stop.set()
         with waits_lock:
-            active_cancels = list(waits.values())
+            active_cancels = [w["cancel"] for w in waits.values()]
         for cancel in active_cancels:
             cancel.set()
         resident.release_all()

@@ -124,6 +124,8 @@ var bound_control_seq: int = -1
 var resident_name: String = ""
 var bound_home: Variant = null
 var _has_explicit_bound_home: bool = false
+var bound_helper_pockets: IslePocketsScript = null
+var _has_explicit_bound_helper: bool = false
 var at_workbench: bool = true
 var station_mode: String = "workbench" # "workbench" | "stove" | "book"
 var _cat_filter: String = "all"
@@ -208,8 +210,15 @@ var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _recipe_cache_dirty: bool = true
 var _cached_filtered_recipes: Array[Dictionary] = []
 var _cached_can_craft: Dictionary = {} # recipe_id -> bool
-var _cached_pocket_counts: Dictionary = {} # item_id -> int (all slots)
-var _cached_unlocked_counts: Dictionary = {} # item_id -> int (unlocked slots only)
+var _cached_pocket_counts: Dictionary = {} # item_id -> int (all slots: self + helper + storage, craft)
+var _cached_unlocked_counts: Dictionary = {} # item_id -> int (unlocked slots: self + helper + storage, craft)
+var _cached_cook_pocket_counts: Dictionary = {} # item_id -> int (all slots: self + helper + fridge + storage, cooking)
+var _cached_cook_unlocked_counts: Dictionary = {} # item_id -> int (unlocked slots: self + helper + fridge + storage, cooking)
+var _cached_helper_ref: IslePocketsScript = null
+var _cached_helper_rev: int = -1
+var _cached_pockets_rev: int = -1
+var _cached_home_storage_rev: int = -1
+var _cached_home_fridge_sig: int = -1
 
 
 func _ready() -> void:
@@ -467,6 +476,7 @@ func _try_toss_into_pot(item_id: String, max_have: int, from_pos: Vector2, immed
 
 
 func _apply_chef_whim() -> void:
+	_sync_live_stock_cache_if_needed()
 	if _recipe_cache_dirty:
 		_rebuild_recipe_cache()
 	if _cached_free_ingredients.is_empty():
@@ -672,6 +682,127 @@ func _effective_home() -> Variant:
 	return diy.workbench_home if diy != null else null
 
 
+func set_helper_pockets(p_helper: IslePocketsScript = null) -> void:
+	bound_helper_pockets = p_helper
+	_has_explicit_bound_helper = true
+	_invalidate_recipe_cache()
+	if is_open:
+		_ensure_valid_selection()
+		_clamp_batch_qty()
+		_compute_layout()
+		queue_redraw()
+
+
+func clear_helper_pockets_override() -> void:
+	bound_helper_pockets = null
+	_has_explicit_bound_helper = false
+	_invalidate_recipe_cache()
+
+
+func _resolve_kernel_ref() -> Node:
+	var cur: Node = get_parent()
+	while cur != null:
+		if cur.has_method("get_craft_helper_pockets") or cur.has_method("resident_helper_cid"):
+			return cur
+		var ctx_v: Variant = cur.get("_ctx")
+		if ctx_v is Dictionary:
+			var k_v: Variant = (ctx_v as Dictionary).get("kernel", null)
+			if k_v is Node and is_instance_valid(k_v):
+				return k_v as Node
+		cur = cur.get_parent()
+	return null
+
+
+func _effective_helper_pockets() -> IslePocketsScript:
+	if _has_explicit_bound_helper:
+		return bound_helper_pockets if (bound_helper_pockets != null and bound_helper_pockets != pockets) else null
+	var k_ref := _resolve_kernel_ref()
+	if k_ref == null:
+		return null
+	var h_pk: IslePocketsScript = null
+	if k_ref.has_method("get_craft_helper_pockets"):
+		var res_v: Variant = k_ref.call("get_craft_helper_pockets", bound_cid)
+		if res_v is IslePocketsScript:
+			h_pk = res_v as IslePocketsScript
+	if h_pk == null or h_pk == pockets:
+		return null
+	return h_pk
+
+
+static func _compute_storage_sig(home_obj: Variant) -> int:
+	if home_obj == null:
+		return -1
+	var homes_arr: Array = (home_obj as Array) if (home_obj is Array) else [home_obj]
+	if homes_arr.is_empty():
+		return -1
+	var sig: int = (homes_arr.size() * 97 + 13) & 0x7FFFFFFF
+	for h_v in homes_arr:
+		if h_v == null:
+			continue
+		var rev_v: Variant = h_v.get("storage_revision")
+		var rev_i: int = int(rev_v) if rev_v != null else 0
+		var st_v: Variant = h_v.get("storage_items")
+		var st_sz: int = (st_v as Array).size() if (st_v is Array) else 0
+		sig = ((sig * 31) + rev_i) & 0x7FFFFFFF
+		sig = ((sig * 31) + st_sz) & 0x7FFFFFFF
+	return sig
+
+
+static func _compute_fridge_sig(home_obj: Variant) -> int:
+	if home_obj == null:
+		return -1
+	var homes_arr: Array = (home_obj as Array) if (home_obj is Array) else [home_obj]
+	if homes_arr.is_empty():
+		return -1
+	var sig: int = 17
+	var any_items := false
+	for h_v in homes_arr:
+		if h_v == null:
+			continue
+		var fr_v: Variant = h_v.get("fridge_items")
+		if not (fr_v is Array):
+			continue
+		var fr := fr_v as Array
+		if fr.is_empty():
+			continue
+		any_items = true
+		sig = ((sig * 131) + fr.size()) & 0x7FFFFFFF
+		for entry in fr:
+			if entry is Dictionary and not (entry as Dictionary).is_empty():
+				var fd := entry as Dictionary
+				var iid_h: int = String(fd.get("id", "")).hash() & 0x7FFFFFFF
+				var qty_i: int = int(fd.get("qty", 0))
+				var var_h: int = String(fd.get("variant", "")).hash() & 0x7FFFFFFF
+				var locked_i: int = 1 if (IslePocketsScript.is_slot_dict_locked(fd) or bool(fd.get("locked", false))) else 0
+				sig = ((sig * 31) + iid_h) & 0x7FFFFFFF
+				sig = ((sig * 31) + qty_i) & 0x7FFFFFFF
+				sig = ((sig * 31) + var_h) & 0x7FFFFFFF
+				sig = ((sig * 31) + locked_i) & 0x7FFFFFFF
+			else:
+				sig = ((sig * 31) + 7) & 0x7FFFFFFF
+	return sig if any_items else -1
+
+
+func _sync_live_stock_cache_if_needed() -> void:
+	var cur_h := _effective_helper_pockets()
+	var cur_h_rev := cur_h.stock_revision if cur_h != null else -1
+	var cur_p_rev := pockets.stock_revision if pockets != null else -1
+	var eff_h: Variant = _effective_home()
+	var cur_st_rev := _compute_storage_sig(eff_h)
+	var cur_fr_sig := _compute_fridge_sig(eff_h)
+	if cur_h != _cached_helper_ref or cur_h_rev != _cached_helper_rev or cur_p_rev != _cached_pockets_rev or cur_st_rev != _cached_home_storage_rev or cur_fr_sig != _cached_home_fridge_sig:
+		_invalidate_recipe_cache()
+
+
+func get_preview_unlocked_count(item_id: String, for_cooking: Variant = null) -> int:
+	_sync_live_stock_cache_if_needed()
+	if _recipe_cache_dirty:
+		_rebuild_recipe_cache()
+	var use_cook: bool = bool(for_cooking) if (for_cooking is bool) else (station_mode == "stove" or _cat_filter == "cooking" or freeform_mode)
+	var src: Dictionary = _cached_cook_unlocked_counts if use_cook else _cached_unlocked_counts
+	return int(src.get(item_id, 0))
+
+
 func open_modal_for(
 	cid: String,
 	p_pockets: IslePocketsScript,
@@ -709,6 +840,8 @@ func _rebuild_recipe_cache() -> void:
 	_cached_can_craft.clear()
 	_cached_pocket_counts.clear()
 	_cached_unlocked_counts.clear()
+	_cached_cook_pocket_counts.clear()
+	_cached_cook_unlocked_counts.clear()
 	if pockets != null:
 		for si in range(pockets.capacity):
 			var sd := _peek_slot(si)
@@ -721,17 +854,27 @@ func _rebuild_recipe_cache() -> void:
 				if not pockets.is_slot_protected(si, true):
 					_cached_unlocked_counts[iid] = int(_cached_unlocked_counts.get(iid, 0)) + q
 	if db == null or diy == null:
+		_cached_cook_pocket_counts = _cached_pocket_counts.duplicate()
+		_cached_cook_unlocked_counts = _cached_unlocked_counts.duplicate()
 		return
 	var eff_home: Variant = _effective_home()
-	if station_mode == "stove" or _cat_filter == "cooking" or freeform_mode:
-		diy.add_cooking_home_counts(eff_home, _cached_unlocked_counts, _cached_pocket_counts)
-	else:
-		diy.add_storage_counts(eff_home, _cached_unlocked_counts, _cached_pocket_counts)
+	var eff_helper: IslePocketsScript = _effective_helper_pockets()
+	_cached_helper_ref = eff_helper
+	_cached_helper_rev = eff_helper.stock_revision if eff_helper != null else -1
+	_cached_pockets_rev = pockets.stock_revision if pockets != null else -1
+	_cached_home_storage_rev = _compute_storage_sig(eff_home)
+	_cached_home_fridge_sig = _compute_fridge_sig(eff_home)
+	if eff_helper != null:
+		diy.add_helper_pocket_counts(eff_helper, _cached_unlocked_counts, _cached_pocket_counts, db, pockets)
+	_cached_cook_unlocked_counts = _cached_unlocked_counts.duplicate()
+	_cached_cook_pocket_counts = _cached_pocket_counts.duplicate()
+	diy.add_storage_counts(eff_home, _cached_unlocked_counts, _cached_pocket_counts)
+	diy.add_cooking_home_counts(eff_home, _cached_cook_unlocked_counts, _cached_cook_pocket_counts)
 
 	_cached_free_ingredients.clear()
-	for iid_k in _cached_unlocked_counts.keys():
+	for iid_k in _cached_cook_unlocked_counts.keys():
 		var iid_s := String(iid_k)
-		var have_q := int(_cached_unlocked_counts.get(iid_s, 0))
+		var have_q := int(_cached_cook_unlocked_counts.get(iid_s, 0))
 		if have_q > 0 and IsleProceduralCookingScript.is_culinary_ingredient(iid_s, db):
 			_cached_free_ingredients.append({"id": iid_s, "have": have_q})
 	_cached_free_ingredients.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -765,7 +908,7 @@ func _rebuild_recipe_cache() -> void:
 		var check_st := cur_st if at_workbench else rec_st
 		var ok_mk := false
 		if pockets != null:
-			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, eff_home).get("ok", false))
+			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, eff_home, eff_helper).get("ok", false))
 		_cached_can_craft[rid] = ok_mk
 		if _only_craftable and not ok_mk:
 			continue
@@ -859,11 +1002,23 @@ func close_modal() -> void:
 	bound_cid = "clover"
 	resident_name = ""
 	bound_home = null
+	bound_helper_pockets = null
+	_has_explicit_bound_helper = false
+	_cached_helper_ref = null
+	_cached_helper_rev = -1
+	_cached_pockets_rev = -1
+	_cached_home_storage_rev = -1
+	_cached_home_fridge_sig = -1
+	_cached_pocket_counts.clear()
+	_cached_unlocked_counts.clear()
+	_cached_cook_pocket_counts.clear()
+	_cached_cook_unlocked_counts.clear()
+	_cached_free_ingredients.clear()
+	_recipe_cache_dirty = true
 	bound_control_seq = -1
 	if _default_pockets != null:
 		pockets = _default_pockets
 		_pockets_has_peek = -1
-		_recipe_cache_dirty = true
 	set_process(false)
 	_card_rects.clear()
 	_batch_rects.clear()
@@ -922,6 +1077,7 @@ func refresh() -> void:
 
 
 func get_max_craftable(recipe_id: String = "") -> int:
+	_sync_live_stock_cache_if_needed()
 	var rid := recipe_id if not recipe_id.is_empty() else _selected_recipe_id
 	if rid.is_empty() or db == null or diy == null or pockets == null:
 		return 0
@@ -931,9 +1087,10 @@ func get_max_craftable(recipe_id: String = "") -> int:
 	var rec_st := String(srec.get("workbench_kind", "craft"))
 	var check_st := ("cooking" if station_mode == "stove" else "craft") if at_workbench else rec_st
 	var eff_home_mc: Variant = _effective_home()
+	var eff_helper_mc: IslePocketsScript = _effective_helper_pockets()
 	var best := 0
 	for q in range(1, MAX_BATCH_QTY + 1):
-		if bool(diy.can_craft_on(rid, pockets, check_st, q, {}, {}, eff_home_mc).get("ok", false)):
+		if bool(diy.can_craft_on(rid, pockets, check_st, q, {}, {}, eff_home_mc, eff_helper_mc).get("ok", false)):
 			best = q
 		else:
 			break
@@ -1077,6 +1234,7 @@ func _category_recipes() -> Array[Dictionary]:
 
 
 func _filtered_recipes() -> Array[Dictionary]:
+	_sync_live_stock_cache_if_needed()
 	if _recipe_cache_dirty:
 		_rebuild_recipe_cache()
 	return _cached_filtered_recipes
@@ -1098,11 +1256,12 @@ func _empty_state_copy() -> Dictionary:
 		var n_locked := 0
 		var n_full := 0
 		var n_missing := 0
+		var eff_helper_es := _effective_helper_pockets()
 		for r in cat_list:
 			var rid := String(r.get("id", ""))
 			var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
 			var check_st := cur_st if at_workbench else ("cooking" if is_cook else "craft")
-			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, _effective_home()).get("reason", ""))
+			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, _effective_home(), eff_helper_es).get("reason", ""))
 			match rsn:
 				"wrong_station": n_wrong_station += 1
 				"materials_locked": n_locked += 1
@@ -1361,7 +1520,7 @@ func _compute_layout() -> void:
 func _can_cook_freeform_now() -> bool:
 	if not at_workbench or station_mode != "stove" or diy == null or pockets == null or _free_pot.is_empty():
 		return false
-	return bool(diy.can_cook_freeform(_build_freeform_spec(), pockets, 1, {}, {}, _effective_home()).get("ok", false))
+	return bool(diy.can_cook_freeform(_build_freeform_spec(), pockets, 1, {}, {}, _effective_home(), _effective_helper_pockets()).get("ok", false))
 
 
 func _can_craft_selected_now() -> bool:
@@ -1370,7 +1529,7 @@ func _can_craft_selected_now() -> bool:
 	if not at_workbench or _selected_recipe_id.is_empty() or diy == null or pockets == null:
 		return false
 	var st_k := "cooking" if station_mode == "stove" else "craft"
-	return bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home()).get("ok", false))
+	return bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home(), _effective_helper_pockets()).get("ok", false))
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -1785,7 +1944,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and not _selected_recipe_id.is_empty():
 			var st_k := "cooking" if station_mode == "stove" else "craft"
-			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home()).get("ok", false)):
+			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home(), _effective_helper_pockets()).get("ok", false)):
 				_pending_craft_id = _selected_recipe_id
 				_pending_craft_qty = _batch_qty
 				_pending_craft_cid = bound_cid
@@ -1800,6 +1959,7 @@ func _gui_input(event: InputEvent) -> void:
 func _draw() -> void:
 	if not is_open or db == null or diy == null or pockets == null:
 		return
+	_sync_live_stock_cache_if_needed()
 	if _recipe_cache_dirty or _layout_dirty or _layout_vp_size != size:
 		_compute_layout()
 	var f := M.get_body_font()
@@ -1994,7 +2154,8 @@ func _draw() -> void:
 	var ing_bottom := (_batch_row_rect.position.y - 5.0) if _batch_row_rect.has_area() else (_craft_btn_rect.position.y - 6.0)
 	var avail_ing_h := maxf(20.0, ing_bottom - ing_top)
 	var ingr := srec.get("ingredients", {}) as Dictionary
-	_draw_ingredients_block(f, rx, rw, ing_top, ing_bottom, avail_ing_h, ingr, _batch_qty)
+	var is_cook_rec := (String(srec.get("workbench_kind", "craft")) == "cooking")
+	_draw_ingredients_block(f, rx, rw, ing_top, ing_bottom, avail_ing_h, ingr, _batch_qty, false, is_cook_rec)
 
 	# Batch Stepper: "数量"  [ - ]  N / max  [ + ]
 	var can_dec := _batch_qty > 1
@@ -2007,7 +2168,6 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(_batch_val_rect.position.x, M.text_baseline_y(_batch_val_rect.position.y, _batch_val_rect.size.y, 12)), val_txt, HORIZONTAL_ALIGNMENT_CENTER, _batch_val_rect.size.x, 12, val_col)
 	M.draw_icon_keycap(self, _batch_inc_rect, "", "+", "normal" if can_inc else "locked", can_inc and _kstate.is_pressed("batch_inc"), can_inc and _kstate.is_hovered("batch_inc"))
 
-	var is_cook_rec := (String(srec.get("workbench_kind", "craft")) == "cooking")
 	if _craft_anim_t >= 0.0:
 		var frac := clampf(_craft_anim_t / 0.55, 0.0, 1.0)
 		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
@@ -2018,7 +2178,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(prog_r.position.x, M.text_baseline_y(prog_r.position.y, prog_r.size.y, 12)), prog_lbl, HORIZONTAL_ALIGNMENT_CENTER, prog_r.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
-		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, _effective_home())
+		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, _effective_home(), _effective_helper_pockets())
 		var can_now := at_workbench and bool(chk.get("ok", false))
 		var base_verb := "烹饪" if is_cook_rec else "制作"
 		var blbl := ("%s ×%d" % [base_verb, _batch_qty]) if _batch_qty > 1 else base_verb
@@ -2044,11 +2204,13 @@ func _draw() -> void:
 		M.draw_key_hint(self, _filter_rect, "显示全部配方" if _only_craftable else "仅看可制作")
 
 
-func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_bottom: float, avail_ing_h: float, ingr: Dictionary, mult_qty: int, force_two_col: bool = false) -> void:
+func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_bottom: float, avail_ing_h: float, ingr: Dictionary, mult_qty: int, force_two_col: bool = false, use_cook_stock: bool = false) -> void:
 	var ing_keys := ingr.keys()
 	var n_ing := ing_keys.size()
 	if n_ing <= 0:
 		return
+	var unlocked_map: Dictionary = _cached_cook_unlocked_counts if use_cook_stock else _cached_unlocked_counts
+	var total_map: Dictionary = _cached_cook_pocket_counts if use_cook_stock else _cached_pocket_counts
 	var use_two_col := force_two_col or (n_ing >= 3 and avail_ing_h < float(n_ing) * 21.0)
 	if use_two_col:
 		var n_rows := int(ceil(float(n_ing) * 0.5))
@@ -2057,8 +2219,8 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 		for idx_i in range(n_ing):
 			var iid := String(ing_keys[idx_i])
 			var need := int(ingr[iid]) * mult_qty
-			var have := int(_cached_unlocked_counts.get(iid, 0))
-			var locked_n := maxi(0, int(_cached_pocket_counts.get(iid, 0)) - have)
+			var have := int(unlocked_map.get(iid, 0))
+			var locked_n := maxi(0, int(total_map.get(iid, 0)) - have)
 			var ok_i := have >= need
 			var col_i := idx_i % 2
 			var row_i := idx_i / 2
@@ -2092,8 +2254,8 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 		for idx_i in range(n_ing):
 			var iid := String(ing_keys[idx_i])
 			var need := int(ingr[iid]) * mult_qty
-			var have := int(_cached_unlocked_counts.get(iid, 0))
-			var locked_n := maxi(0, int(_cached_pocket_counts.get(iid, 0)) - have)
+			var have := int(unlocked_map.get(iid, 0))
+			var locked_n := maxi(0, int(total_map.get(iid, 0)) - have)
 			var ok_i := have >= need
 			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var ic_r := Rect2(rx, roundf(iy + (row_h - ic_sz) * 0.5), ic_sz, ic_sz)
@@ -2220,7 +2382,7 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, _right_r: Rect2, pag_r: Rec
 		elif _free_pot.is_empty():
 			cta_lbl = "请先投料"
 		elif not can_go:
-			var chk_f := diy.can_cook_freeform(_build_freeform_spec(), pockets, 1, {}, {}, _effective_home())
+			var chk_f := diy.can_cook_freeform(_build_freeform_spec(), pockets, 1, {}, {}, _effective_home(), _effective_helper_pockets())
 			var rsn_f := String(chk_f.get("reason", ""))
 			cta_lbl = "口袋已满" if rsn_f == "pocket_full" else ("未解锁" if rsn_f == "cooking_locked" else "材料不足")
 		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot", cta_lbl, "coral" if can_go else "locked", can_go and _kstate.is_pressed("cta"), can_go and _kstate.is_hovered("cta"))

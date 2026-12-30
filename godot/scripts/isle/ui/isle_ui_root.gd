@@ -243,6 +243,7 @@ signal event_greet_spring_villager_requested(villager_id: String)
 signal event_draw_spring_fair_requested()
 signal airport_return_home_requested()
 signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary, worn_design: Dictionary)
+signal wardrobe_lock_toggled(scope: String, slot: String)
 signal boutique_checkout_requested(cart: Array, equipped: Dictionary, equipped_variant: Dictionary, wear_now: bool)
 signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
 signal design_wear_requested(design_id: String)
@@ -525,6 +526,10 @@ func is_harbor_overlay_hit(screen_pos: Vector2) -> bool:
 	return harbor_overlay != null and harbor_overlay.visible and harbor_overlay.hit_test_point(screen_to_ui(screen_pos))
 
 
+func is_resident_rail_hit(screen_pos: Vector2) -> bool:
+	return hud != null and hud.visible and hud.has_method("is_resident_rail_hit") and bool(hud.call("is_resident_rail_hit", screen_to_ui(screen_pos)))
+
+
 func open_remote_peer_passport(peer_info: Dictionary) -> bool:
 	if peer_info.is_empty():
 		return false
@@ -612,6 +617,10 @@ func set_player_actor_ref(actor_ref: Variant) -> void:
 func set_live_player_portrait(p_tex: Texture2D, base_rec: Dictionary) -> void:
 	_ctx["live_portrait_tex"] = p_tex
 	_ctx["player_base_recipe"] = base_rec
+	if hud != null and hud.has_method("get_resident_rail"):
+		var rr_lp: Variant = hud.call("get_resident_rail")
+		if rr_lp != null and is_instance_valid(rr_lp) and rr_lp.has_method("invalidate_portraits"):
+			rr_lp.call("invalidate_portraits", "clover")
 	var pm = _peek_modal("passport_modal")
 	if pm != null and pm.has_method("set_live_portrait_texture"):
 		pm.call("set_live_portrait_texture", p_tex)
@@ -746,6 +755,11 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 		tb_ref.call("set_desktop_pet_collapsed", suspended)
 	if hud != null and is_instance_valid(hud):
 		hud.set_process((not suspended) and hud.visible)
+		var rr_pet: Variant = hud.call("get_resident_rail") if hud.has_method("get_resident_rail") else null
+		if rr_pet != null and is_instance_valid(rr_pet):
+			if suspended and rr_pet.has_method("close_popover"):
+				rr_pet.call("close_popover")
+			rr_pet.set_process((not suspended) and hud.visible)
 	if world_bubble_overlay != null and is_instance_valid(world_bubble_overlay):
 		world_bubble_overlay.set_process(not suspended)
 	if ui_sub_viewport != null and is_instance_valid(ui_sub_viewport):
@@ -1383,6 +1397,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"tailor_modal":
 			m.wardrobe_apply_requested.connect(func(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> void: wardrobe_apply_requested.emit(eq, ev, wd))
+			m.wardrobe_lock_toggled.connect(func(scope: String, slot: String) -> void: wardrobe_lock_toggled.emit(scope, slot))
 			m.boutique_checkout_requested.connect(func(cart: Array, eq: Dictionary, ev: Dictionary, wear_now: bool) -> void: boutique_checkout_requested.emit(cart, eq, ev, wear_now))
 			m.closed.connect(_sync_hud_modal_flags)
 		"design_modal":
@@ -1987,9 +2002,13 @@ func cancel_hero_pointer_gestures() -> void:
 	## Called on a control switch: any hovering / mid-gesture world pointer context is dropped.
 	if context_menu != null:
 		context_menu.clear_hover_hint()
+	if hud != null and hud.has_method("close_resident_rail_popover"):
+		hud.call("close_resident_rail_popover")
 
 
 func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
+	if hud != null and hud.has_method("close_resident_rail_popover"):
+		hud.call("close_resident_rail_popover")
 	if context_menu != null:
 		context_menu.open_at(screen_to_ui(screen_pos), actions, ticket)
 
@@ -2001,7 +2020,7 @@ func close_context_menu() -> void:
 
 func set_world_hover(screen_pos: Vector2, label: String, icon_name: String = "") -> void:
 	if context_menu != null:
-		if is_input_blocked() or _hovering_blocking_ui or (hud != null and hud.has_method("is_offscreen_pill_hovered") and bool(hud.call("is_offscreen_pill_hovered"))):
+		if is_input_blocked() or _hovering_blocking_ui or (hud != null and hud.has_method("is_offscreen_pill_hovered") and bool(hud.call("is_offscreen_pill_hovered"))) or (hud != null and hud.has_method("is_resident_rail_hovered") and bool(hud.call("is_resident_rail_hovered"))):
 			context_menu.clear_hover_hint()
 		else:
 			context_menu.set_hover_hint(screen_to_ui(screen_pos), label, icon_name)
@@ -2148,6 +2167,18 @@ func open_cabin_shelf_tray(
 ) -> void:
 	close_all_modals(true)
 	cabin_shelf_tray.open_tray(p_title, p_department, p_entries, p_anchor_ui, p_wallet_total, p_on_buy, p_bound_cid, p_bound_control_seq)
+	_sync_hud_modal_flags()
+
+
+func open_commerce_pricing_tray(ctx: Dictionary) -> void:
+	close_all_modals(true)
+	cabin_shelf_tray.open_commerce_pricing_tray(ctx)
+	_sync_hud_modal_flags()
+
+
+func open_stall_config_tray(ctx: Dictionary) -> void:
+	close_all_modals(true)
+	cabin_shelf_tray.open_stall_config_tray(ctx)
 	_sync_hud_modal_flags()
 
 
@@ -2605,21 +2636,30 @@ func open_home(tab: String = "storage", home_id: String = "") -> void:
 		target_h = k_ref.call("get_home_by_id", req_hid)
 	if target_h == null:
 		target_h = _resolve_active_home_for_ui()
+	var want_tab := tab if tab in ["storage", "fridge", "upgrade"] else "storage"
 	var actor_cid := "clover"
-	if k_ref != null and target_h != null:
+	if k_ref != null:
 		if k_ref.has_method("get_controlled_cid"):
 			actor_cid = String(k_ref.call("get_controlled_cid")).strip_edges().to_lower()
 		if actor_cid.is_empty():
 			show_toast("当前无人受控")
 			return
-		if k_ref.has_method("can_actor_manage_home"):
-			var thid := String(target_h.get("bound_home_id")) if target_h.get("bound_home_id") != null else "home_clover"
-			if not bool(k_ref.call("can_actor_manage_home", actor_cid, thid)):
-				show_toast("非本屋居民，无法打开他人住宅仓库")
-				return
+		if want_tab in ["storage", "fridge"]:
+			if k_ref.has_method("can_actor_access_shared_storage"):
+				if not bool(k_ref.call("can_actor_access_shared_storage", actor_cid)):
+					show_toast("当前无法使用家园共享储物")
+					return
+		else:
+			if target_h != null and k_ref.has_method("can_actor_manage_home"):
+				var thid := String(target_h.get("bound_home_id")) if target_h.get("bound_home_id") != null else "home_clover"
+				if not bool(k_ref.call("can_actor_manage_home", actor_cid, thid)):
+					show_toast("非本屋居民，无法改建他人住宅")
+					return
 	close_all_modals(true)
 	if target_h != null:
 		home_modal.home = target_h
+	if home_modal.has_method("set_shared_context"):
+		home_modal.call("set_shared_context", k_ref, k_ref.get("homes") if k_ref != null else null, k_ref.get("residents") if k_ref != null else null, actor_cid)
 	if k_ref != null and k_ref.has_method("get_resident_pockets"):
 		var pk_h: Variant = k_ref.call("get_resident_pockets", actor_cid)
 		if pk_h != null:
@@ -2628,7 +2668,7 @@ func open_home(tab: String = "storage", home_id: String = "") -> void:
 		var wl_h: Variant = k_ref.call("get_resident_wallet", actor_cid)
 		if wl_h != null:
 			home_modal.wallet = wl_h
-	home_modal.open_modal(tab)
+	home_modal.open_modal(want_tab)
 	_animate_modal_open_if_idle(home_modal)
 	_sync_hud_modal_flags()
 
@@ -2654,6 +2694,10 @@ func open_renovation(tab: String = "structure", home_id: String = "") -> void:
 	renovation_modal.open_modal(tab, eff_hid)
 	_animate_modal_open_if_idle(renovation_modal)
 	_sync_hud_modal_flags()
+
+
+func open_renovation_modal(tab: String = "structure", home_id: String = "") -> void:
+	open_renovation(tab, home_id)
 
 
 func open_street_facade_remodel(placement_id: String) -> void:
@@ -2734,7 +2778,9 @@ func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode:
 			ctl_seq = int(k_ref.get("control_switch_seq"))
 		if k_ref.has_method("get_resident_display_name"):
 			r_name = String(k_ref.call("get_resident_display_name", ctl))
-		if k_ref.has_method("get_resident_home"):
+		if k_ref.has_method("get_shared_homes_for_materials"):
+			h_bind = k_ref.call("get_shared_homes_for_materials", ctl)
+		elif k_ref.has_method("get_resident_home"):
 			h_bind = k_ref.call("get_resident_home", ctl)
 		elif k_ref.has_method("get_resident_home_id"):
 			var hid := String(k_ref.call("get_resident_home_id", ctl))
@@ -2873,6 +2919,8 @@ func clear_toast() -> void:
 func refresh_all_views() -> void:
 	if hud != null:
 		hud.rebuild_minimap_texture()
+		if hud.has_method("refresh_resident_rail"):
+			hud.call("refresh_resident_rail", false)
 	for k in _modals.keys():
 		var m = _modals[k]
 		if not is_instance_valid(m):
@@ -3117,6 +3165,8 @@ func _sync_hud_modal_flags() -> void:
 		if harbor_overlay.has_method("set_polaroid_reveal_active"):
 			harbor_overlay.call("set_polaroid_reveal_active", cm_polaroid_reveal)
 	hud._layout_controls()
+	if hud.has_method("refresh_resident_rail"):
+		hud.call("refresh_resident_rail", false)
 	hud.queue_redraw()
 	_sync_modal_3d_pause_state()
 

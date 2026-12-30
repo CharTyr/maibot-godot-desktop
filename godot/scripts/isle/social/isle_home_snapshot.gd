@@ -33,6 +33,12 @@ static func placement(p: Dictionary) -> Dictionary:
 		out.def_id = out.get("item_id","")
 	var md: Dictionary = p.get("meta", {}) if p.get("meta") is Dictionary else {}
 	out.meta = pick(md, META)
+	# Strip internal commerce accounting fields (defense-in-depth alongside META whitelist).
+	out.meta.erase("sale")
+	out.meta.erase("stall")
+	out.meta.erase("for_sale")
+	out.meta.erase("sale_price")
+	out.meta.erase("seller_cid")
 	if Pockets.is_harbor_gift_meta(md):
 		out.meta.protected = true
 	if md.get("local_offset") is Array and md.local_offset.size() == 3:
@@ -238,6 +244,7 @@ static func _terrain(tm) -> Dictionary:
 	var sf_clean := _sanitize_street_facades(tm.landmarks.get(HouseBlueprint.STREET_FACADE_LANDMARK_KEY, null))
 	if not sf_clean.is_empty():
 		land[HouseBlueprint.STREET_FACADE_LANDMARK_KEY] = sf_clean
+	land.erase("commerce_v1")
 	var t := {"island_name":tm.island_name,"layout_id":tm.layout_id,"hemisphere":tm.hemisphere,"native_fruit":tm.native_fruit,"native_flower":tm.native_flower,"landmarks":land,"bridges":{},"ramps":{}}
 	for key in ["ground","height","path","chamfer"]:
 		t[key] = tm.get(key + "_arr").duplicate()
@@ -608,6 +615,7 @@ static func decode(root: Dictionary, cache: Dictionary, previous := {}) -> Dicti
 			dec_land.erase(HouseBlueprint.STREET_FACADE_LANDMARK_KEY)
 		else:
 			dec_land[HouseBlueprint.STREET_FACADE_LANDMARK_KEY] = dec_sf
+	dec_land.erase("commerce_v1")
 	var inside: Dictionary = out.interiors_and_shop_chunk
 	var assets: Dictionary = out.assets
 	for key in ["boxes","patterns","blueprints","ground","people"]:

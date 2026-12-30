@@ -110,12 +110,12 @@ static func cost(op: String, ground: int, path: int) -> Dictionary:
 
 static func _ledger_for(k: Variant) -> Ledger:
 	var cid := String(k.get("controlled_cid")).strip_edges().to_lower()
-	if not cid.is_empty() and cid != "clover" and k.has_method("get_resident_pockets"):
-		var rpk: Variant = k.call("get_resident_pockets", cid)
-		var rhm: Variant = k.call("get_resident_home", cid) if k.has_method("get_resident_home") else null
-		if rpk != null:
-			return Ledger.new(rpk, rhm)
-	return Ledger.new(k.pockets, k.home)
+	var eff_cid := cid if not cid.is_empty() else "clover"
+	var rpk: Variant = k.call("get_resident_pockets", eff_cid) if k.has_method("get_resident_pockets") else k.pockets
+	if rpk == null:
+		rpk = k.pockets
+	var shared_homes: Variant = k.call("get_shared_homes_for_materials", eff_cid) if k.has_method("get_shared_homes_for_materials") else k.home
+	return Ledger.new(rpk, shared_homes)
 
 
 func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: int, removing: bool) -> Dictionary:

@@ -16,6 +16,8 @@ class_name IsleHouseRenovationModal
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const Blueprint = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleVenueSemanticsScript = preload("res://scripts/isle/facilities/isle_venue_semantics.gd")
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 
 signal closed()
@@ -23,9 +25,28 @@ signal closed()
 const TABS: Array[Dictionary] = [
 	{"id": "structure", "label": "结构", "icon": "arch"},
 	{"id": "exterior", "label": "外观", "icon": "palette"},
+	{"id": "venue", "label": "场所", "icon": "shop"},
 	{"id": "drafts", "label": "草案", "icon": "newspaper"},
 	{"id": "project", "label": "工程", "icon": "hardhat"},
 ]
+
+const VENUE_MOUNT_OPTIONS: Array[Dictionary] = [
+	{"id": "none", "label": "无"},
+	{"id": "wall", "label": "墙挂"},
+	{"id": "side", "label": "侧悬"},
+	{"id": "stand", "label": "立牌"},
+]
+
+const VENUE_CAP_ZH := {
+	"dining": "餐饮",
+	"reading": "阅读",
+	"crafting": "手作",
+	"cooking": "烹饪",
+	"tabletop": "桌游",
+	"music": "音乐",
+	"boutique": "服饰",
+	"commerce": "售卖",
+}
 
 const ROOM_SHORT_ZH := {
 	"main": "主厅",
@@ -153,6 +174,18 @@ var _reconfirm_quote: Dictionary = {}
 var _status_banner: String = ""
 var _status_banner_t: float = 0.0
 
+var _venue_name_draft: String = ""
+var _venue_sign_mount: String = "none"
+var _venue_sign_design_id: String = ""
+var _venue_manager_cid: String = ""
+var _venue_name_edit: LineEdit = null
+var _syncing_venue_name_edit: bool = false
+var _venue_name_rect: Rect2 = Rect2()
+var _venue_thumb_rect: Rect2 = Rect2()
+var _venue_design_name_rect: Rect2 = Rect2()
+var _venue_summary_rect: Rect2 = Rect2()
+var _venue_design_tex_cache: Dictionary = {}
+
 var _dragging_orbit: bool = false
 var _drag_last_x: float = 0.0
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -244,7 +277,8 @@ func _ensure_preview_viewport() -> void:
 	_preview_env.ambient_light_sky_contribution = 0.0
 	_preview_env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	_preview_env.ambient_light_color = Color("#6E7B90")
-	_preview_env.ambient_light_energy = 0.52
+	var init_amb_mul: float = 0.05 if RenderingServer.get_current_rendering_method() == "gl_compatibility" else 1.0
+	_preview_env.ambient_light_energy = 0.52 * init_amb_mul
 	_preview_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	_preview_env.glow_enabled = false
 	env_node.environment = _preview_env
@@ -352,10 +386,11 @@ func _ensure_preview_viewport() -> void:
 func _apply_preview_lighting() -> void:
 	if _preview_env == null or _preview_sun == null:
 		return
+	var amb_mul: float = 0.05 if RenderingServer.get_current_rendering_method() == "gl_compatibility" else 1.0
 	if _preview_dusk:
 		_preview_env.background_color = Color("#3D466E")
 		_preview_env.ambient_light_color = Color("#586796")
-		_preview_env.ambient_light_energy = 0.56
+		_preview_env.ambient_light_energy = 0.56 * amb_mul
 		_preview_sun.rotation_degrees = Vector3(-30.0, -48.0, 0.0)
 		_preview_sun.light_color = Color("#FFB078")
 		_preview_sun.light_energy = 0.84
@@ -373,7 +408,7 @@ func _apply_preview_lighting() -> void:
 	else:
 		_preview_env.background_color = Color("#CBE5F4")
 		_preview_env.ambient_light_color = Color("#6E7B90")
-		_preview_env.ambient_light_energy = 0.52
+		_preview_env.ambient_light_energy = 0.52 * amb_mul
 		_preview_sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
 		_preview_sun.light_color = Color("#FFF4EA")
 		_preview_sun.light_energy = 1.04
@@ -445,6 +480,10 @@ func _isolate_and_light_preview_node(root_node: Node) -> void:
 	while not stack.is_empty():
 		var cur: Node = stack.pop_back()
 		if cur is MeshInstance3D:
+			if cur.name in ["VenueSignArtFront", "VenueSignArtBack", "LampBulb"]:
+				for ch_skip in cur.get_children():
+					stack.append(ch_skip)
+				continue
 			var mi: MeshInstance3D = cur as MeshInstance3D
 			var src_ov: Variant = mi.get_meta("_preview_src_mat_override") if mi.has_meta("_preview_src_mat_override") else null
 			if src_ov == null and mi.material_override is ShaderMaterial:
@@ -533,6 +572,7 @@ func open_for_street_building(p_kernel: Node, placement_id: String) -> void:
 	if DisplayServer.get_name() != "headless":
 		_ensure_preview_viewport()
 	_compute_layout_and_buttons()
+	_sync_venue_name_edit()
 	_sync_preview_vp_size()
 	_rebuild_preview_geometry(true)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -547,12 +587,13 @@ func open_modal(initial_tab: String = "structure", target_home_id: String = "") 
 	_street_cfg = {}
 	_street_default_cfg = {}
 	_target_home_id = target_home_id.strip_edges()
-	_tab = initial_tab if initial_tab in ["structure", "exterior", "drafts", "project"] else "structure"
+	_tab = initial_tab if initial_tab in ["structure", "exterior", "venue", "drafts", "project"] else "structure"
 	var home: Variant = _resolve_bound_home()
 	if home == null:
 		return
 	if _target_home_id.is_empty() and home.get("bound_home_id") != null:
 		_target_home_id = String(home.get("bound_home_id")).strip_edges()
+	_load_venue_draft_from_home()
 	var ren: Variant = home.get("renovation")
 	_move_yard = true
 	if ren != null and bool(ren.call("is_preparing")):
@@ -590,6 +631,7 @@ func open_modal(initial_tab: String = "structure", target_home_id: String = "") 
 	if DisplayServer.get_name() != "headless":
 		_ensure_preview_viewport()
 	_compute_layout_and_buttons()
+	_sync_venue_name_edit()
 	_sync_preview_vp_size()
 	_refresh_quote_and_preview(true)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -604,6 +646,7 @@ func close_modal() -> void:
 	_orbit_cam_dirty = false
 	set_process(false)
 	_kstate.reset(self)
+	_sync_venue_name_edit()
 	if _preview_vp != null:
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -921,7 +964,8 @@ func _rebuild_preview_geometry(force: bool = false) -> void:
 		return
 	var pbp := _get_preview_blueprint()
 	var padj := _compute_preview_adjacency(pbp)
-	var bp_sig := JSON.stringify(pbp) + "|" + String(padj.get("sig", ""))
+	var venue_ctx := _build_preview_venue_ctx()
+	var bp_sig := JSON.stringify(pbp) + "|" + String(padj.get("sig", "")) + "|" + _build_preview_venue_sig()
 	var geom_changed := (bp_sig != _last_preview_bp_sig) or (force and _preview_model_holder.get_child_count() == 0)
 	if geom_changed:
 		_last_preview_bp_sig = bp_sig
@@ -929,7 +973,7 @@ func _rebuild_preview_geometry(force: bool = false) -> void:
 			_preview_model_holder.remove_child(c)
 			c.queue_free()
 		if catalog != null and DisplayServer.get_name() != "headless":
-			var m := Blueprint.build_exterior_preview_node(pbp, catalog, padj)
+			var m := Blueprint.build_exterior_preview_node(pbp, catalog, padj, venue_ctx)
 			_preview_model_holder.add_child(m)
 		_last_preview_light_dusk = -1
 	_apply_preview_lighting_and_materials(geom_changed)
@@ -1122,6 +1166,8 @@ func _compute_layout_and_buttons() -> void:
 
 	if is_street_mode():
 		_move_home_rect = Rect2()
+		_venue_name_rect = Rect2()
+		_sync_venue_name_edit()
 		_preview_rect = Rect2(px + pad, content_y, left_w, content_h)
 		_floorplan_rect = Rect2()
 		_tab_rects.clear()
@@ -1151,15 +1197,19 @@ func _compute_layout_and_buttons() -> void:
 	# Right Column Top Tabs
 	_tab_rects.clear()
 	var tab_h := 22.0 if _is_compact else 24.0
-	var tab_gap := 4.0
-	var tab_w := floorf((right_w - tab_gap * 3.0) / 4.0)
+	var tab_gap := 3.0 if _is_compact else 4.0
+	var tab_w := floorf((right_w - tab_gap * float(TABS.size() - 1)) / float(TABS.size()))
 	for ti in range(TABS.size()):
 		_tab_rects.append(Rect2(right_x + float(ti) * (tab_w + tab_gap), content_y, tab_w, tab_h))
 
 	var body_y := content_y + tab_h + 6.0
-	var foot_h := 24.0 if _tab in ["structure", "exterior"] else 0.0
+	var foot_h := 24.0 if _tab in ["structure", "exterior", "venue"] else 0.0
 	var body_h := py + ph - pad - body_y - (foot_h + 6.0 if foot_h > 0.0 else 0.0)
 	var body_r := Rect2(right_x, body_y, right_w, body_h)
+	_venue_name_rect = Rect2()
+	_venue_thumb_rect = Rect2()
+	_venue_design_name_rect = Rect2()
+	_venue_summary_rect = Rect2()
 
 	_buttons.clear()
 
@@ -1196,11 +1246,24 @@ func _compute_layout_and_buttons() -> void:
 	match _tab:
 		"structure": _layout_structure_tab(body_r)
 		"exterior": _layout_exterior_tab(body_r)
+		"venue": _layout_venue_tab(body_r)
 		"drafts": _layout_drafts_tab(body_r)
 		"project": _layout_project_tab(body_r)
 
-	# Shared Footer for Structure & Exterior tabs
-	if foot_h > 0.0:
+	# Shared Footer for Structure, Exterior & Venue tabs
+	if _tab == "venue" and foot_h > 0.0:
+		var fy_v := body_r.end.y + 6.0
+		var can_mut_v := _can_mutate_bound_home()
+		var dirty_v := _is_venue_draft_dirty()
+		var is_def_v := _is_venue_draft_default()
+		var rst_w := floorf((right_w - 6.0) * 0.42)
+		var save_w := right_w - rst_w - 6.0
+		var rst_ic := "undo" if rst_w >= 88.0 else ""
+		_add_btn(Rect2(right_x, fy_v, rst_w, foot_h), "venue_reset", null, "normal" if (can_mut_v and not is_def_v) else "locked", false, rst_ic, "恢复默认")
+		var save_lbl := "保存挂牌" if (can_mut_v and dirty_v) else ("已保存" if can_mut_v else "只读")
+		var save_sty := "coral" if (can_mut_v and dirty_v) else "locked"
+		_add_btn(Rect2(right_x + rst_w + 6.0, fy_v, save_w, foot_h), "venue_save", null, save_sty, false, "check", save_lbl)
+	elif foot_h > 0.0:
 		var fy := body_r.end.y + 6.0
 		var reset_w := 28.0
 		var draft_w := 80.0 if _is_compact else 88.0
@@ -1209,6 +1272,7 @@ func _compute_layout_and_buttons() -> void:
 		_add_btn(Rect2(right_x + reset_w + 4.0, fy, draft_w, foot_h), "save_draft", null, "mint", false, "copy", "存草案")
 		var cta := _primary_cta_info()
 		_add_btn(Rect2(right_x + reset_w + draft_w + 8.0, fy, cta_w, foot_h), String(cta["action"]), cta.get("payload", null), String(cta["style"]), false, String(cta["icon"]), String(cta["label"]))
+	_sync_venue_name_edit()
 
 
 func _primary_cta_info() -> Dictionary:
@@ -1532,6 +1596,8 @@ func _layout_exterior_tab(br: Rect2) -> void:
 		{"k": "flowerboxes", "ic": "sakura", "lbl": "花箱·开" if bool(ext_d.get("flowerboxes", true)) else "花箱·关"},
 	]
 	var col_w := floorf((iw - 6.0) * 0.5)
+	var pill_w := col_w - lock_w - 2.0
+	var show_det_ic := pill_w >= 84.0
 	for si in range(detail_slots.size()):
 		var sd: Dictionary = detail_slots[si]
 		var col := si % 2
@@ -1540,8 +1606,20 @@ func _layout_exterior_tab(br: Rect2) -> void:
 		var sy := ry4 + float(row) * (pr_h + pr_gap)
 		var k_s := String(sd["k"])
 		var locked := bool(_locks.get(k_s, false))
-		_add_btn(Rect2(sx, sy, col_w - lock_w - 2.0, pr_h), "cycle_ext_slot", k_s, "normal", false, String(sd["ic"]), String(sd["lbl"]))
+		var det_lbl := String(sd["lbl"])
+		if not show_det_ic:
+			det_lbl = _compact_ext_pill_label(det_lbl, pill_w - 6.0)
+		_add_btn(Rect2(sx, sy, pill_w, pr_h), "cycle_ext_slot", k_s, "normal", false, String(sd["ic"]) if show_det_ic else "", det_lbl)
 		_add_btn(Rect2(sx + col_w - lock_w, sy, lock_w, pr_h), "toggle_lock", k_s, "gold" if locked else "normal", locked, "pin", "", {"kind": "lock_pin"})
+
+
+static func _compact_ext_pill_label(lbl: String, max_px: float) -> String:
+	if M.measure_text_px(lbl, 12) <= max_px:
+		return lbl
+	var s := lbl.replace("百叶", "").replace("玻璃", "").replace("门廊", "").replace("条纹", "").replace("庭院", "")
+	if M.measure_text_px(s, 12) <= max_px:
+		return s
+	return s.left(4)
 
 
 func _layout_drafts_tab(br: Rect2) -> void:
@@ -1718,7 +1796,16 @@ func _collect_hit_rects() -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
-	if not is_open or not visible or _pending_procure.is_empty():
+	if not is_open or not visible:
+		return
+	if _venue_name_edit != null and _venue_name_edit.visible and _venue_name_edit.has_focus():
+		if event is InputEventKey:
+			var ke_v := event as InputEventKey
+			if ke_v.pressed and not ke_v.echo and ke_v.keycode == KEY_ESCAPE:
+				_venue_name_edit.release_focus()
+				get_viewport().set_input_as_handled()
+		return
+	if _pending_procure.is_empty():
 		return
 	if event is InputEventKey:
 		var ke := event as InputEventKey
@@ -1776,6 +1863,8 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			var mp := mb.position
+			if _venue_name_edit != null and _venue_name_edit.visible and _venue_name_edit.has_focus() and not _venue_name_rect.has_point(mp):
+				_venue_name_edit.release_focus()
 			if _layout_dirty:
 				_compute_layout_and_buttons()
 			_kstate.update(self, event, _collect_hit_rects())
@@ -1813,6 +1902,7 @@ func _gui_input(event: InputEvent) -> void:
 					if _tab == "project" and h_tab != null:
 						_project_subtab = "build" if h_tab.renovation.has_active_project() else "assets"
 					_refresh_quote_and_preview(false)
+					_compute_layout_and_buttons()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 					accept_event()
@@ -1869,7 +1959,7 @@ const MUTATING_ACTIONS: Array[String] = [
 	"save_draft", "apply_cosmetic", "create_project", "revise_project", "draft_approve", "draft_review", "draft_delete",
 	"deposit_g", "deposit_g_all", "supply_mat", "procure_confirm", "retry_delivery", "cancel_project",
 	"start_construction", "pay_loan", "pay_loan_all", "upgrade_storage", "withdraw_escrow",
-	"street_apply", "street_reset",
+	"street_apply", "street_reset", "venue_save",
 ]
 
 
@@ -2427,6 +2517,107 @@ func _handle_button(action: String, payload: Variant) -> void:
 			if bool(res_e.get("ok", false)):
 				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
+		"venue_clear_name":
+			if not _can_mutate_bound_home():
+				return
+			_venue_name_draft = ""
+			if _venue_name_edit != null:
+				_syncing_venue_name_edit = true
+				_venue_name_edit.text = ""
+				_syncing_venue_name_edit = false
+			_layout_dirty = true
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		"venue_set_mount":
+			if not _can_mutate_bound_home():
+				return
+			var nm_m := String(payload).strip_edges()
+			if nm_m in ["none", "wall", "side", "stand"]:
+				_venue_sign_mount = nm_m
+				_layout_dirty = true
+				_rebuild_preview_geometry(true)
+				ValleyPocketUiTheme.play_sfx("press", self)
+		"venue_cycle_design":
+			if not _can_mutate_bound_home():
+				return
+			var d_ids := _list_venue_design_ids()
+			var cur_idx := d_ids.find(_venue_sign_design_id)
+			if cur_idx < 0:
+				cur_idx = 0
+			_venue_sign_design_id = d_ids[posmod(cur_idx + int(payload), d_ids.size())]
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"venue_cycle_manager":
+			if not _can_mutate_bound_home():
+				return
+			var m_ids := _list_venue_manager_ids()
+			var cur_mi := m_ids.find(_venue_manager_cid)
+			if cur_mi < 0:
+				cur_mi = 0
+			_venue_manager_cid = m_ids[posmod(cur_mi + 1, m_ids.size())]
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"venue_reset":
+			if not _can_mutate_bound_home():
+				return
+			_venue_name_draft = ""
+			_venue_sign_mount = "none"
+			_venue_sign_design_id = ""
+			_venue_manager_cid = ""
+			if _venue_name_edit != null:
+				_syncing_venue_name_edit = true
+				_venue_name_edit.text = ""
+				_syncing_venue_name_edit = false
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		"venue_save":
+			if kernel.get("homes") == null or kernel.get("session") == null:
+				return
+			var actor_tag_v := act_cid if not act_cid.is_empty() else "player"
+			var clean_nm_v := _venue_name_draft.strip_edges().left(16)
+			var venue_cfg_v := {
+				"sign_mount": _venue_sign_mount,
+				"sign_design_id": _venue_sign_design_id,
+				"manager_cid": _venue_manager_cid,
+			}
+			var commit_fn := func() -> Dictionary:
+				var r_nm: Dictionary = kernel.homes.set_home_display_name(hid_b, clean_nm_v)
+				if not bool(r_nm.get("ok", false)):
+					return r_nm
+				var r_vn: Dictionary = kernel.homes.set_home_venue(hid_b, venue_cfg_v)
+				if not bool(r_vn.get("ok", false)):
+					return r_vn
+				return {"ok": true, "home_id": hid_b, "display_name": clean_nm_v, "venue": r_vn.get("venue", {})}
+			var res_v: Dictionary = kernel.session.commit_op(
+				actor_tag_v,
+				"renovation_update_venue",
+				commit_fn,
+				"",
+				{},
+				false,
+				PackedStringArray(["homes"])
+			)
+			if bool(res_v.get("ok", false)):
+				_load_venue_draft_from_home()
+				var wp_v: Variant = kernel.get("world_props")
+				if wp_v != null and is_instance_valid(wp_v):
+					if kernel.get("tile_map") != null:
+						var pl_v: Dictionary = kernel.homes.get_home_placement(hid_b, kernel.tile_map)
+						if not pl_v.is_empty() and wp_v.has_method("sync_active_props"):
+							wp_v.call("sync_active_props", IsleTileMapScript.cell_to_acre(int(pl_v.get("cx", 0)), int(pl_v.get("cz", 0))), 1, true)
+					if wp_v.has_method("sync_venue_and_stall_lamps_now"):
+						wp_v.call("sync_venue_and_stall_lamps_now")
+				var ur_v: Variant = kernel.get("ui_root")
+				if ur_v != null and ur_v.has_method("refresh_all_views"):
+					ur_v.call("refresh_all_views")
+				_set_banner("已更新挂牌")
+				_layout_dirty = true
+				_rebuild_preview_geometry(true)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+			else:
+				_set_banner(_reason_zh(String(res_v.get("reason", ""))))
 	queue_redraw()
 
 
@@ -2591,17 +2782,18 @@ func _draw() -> void:
 		var tid := String(td["id"])
 		var act := (tid == _tab)
 		var lbl := String(td["label"])
-		if tid == "drafts" and not (ren.drafts as Array).is_empty():
-			lbl += "%d" % (ren.drafts as Array).size()
-		elif tid == "project" and ren.has_active_project():
-			lbl += "·"
+		if _tab_rects[ti].size.x >= 46.0:
+			if tid == "drafts" and not (ren.drafts as Array).is_empty():
+				lbl += "%d" % (ren.drafts as Array).size()
+			elif tid == "project" and ren.has_active_project():
+				lbl += "·"
 		var tk := "tab_%d" % ti
 		var icon := String(td["icon"]) if _tab_rects[ti].size.x >= 64.0 else ""
 		M.draw_icon_keycap(self, _tab_rects[ti], icon, lbl, "mint" if act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	# Right Column Body LCD
 	var body_y := _tab_rects[0].end.y + 6.0
-	var foot_h := 24.0 if _tab in ["structure", "exterior"] else 0.0
+	var foot_h := 24.0 if _tab in ["structure", "exterior", "venue"] else 0.0
 	var body_h := _panel_rect.end.y - pad - body_y - (foot_h + 6.0 if foot_h > 0.0 else 0.0)
 	var body_r := Rect2(_tab_rects[0].position.x, body_y, _panel_rect.end.x - pad - _tab_rects[0].position.x, body_h)
 	M.draw_lcd_screen(self, body_r, false, true)
@@ -2609,6 +2801,7 @@ func _draw() -> void:
 	match _tab:
 		"structure": _draw_structure_info(f, body_r)
 		"exterior": _draw_exterior_info(f, body_r)
+		"venue": _draw_venue_info(f, body_r)
 		"drafts": _draw_drafts_info(f, body_r)
 		"project": _draw_project_info(f, body_r)
 
@@ -2623,7 +2816,7 @@ func _draw() -> void:
 
 	# Transient feedback toast pill (top-center of modal, never covers bottom CTAs)
 	if not _status_banner.is_empty():
-		var sw := clampf(M.measure_text_px(_status_banner, 12) + 46.0, 118.0, _panel_rect.size.x - 160.0)
+		var sw := clampf(M.measure_text_px(_status_banner, 12) + 46.0, 118.0, _panel_rect.size.x - 24.0)
 		var sr := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw) * 0.5), _panel_rect.position.y + 8.0, sw, 20.0)
 		M.draw_status_pill(self, sr, "sparkle", _status_banner, "warn")
 
@@ -3228,3 +3421,422 @@ func _draw_project_assets_info(f: Font, br: Rect2, ix: float, iw: float, top_y: 
 			if eth != null:
 				draw_texture_rect(eth, Rect2(tx_e, esc_y + 22.0, 20.0, 20.0), false)
 				tx_e += 23.0
+
+
+func _ensure_venue_name_edit() -> void:
+	if _venue_name_edit != null:
+		return
+	_venue_name_edit = LineEdit.new()
+	_venue_name_edit.name = "VenueNameEdit"
+	_venue_name_edit.max_length = 16
+	_venue_name_edit.placeholder_text = "主宅"
+	_venue_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_venue_name_edit.context_menu_enabled = false
+	_venue_name_edit.visible = false
+	var f := M.get_body_font()
+	if f != null:
+		_venue_name_edit.add_theme_font_override("font", f)
+	_venue_name_edit.add_theme_font_size_override("font_size", 12)
+	_venue_name_edit.add_theme_color_override("font_color", M.COL_INK_DEEP)
+	_venue_name_edit.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
+	_venue_name_edit.add_theme_color_override("caret_color", M.COL_HOT)
+	_venue_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FAF6EB"), 5, 2))
+	_venue_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF6"), 5, 2))
+	_venue_name_edit.text_changed.connect(func(new_t: String) -> void:
+		if _syncing_venue_name_edit:
+			return
+		_venue_name_draft = new_t.left(16)
+		_layout_dirty = true
+		queue_redraw()
+	)
+	add_child(_venue_name_edit)
+
+
+func _sync_venue_name_edit() -> void:
+	var show_le := is_open and visible and not is_street_mode() and _tab == "venue" and _can_mutate_bound_home() and _venue_name_rect.has_area()
+	if show_le:
+		_ensure_venue_name_edit()
+		_venue_name_edit.visible = true
+		_venue_name_edit.position = _venue_name_rect.position
+		_venue_name_edit.size = _venue_name_rect.size
+		_venue_name_edit.placeholder_text = _get_venue_default_display_name()
+		if _venue_name_edit.text != _venue_name_draft and not _venue_name_edit.has_focus():
+			_syncing_venue_name_edit = true
+			_venue_name_edit.text = _venue_name_draft
+			_syncing_venue_name_edit = false
+	elif _venue_name_edit != null:
+		_venue_name_edit.visible = false
+		if _venue_name_edit.has_focus():
+			_venue_name_edit.release_focus()
+
+
+func _load_venue_draft_from_home() -> void:
+	_venue_name_draft = ""
+	_venue_sign_mount = "none"
+	_venue_sign_design_id = ""
+	_venue_manager_cid = ""
+	if kernel == null or kernel.get("homes") == null:
+		return
+	var hid := _resolve_bound_home_id()
+	if kernel.homes.has_method("get_home_entry"):
+		var entry: Dictionary = kernel.homes.get_home_entry(hid) as Dictionary
+		_venue_name_draft = String(entry.get("display_name", "")).strip_edges().left(16)
+	if kernel.homes.has_method("get_home_venue"):
+		var vn: Dictionary = kernel.homes.get_home_venue(hid) as Dictionary
+		_venue_sign_mount = String(vn.get("sign_mount", "none")).strip_edges()
+		if not (_venue_sign_mount in ["none", "wall", "side", "stand"]):
+			_venue_sign_mount = "none"
+		_venue_sign_design_id = String(vn.get("sign_design_id", "")).strip_edges()
+		_venue_manager_cid = String(vn.get("manager_cid", "")).strip_edges()
+	if _venue_name_edit != null:
+		_syncing_venue_name_edit = true
+		_venue_name_edit.text = _venue_name_draft
+		_syncing_venue_name_edit = false
+
+
+func _get_venue_default_display_name() -> String:
+	var hid := _resolve_bound_home_id()
+	if hid == "home_clover":
+		if kernel != null and kernel.get("onboarding") != null:
+			var pnm := String(kernel.onboarding.get("player_name")).strip_edges()
+			if not pnm.is_empty():
+				return "%s的家" % pnm
+		return "主宅"
+	if kernel != null and kernel.get("homes") != null:
+		var res_st: Variant = kernel.get("residents")
+		if res_st != null and kernel.homes.has_method("get_residents_in_home"):
+			var occ: Array = kernel.homes.get_residents_in_home(hid, res_st) as Array
+			if not occ.is_empty():
+				var first_cid := String(occ[0])
+				var first_nm := _get_resident_label(first_cid)
+				if not first_nm.is_empty():
+					return ("%s的家" % first_nm) if occ.size() == 1 else ("%s等人的家" % first_nm)
+		if kernel.homes.has_method("list_player_home_ids"):
+			var pids: Array = kernel.homes.list_player_home_ids() as Array
+			var idx := pids.find(hid)
+			if idx >= 1:
+				return "%d号住宅" % (idx + 1)
+	return "新住宅"
+
+
+func _is_venue_draft_dirty() -> bool:
+	if kernel == null or kernel.get("homes") == null:
+		return false
+	var hid := _resolve_bound_home_id()
+	var saved_nm := ""
+	if kernel.homes.has_method("get_home_entry"):
+		var entry: Dictionary = kernel.homes.get_home_entry(hid) as Dictionary
+		saved_nm = String(entry.get("display_name", "")).strip_edges()
+	var saved_vn: Dictionary = kernel.homes.get_home_venue(hid) as Dictionary if kernel.homes.has_method("get_home_venue") else {}
+	return (
+		_venue_name_draft.strip_edges() != saved_nm
+		or _venue_sign_mount != String(saved_vn.get("sign_mount", "none")).strip_edges()
+		or _venue_sign_design_id != String(saved_vn.get("sign_design_id", "")).strip_edges()
+		or _venue_manager_cid != String(saved_vn.get("manager_cid", "")).strip_edges()
+	)
+
+
+func _is_venue_draft_default() -> bool:
+	return (
+		_venue_name_draft.strip_edges().is_empty()
+		and _venue_sign_mount == "none"
+		and _venue_sign_design_id.is_empty()
+		and _venue_manager_cid.is_empty()
+	)
+
+
+func _list_venue_design_ids() -> Array[String]:
+	var out: Array[String] = [""]
+	if kernel != null and kernel.get("designs") != null and kernel.designs.get("slots") is Array:
+		for sv in (kernel.designs.get("slots") as Array):
+			if sv is Dictionary:
+				var sid := String((sv as Dictionary).get("id", "")).strip_edges()
+				if not sid.is_empty() and not out.has(sid):
+					out.append(sid)
+	return out
+
+
+func _get_venue_design_label(design_id: String) -> String:
+	var clean_id := design_id.strip_edges()
+	if clean_id.is_empty():
+		return "无图案"
+	if kernel != null and kernel.get("designs") != null and kernel.designs.has_method("get_slot_by_id"):
+		var sl: Dictionary = kernel.designs.get_slot_by_id(clean_id) as Dictionary
+		if not sl.is_empty():
+			var nm := String(sl.get("name", "")).strip_edges()
+			if not nm.is_empty():
+				return nm
+	return clean_id
+
+
+func _list_venue_manager_ids() -> Array[String]:
+	var out: Array[String] = [""]
+	if kernel != null and kernel.has_method("list_resident_ids"):
+		var rids_v: Variant = kernel.call("list_resident_ids")
+		if rids_v is Array:
+			for rv in (rids_v as Array):
+				var rcid := String(rv).strip_edges()
+				if not rcid.is_empty() and not out.has(rcid):
+					out.append(rcid)
+	return out
+
+
+func _get_resident_label(cid: String) -> String:
+	var clean_cid := cid.strip_edges()
+	if clean_cid.is_empty():
+		return "无"
+	if kernel != null and kernel.has_method("get_resident_display_name"):
+		var dn := String(kernel.call("get_resident_display_name", clean_cid)).strip_edges()
+		if not dn.is_empty():
+			return dn
+	if clean_cid == "clover":
+		return "麦麦"
+	if clean_cid == "starter_uchi":
+		return "搭档"
+	return clean_cid
+
+
+func _resolve_venue_design_texture(design_id: String) -> ImageTexture:
+	var clean_id := design_id.strip_edges()
+	if clean_id.is_empty() or kernel == null or kernel.get("designs") == null:
+		return null
+	var d_obj: Variant = kernel.get("designs")
+	var rev := 1
+	var px_h := 0
+	if d_obj.has_method("get_slot_by_id"):
+		var sl: Dictionary = d_obj.call("get_slot_by_id", clean_id) as Dictionary
+		if sl.is_empty():
+			return null
+		rev = int(sl.get("rev", 1))
+		px_h = String(sl.get("px", "")).hash()
+	var ckey := "%s|%d|%d" % [clean_id, rev, px_h]
+	if _venue_design_tex_cache.has(ckey):
+		return _venue_design_tex_cache[ckey] as ImageTexture
+	if not d_obj.has_method("build_texture_image"):
+		return null
+	var img_v: Variant = d_obj.call("build_texture_image", clean_id)
+	if not (img_v is Image):
+		return null
+	var img := (img_v as Image).duplicate() as Image
+	if img.is_empty():
+		return null
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	var lift := Color("#141012")
+	for y in range(img.get_height()):
+		for x in range(img.get_width()):
+			var c := img.get_pixel(x, y)
+			if c.a8 > 0 and c.r8 == 0 and c.g8 == 0 and c.b8 == 0:
+				img.set_pixel(x, y, Color(lift.r, lift.g, lift.b, c.a))
+	var tex := ImageTexture.create_from_image(img)
+	if _venue_design_tex_cache.size() >= 32:
+		_venue_design_tex_cache.clear()
+	_venue_design_tex_cache[ckey] = tex
+	return tex
+
+
+func _build_preview_venue_ctx() -> Dictionary:
+	if _venue_sign_mount == "none":
+		return {}
+	return {
+		"sign_mount": _venue_sign_mount,
+		"sign_tex": _resolve_venue_design_texture(_venue_sign_design_id),
+		"lamp_lit": not _venue_manager_cid.is_empty(),
+	}
+
+
+func _build_preview_venue_sig() -> String:
+	var d_rev := 0
+	var d_h := 0
+	if not _venue_sign_design_id.is_empty() and kernel != null and kernel.get("designs") != null and kernel.designs.has_method("get_slot_by_id"):
+		var sl: Dictionary = kernel.designs.get_slot_by_id(_venue_sign_design_id) as Dictionary
+		if not sl.is_empty():
+			d_rev = int(sl.get("rev", 1))
+			d_h = String(sl.get("px", "")).hash()
+	return "v:%s:%s:%d:%d:%d" % [_venue_sign_mount, _venue_sign_design_id, d_rev, d_h, 1 if not _venue_manager_cid.is_empty() else 0]
+
+
+func _venue_metrics(br: Rect2) -> Dictionary:
+	var ultra_short := br.size.y <= 170.0 or size.y <= 310.0
+	var top_pad := 4.0 if ultra_short else (7.0 if _is_compact else 10.0)
+	var row_gap := 4.0 if ultra_short else (7.0 if _is_compact else 10.0)
+	var row_h := 22.0 if ultra_short else (24.0 if _is_compact else 26.0)
+	var des_h := 22.0 if ultra_short else (26.0 if _is_compact else 30.0)
+	var ix := br.position.x + 8.0
+	var iw := br.size.x - 16.0
+	var lbl_w := 30.0
+	var y_name := br.position.y + top_pad
+	var y_mount := y_name + row_h + row_gap
+	var y_design := y_mount + row_h + row_gap
+	var y_mgr := y_design + des_h + row_gap
+	var y_sum := y_mgr + row_h + row_gap
+	var sum_h := maxf(38.0, br.end.y - top_pad - y_sum)
+	return {
+		"ultra_short": ultra_short,
+		"ix": ix,
+		"iw": iw,
+		"lbl_w": lbl_w,
+		"row_h": row_h,
+		"des_h": des_h,
+		"y_name": y_name,
+		"y_mount": y_mount,
+		"y_design": y_design,
+		"y_mgr": y_mgr,
+		"y_sum": y_sum,
+		"sum_h": sum_h,
+		"show_design_lbl": iw >= 240.0,
+	}
+
+
+func _layout_venue_tab(br: Rect2) -> void:
+	var vm := _venue_metrics(br)
+	var ix := float(vm["ix"])
+	var iw := float(vm["iw"])
+	var lbl_w := float(vm["lbl_w"])
+	var row_h := float(vm["row_h"])
+	var des_h := float(vm["des_h"])
+	var can_mut := _can_mutate_bound_home()
+
+	# 1. Name row
+	var y_name := float(vm["y_name"])
+	var clr_w := 22.0
+	var edit_w := maxf(60.0, iw - lbl_w - clr_w - 3.0)
+	_venue_name_rect = Rect2(ix + lbl_w, y_name, edit_w, row_h)
+	_add_btn(
+		Rect2(ix + iw - clr_w, y_name, clr_w, row_h),
+		"venue_clear_name",
+		null,
+		"normal" if (can_mut and not _venue_name_draft.is_empty()) else "locked",
+		false,
+		"close",
+		""
+	)
+
+	# 2. Sign mount row (4 compact keycaps: 无 / 墙挂 / 侧悬 / 立牌)
+	var y_mount := float(vm["y_mount"])
+	var m_gap := 2.0 if iw < 220.0 else 3.0
+	var m_w := floorf((iw - lbl_w - m_gap * 3.0) / 4.0)
+	for mi in range(VENUE_MOUNT_OPTIONS.size()):
+		var opt := VENUE_MOUNT_OPTIONS[mi]
+		var oid := String(opt["id"])
+		var act_m := (_venue_sign_mount == oid)
+		var m_sty := "locked" if not can_mut else ("mint" if act_m else "normal")
+		_add_btn(
+			Rect2(ix + lbl_w + float(mi) * (m_w + m_gap), y_mount, m_w, row_h),
+			"venue_set_mount",
+			oid,
+			m_sty,
+			act_m and can_mut,
+			"",
+			String(opt["label"])
+		)
+
+	# 3. Design pattern row ([thumb] [<] [design name] [>])
+	var y_design := float(vm["y_design"])
+	var show_dlbl := bool(vm["show_design_lbl"])
+	var dx0 := ix + (lbl_w if show_dlbl else 0.0)
+	_venue_thumb_rect = Rect2(dx0, y_design, des_h, des_h)
+	var nav_w := 18.0 if iw < 220.0 else 20.0
+	var nav_gap := 2.0 if iw < 220.0 else 3.0
+	var prev_x := _venue_thumb_rect.end.x + (3.0 if iw < 220.0 else 4.0)
+	var next_x := ix + iw - nav_w
+	var has_designs := _list_venue_design_ids().size() > 1
+	var nav_sty := "normal" if (can_mut and has_designs) else "locked"
+	_add_btn(Rect2(prev_x, y_design, nav_w, des_h), "venue_cycle_design", -1, nav_sty, false, "chevron_left", "")
+	_venue_design_name_rect = Rect2(prev_x + nav_w + nav_gap, y_design, maxf(40.0, next_x - nav_gap - (prev_x + nav_w + nav_gap)), des_h)
+	_add_btn(Rect2(next_x, y_design, nav_w, des_h), "venue_cycle_design", 1, nav_sty, false, "chevron_right", "")
+
+	# 4. Manager row (single cycling keycap)
+	var y_mgr := float(vm["y_mgr"])
+	var mgr_nm := _get_resident_label(_venue_manager_cid)
+	var mgr_lbl := "主理人：%s" % mgr_nm
+	var mgr_ic := "lamp" if iw >= 220.0 else ""
+	var mgr_sty := "locked" if not can_mut else ("mint" if not _venue_manager_cid.is_empty() else "normal")
+	_add_btn(Rect2(ix, y_mgr, iw, row_h), "venue_cycle_manager", null, mgr_sty, can_mut and not _venue_manager_cid.is_empty(), mgr_ic, mgr_lbl)
+
+	# 5. Summary LCD card rect
+	_venue_summary_rect = Rect2(ix, float(vm["y_sum"]), iw, float(vm["sum_h"]))
+
+
+func _draw_venue_info(f: Font, br: Rect2) -> void:
+	var vm := _venue_metrics(br)
+	var ix := float(vm["ix"])
+	var lbl_w := float(vm["lbl_w"])
+	var row_h := float(vm["row_h"])
+	var des_h := float(vm["des_h"])
+
+	# Row 1 label (+ read-only box when user cannot mutate bound home)
+	var y_name := float(vm["y_name"])
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(y_name, row_h, 12)), "名称", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
+	if not _can_mutate_bound_home() and _venue_name_rect.has_area():
+		M._draw_round_box(self, _venue_name_rect, Color("#EFEAD9"), M.COL_RULE, 1, 4)
+		var ro_nm := _venue_name_draft if not _venue_name_draft.is_empty() else _get_venue_default_display_name()
+		M.draw_text(self, f, Vector2(_venue_name_rect.position.x + 5.0, M.text_baseline_y(_venue_name_rect.position.y, _venue_name_rect.size.y, 12)), M.fit_text_px(ro_nm, _venue_name_rect.size.x - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, _venue_name_rect.size.x - 10.0, 12, M.COL_SCREEN_DIM)
+
+	# Row 2 label
+	var y_mount := float(vm["y_mount"])
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(y_mount, row_h, 12)), "店招", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
+
+	# Row 3 label + live square pixel pattern preview + name LCD
+	var y_design := float(vm["y_design"])
+	if bool(vm["show_design_lbl"]):
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(y_design, des_h, 12)), "图案", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
+	if _venue_thumb_rect.has_area():
+		M._draw_round_box(self, _venue_thumb_rect, Color("#FAF6EB"), M.COL_LINE, 1, 3)
+		var d_tex := _resolve_venue_design_texture(_venue_sign_design_id)
+		if d_tex != null:
+			draw_texture_rect(d_tex, _venue_thumb_rect.grow(-2.0), false)
+		else:
+			var inner_e := _venue_thumb_rect.grow(-4.0)
+			draw_rect(inner_e, M.COL_RULE, false, 1.0)
+			draw_line(inner_e.position, inner_e.end, M.COL_RULE, 1.0)
+	if _venue_design_name_rect.has_area():
+		M._draw_round_box(self, _venue_design_name_rect, Color("#F6F1E4"), M.COL_RULE, 1, 4)
+		var d_lbl := _get_venue_design_label(_venue_sign_design_id)
+		var d_fit := M.fit_text_px(d_lbl, _venue_design_name_rect.size.x - 8.0, 12)
+		M.draw_text(
+			self,
+			f,
+			Vector2(_venue_design_name_rect.position.x + 4.0, M.text_baseline_y(_venue_design_name_rect.position.y, _venue_design_name_rect.size.y, 12)),
+			d_fit,
+			HORIZONTAL_ALIGNMENT_CENTER,
+			_venue_design_name_rect.size.x - 8.0,
+			12,
+			M.COL_INK_DEEP if not _venue_sign_design_id.is_empty() else M.COL_SCREEN_DIM
+		)
+
+	# Row 5: Read-only Venue Semantics Summary LCD Card
+	if _venue_summary_rect.has_area():
+		var sr := _venue_summary_rect
+		M.draw_cozy_card(self, sr, Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+		var home_v: Variant = _resolve_bound_home()
+		var hid_v := _resolve_bound_home_id()
+		var sem := IsleVenueSemanticsScript.inspect_home(home_v, kernel.get("db"), kernel.get("residents"), hid_v)
+		var is_res := bool(sem.get("is_residential", false))
+		var caps_raw: Array = sem.get("capabilities", []) as Array if (sem.get("capabilities") is Array) else []
+		var cap_zh_arr := PackedStringArray()
+		for cv in caps_raw:
+			var ck := String(cv)
+			cap_zh_arr.append(String(VENUE_CAP_ZH.get(ck, ck)))
+		var ultra_short := bool(vm["ultra_short"])
+		var line1_y := sr.position.y + (3.0 if ultra_short else 6.0)
+		var line1_h := 14.0 if ultra_short else 16.0
+		var led_c := M.COL_METER if not is_res else M.COL_GOLD
+		var led_hi := Color("#D8FFE4") if not is_res else Color("#FFF4C4")
+		M.draw_colored_led(self, Vector2(sr.position.x + 7.0, roundf(line1_y + (line1_h - 6.0) * 0.5)), true, led_c, led_hi)
+		var kind_lbl := "常住住宅" if is_res else "独立场所"
+		M.draw_text(self, f, Vector2(sr.position.x + 17.0, M.text_baseline_y(line1_y, line1_h, 12)), kind_lbl, HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_INK_DEEP, true)
+		var item_n := int(sem.get("item_count", 0))
+		var stat_lbl := "设施%d项" % cap_zh_arr.size() if not cap_zh_arr.is_empty() else ("家具%d件" % item_n)
+		M.draw_text(self, f, Vector2(sr.end.x - 86.0, M.text_baseline_y(line1_y, line1_h, 12)), stat_lbl, HORIZONTAL_ALIGNMENT_RIGHT, 78.0, 12, M.COL_SCREEN_DIM)
+
+		var sep := "·" if sr.size.x < 230.0 else " / "
+		var cap_txt := sep.join(cap_zh_arr) if not cap_zh_arr.is_empty() else "未摆设施"
+		var cap_lines := M.wrap_text_px(cap_txt, sr.size.x - 16.0, 12)
+		var cy := line1_y + line1_h + (1.0 if ultra_short else 4.0)
+		var line_step := 12.0 if ultra_short else 15.0
+		var max_lines := mini(cap_lines.size(), 2 if ultra_short else 3)
+		for li in range(max_lines):
+			var l_str := String(cap_lines[li])
+			M.draw_text(self, f, Vector2(sr.position.x + 8.0, M.text_baseline_y(cy, line_step, 12)), l_str, HORIZONTAL_ALIGNMENT_LEFT, sr.size.x - 16.0, 12, M.COL_ACCENT_TEXT if not cap_zh_arr.is_empty() else M.COL_SCREEN_DIM)
+			cy += line_step

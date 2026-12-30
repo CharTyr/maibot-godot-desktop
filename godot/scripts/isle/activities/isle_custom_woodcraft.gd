@@ -21,6 +21,7 @@ class_name IsleCustomWoodcraft
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 
 const DIM_SMALL: int = 8
 const DIM_LARGE: int = 12
@@ -766,7 +767,7 @@ static func nudge_grid_lossless(grid: PackedInt32Array, dim: int, mount_mode: St
 # ==============================================================================
 # 3. Pocket Flower Scanner (for Functional 花簇格 Blossom Color Pairing)
 # ==============================================================================
-static func scan_pocket_flowers(pockets: IslePocketsScript, db: IsleContentDBScript) -> Array[Dictionary]:
+static func scan_pocket_flowers(pockets: IslePocketsScript, db: IsleContentDBScript, helper_pockets: IslePocketsScript = null) -> Array[Dictionary]:
 	var out: Array[Dictionary] = [{"id": "", "name": "翠叶原色", "ramp": "foliage_meadow", "hex": "#75A958"}]
 	if pockets == null or db == null:
 		return out
@@ -792,6 +793,27 @@ static func scan_pocket_flowers(pockets: IslePocketsScript, db: IsleContentDBScr
 				"ramp": _flower_color_to_ramp(fcol, hex_s),
 				"hex": hex_s,
 			})
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	if eff_helper != null:
+		for hi in range(eff_helper.slots.size()):
+			var hsd := eff_helper.peek_slot(hi)
+			if not IsleDiyScript.is_helper_slot_usable(hsd, db, hi == eff_helper.equipped_slot):
+				continue
+			var hiid := String(hsd.get("id", ""))
+			if seen.has(hiid):
+				continue
+			var hidef := db.get_item(hiid)
+			var htags: Array = hidef.get("tags", []) as Array
+			if String(hidef.get("category", "")) == "flower" or htags.has("flower"):
+				seen[hiid] = true
+				var hfcol := String(hidef.get("flower_color", ""))
+				var hhex := String(hidef.get("color", "#DE6C5A"))
+				out.append({
+					"id": hiid,
+					"name": db.get_item_name(hiid),
+					"ramp": _flower_color_to_ramp(hfcol, hhex),
+					"hex": hhex,
+				})
 	return out
 
 
@@ -1727,12 +1749,49 @@ static func _finalize_ugc_payload(
 	}
 
 
+static func count_custom_material(item_id: String, pockets: IslePocketsScript, p_db: IsleContentDBScript = null, helper_pockets: IslePocketsScript = null, home_or_homes: Variant = null) -> int:
+	if pockets == null or item_id.is_empty():
+		return 0
+	var total := pockets.count_unlocked_item(item_id, true)
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	if eff_helper != null:
+		var use_db: IsleContentDBScript = p_db if p_db != null else (pockets.db if pockets.db != null else eff_helper.db)
+		for hi in range(eff_helper.slots.size()):
+			var sd := eff_helper.peek_slot(hi)
+			if String(sd.get("id", "")) != item_id:
+				continue
+			if IsleDiyScript.is_helper_slot_usable(sd, use_db, hi == eff_helper.equipped_slot):
+				total += int(sd.get("qty", 0))
+	if home_or_homes != null:
+		var h_counts: Dictionary = {}
+		var h_totals: Dictionary = {}
+		IsleDiyScript.add_storage_counts(home_or_homes, h_counts, h_totals)
+		total += int(h_counts.get(item_id, 0))
+	return total
+
+
+static func _custom_pocket_only_cost(cost: Dictionary, pockets: IslePocketsScript, prot_excl: Dictionary) -> Dictionary:
+	var pk_req: Dictionary = {}
+	for k in cost.keys():
+		var item_id := String(k)
+		var need := int(cost[k])
+		if need <= 0:
+			continue
+		var from_pk := mini(need, pockets.count_item(item_id, prot_excl))
+		if from_pk > 0:
+			pk_req[item_id] = from_pk
+	return pk_req
+
+
 static func can_craft_custom(
 	payload: Dictionary,
 	pockets: IslePocketsScript,
 	ugc_registry: Variant,
 	at_workbench: bool,
-	station_mode: String
+	station_mode: String,
+	helper_pockets: IslePocketsScript = null,
+	p_db: IsleContentDBScript = null,
+	home_or_homes: Variant = null
 ) -> Dictionary:
 	if not bool(payload.get("ok", false)):
 		return {"ok": false, "reason": String(payload.get("reason", "invalid_payload"))}
@@ -1740,13 +1799,33 @@ static func can_craft_custom(
 		return {"ok": false, "reason": "wrong_station"}
 	if pockets == null:
 		return {"ok": false, "reason": "missing_pockets"}
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	var use_db: IsleContentDBScript = p_db if p_db != null else pockets.db
 	var cost: Dictionary = payload.get("cost", {}) as Dictionary
 	var prot_excl: Dictionary = pockets.get_protected_slot_set(true)
+	var counts: Dictionary = {}
+	var all_counts: Dictionary = {}
+	for i in range(pockets.slots.size()):
+		var sd := pockets.peek_slot(i)
+		if sd.is_empty():
+			continue
+		var sid := String(sd.get("id", ""))
+		if cost.has(sid):
+			var q := int(sd.get("qty", 0))
+			all_counts[sid] = int(all_counts.get(sid, 0)) + q
+			if not prot_excl.has(i):
+				counts[sid] = int(counts.get(sid, 0)) + q
+	if eff_helper != null:
+		IsleDiyScript.add_helper_pocket_counts(eff_helper, counts, all_counts, use_db, pockets)
+	var homes_list := IsleDiyScript._normalize_homes(home_or_homes)
+	if not homes_list.is_empty():
+		IsleDiyScript.add_storage_counts(homes_list, counts, all_counts)
 	var locked_short := false
 	for mat_id in cost.keys():
+		var ms := String(mat_id)
 		var need := int(cost[mat_id])
-		if pockets.count_item(String(mat_id), prot_excl) < need:
-			if pockets.count_item(String(mat_id)) >= need:
+		if int(counts.get(ms, 0)) < need:
+			if int(all_counts.get(ms, 0)) >= need:
 				locked_short = true
 			else:
 				return {"ok": false, "reason": "missing_materials"}
@@ -1762,9 +1841,76 @@ static func can_craft_custom(
 				return {"ok": false, "reason": "ugc_id_collision"}
 		elif defs_d.size() >= 256:
 			return {"ok": false, "reason": "island_ugc_cap_reached"}
-	if not pockets.can_replace_items(cost, [{"id": "furn_wooden_chair", "qty": 1}], prot_excl, true):
+	var pk_req := _custom_pocket_only_cost(cost, pockets, prot_excl) if (eff_helper != null or not homes_list.is_empty()) else cost
+	if not pockets.can_replace_items(pk_req, [{"id": "furn_wooden_chair", "qty": 1}], prot_excl, true):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true}
+
+
+static func consume_custom_materials(
+	cost: Dictionary,
+	pockets: IslePocketsScript,
+	helper_pockets: IslePocketsScript = null,
+	p_db: IsleContentDBScript = null,
+	home_or_homes: Variant = null
+) -> Dictionary:
+	if pockets == null:
+		return {"ok": false, "reason": "missing_pockets"}
+	var prot_excl: Dictionary = pockets.get_protected_slot_set(true)
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	var homes_list := IsleDiyScript._normalize_homes(home_or_homes)
+	if eff_helper == null and homes_list.is_empty():
+		return pockets.consume_items(cost, prot_excl, true)
+	var use_db: IsleContentDBScript = p_db if p_db != null else pockets.db
+	var view := IslePocketsScript.new()
+	view.db = use_db
+	var st_spans: Array[Dictionary] = []
+	view.slots = []
+	for hi in range(homes_list.size() - 1, -1, -1):
+		var h_obj: Variant = homes_list[hi]
+		var st_arr: Array = h_obj.storage_items if (h_obj != null and h_obj.get("storage_items") is Array) else []
+		var start_s := view.slots.size()
+		var cnt_s := st_arr.size()
+		for i in range(cnt_s):
+			var st_d: Variant = st_arr[i]
+			if st_d is Dictionary and cost.has(String((st_d as Dictionary).get("id", ""))):
+				view.slots.append((st_d as Dictionary).duplicate(true))
+			else:
+				view.slots.append(st_d)
+		st_spans.append({"home": h_obj, "start": start_s, "count": cnt_s})
+	var ns := view.slots.size()
+	var nh := eff_helper.slots.size() if eff_helper != null else 0
+	if eff_helper != null:
+		view.slots.append_array(eff_helper.slots.duplicate(true))
+	view.slots.append_array(pockets.slots.duplicate(true))
+	view.capacity = view.slots.size()
+	var skip: Dictionary = {}
+	for i in range(ns):
+		var sd_i: Variant = view.slots[i]
+		if not (sd_i is Dictionary) or (sd_i as Dictionary).is_empty() or IslePocketsScript.is_slot_dict_locked(sd_i as Dictionary) or bool((sd_i as Dictionary).get("locked", false)):
+			skip[i] = true
+	if eff_helper != null:
+		for j in range(nh):
+			var hsd := view.slots[ns + j] as Dictionary
+			if not IsleDiyScript.is_helper_slot_usable(hsd, use_db, j == eff_helper.equipped_slot):
+				skip[ns + j] = true
+	for k_ex in prot_excl.keys():
+		skip[ns + nh + int(k_ex)] = true
+	var before_qtys := IsleDiyScript._capture_slot_qtys(view.slots)
+	var res := view.consume_items(cost, skip, true)
+	if bool(res.get("ok", false)):
+		for sp_s_v in st_spans:
+			var sp_s := sp_s_v as Dictionary
+			var h_s: Variant = sp_s["home"]
+			var s_st := int(sp_s["start"])
+			var s_cnt := int(sp_s["count"])
+			if h_s != null and s_cnt > 0 and IsleDiyScript._slice_qty_changed(before_qtys, view.slots, s_st, s_cnt):
+				h_s.edit_storage().assign(view.slots.slice(s_st, s_st + s_cnt).filter(func(st): return st is Dictionary and not (st as Dictionary).is_empty()))
+		if eff_helper != null and nh > 0 and IsleDiyScript._slice_qty_changed(before_qtys, view.slots, ns, nh):
+			eff_helper.edit_slots().assign(view.slots.slice(ns, ns + nh))
+		if IsleDiyScript._slice_qty_changed(before_qtys, view.slots, ns + nh, pockets.slots.size()):
+			pockets.edit_slots().assign(view.slots.slice(ns + nh))
+	return res
 
 
 # ==============================================================================

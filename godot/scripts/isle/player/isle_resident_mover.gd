@@ -290,7 +290,7 @@ static func _resolve_nav_prio(p_source: String, p_meta: Dictionary, act: Diction
 	## R2-A: source-specific passing / narrow-bridge priority. A delegated AUTONOMY route must
 	## keep yielding to the hero (10 / 20), never inherit the player rank (30).
 	var kind := String(act.get("kind", ""))
-	if kind == "local_work":
+	if kind == "local_work" or p_meta.get("team", false):
 		return PRIO_LOCAL_WORK
 	if p_source == SRC_AUTONOMY:
 		var mode := String(p_meta.get("mode", "walk"))
@@ -1069,6 +1069,12 @@ func step(delta: float, other_actors: Array, input_blocked: bool, game_yaw_deg: 
 		world_dir = (r_v * n.x + f_v * n.y).normalized()
 		running = _forced_running
 	elif not _nav_waypoints.is_empty():
+		# A teammate can reach a drop from alongside the leader, including
+		# before the final waypoint when the leader occupies the path.
+		if _pending_action.get("kind", "") == "team_pickup" and _has_pending_face:
+			if actor.current_anchor_pos.distance_to(_pending_face_pos) <= 2.65 and absf(actor.current_anchor_pos.y - _pending_face_pos.y) < 0.5:
+				result["arrived"] = _deliver_pending_action()
+				return result
 		while _nav_wp_idx < _nav_waypoints.size():
 			var wp := _nav_waypoints[_nav_wp_idx]
 			var to_xz := Vector2(wp.x - actor.current_anchor_pos.x, wp.z - actor.current_anchor_pos.z)

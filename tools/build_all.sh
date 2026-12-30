@@ -224,6 +224,7 @@ fi
 echo "=== [6/7] Running 7-Gate Mechanical Contract Linter & Pure-Python Tool Unit Tests ==="
 GODOT_BIN="$GODOT_BIN" "$PYTHON_BIN" "$ROOT_DIR/tools/lint_valley_contracts.py" --with-godot
 "$PYTHON_BIN" -m unittest discover -s "$ROOT_DIR/tools" -p "test_ws_relay_and_sdk.py"
+"$PYTHON_BIN" -m unittest discover -s "$ROOT_DIR/tools" -p "test_resident_context_and_wait.py"
 
 echo "=== [7/7] Running Mai Valley Isle Headless Verification Suite & Agent Bundle ==="
 CORE_ISLE_CHECKS=(
@@ -256,8 +257,19 @@ CORE_ISLE_CHECKS=(
   isle_multi_resident_phase1_check
   isle_multi_resident_phase2_check
   isle_multi_resident_phase3_check
+  isle_resident_standby_check
+  isle_resident_traits_check
+  isle_resident_team_check
+  isle_team_materials_check
+  isle_phase2c_and_phase3_life_check
+  isle_shared_storage_check
+  isle_resident_rail_check
   isle_multi_resident_phase4_check
   isle_multi_resident_phase5_check
+  isle_venue_foundation_check
+  isle_venue_renovation_and_world_check
+  isle_player_commerce_engine_check
+  isle_phase4_and_phase5_e2e_check
   isle_contiguous_buildings_check
   isle_voxel_blocks_check
   isle_nintendo_pathfinding_check

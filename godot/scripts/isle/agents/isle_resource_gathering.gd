@@ -1,5 +1,6 @@
 extends RefCounted
 ## One non-destructive strike per decision. The caller owns the world transaction.
+const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const AXE := "tool_flimsy_axe"
@@ -93,6 +94,9 @@ static func local_need(k: Node, task: String, cid: String = "clover") -> bool:
 	var avail_funds: int = int(wl.pocket_bells) + int(wl.abd_bells)
 	if missing and (not k.villagers.cabin.stock.has(need_tool_id) or avail_funds < House.CASH_BUFFER + int(k.db.get_item(need_tool_id).buy_price)):
 		return false
+	# A hobby never triggers a tool purchase just to bypass a full material reserve.
+	if not missing and Quirks.enjoys(Quirks.settings(k.villagers, key), task):
+		return true
 	var res_home: Variant = k.call("get_resident_home", key) if k.has_method("get_resident_home") else (k.home if key == "clover" else null)
 	var ren: Variant = res_home.renovation if (res_home != null and res_home.get("renovation") != null) else (k.home.renovation if k.home != null else null)
 	var ids := WOOD if task == "chop_tree" else MINERALS

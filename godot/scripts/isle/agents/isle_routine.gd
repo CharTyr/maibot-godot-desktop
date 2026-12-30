@@ -1,15 +1,9 @@
 extends RefCounted
-## Scores feasible activities. The journal and profile are inputs, never inferred traits.
+## Rank feasible activities by needs, explicit preferences and recent history.
+const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
-const WORDS := {
-	"chop_tree": ["取木", "伐木", "手作"], "hit_rock": ["采矿", "敲矿"],
-	"fish": ["钓鱼", "垂钓"], "read": ["读书", "阅读", "看书"], "sit": ["安静", "宅家", "品茶"],
-	"shop": ["逛店", "逛街", "购物"], "cook": ["做饭", "烹饪", "料理", "下厨"],
-	"plant": ["种菜", "园艺", "种植"], "harvest": ["果树", "摘果"],
-	"view": ["风景", "看海", "看湖", "看星"], "stroll": ["散步", "漫步", "赏花"], "gather": ["采集", "捡贝壳"],
-}
 # Quiet time runs only in the active world. A player interruption cancels
 # travel, but doesn't immediately replace it with another outing.
 var quiet := 300.0
@@ -18,44 +12,28 @@ var last_attempt := {}
 var rng: RandomNumberGenerator
 
 
-static var _neg_regex_cache: Dictionary = {} # kind -> RegEx
-static var _pos_regex_cache: Dictionary = {} # kind -> RegEx
-
-
-static func _compile_kind_regex(kind: String, is_neg: bool) -> RegEx:
-	var cache: Dictionary = _neg_regex_cache if is_neg else _pos_regex_cache
-	if cache.has(kind):
-		return cache[kind] as RegEx
-	var words: Array = WORDS.get(kind, [])
-	if words.is_empty():
-		return null
-	var alt := "|".join(words)
-	var pat := "(?:不[太怎么很算]*喜欢|不[太怎么很算]*爱|不[太怎么很算]*想|讨厌|反感|很少|不再)(?:%s)" % alt if is_neg \
-		else "(?<![不没梦幻理猜回可])(?:喜欢|爱好|热衷于?|偏爱|享受|爱|想)(?:%s)" % alt
-	var rx := RegEx.new()
-	rx.compile(pat)
-	cache[kind] = rx
-	return rx
-
-
-static func preference(text: String, kind: String) -> int:
-	if text.is_empty() or not WORDS.has(kind):
-		return 0
-	# Pass 1: check ALL negations across ALL synonyms for this kind first (adverbial-tolerant).
-	var neg_rx := _compile_kind_regex(kind, true)
-	if neg_rx != null and neg_rx.search(text) != null:
-		return -45
-	# Pass 2: only after zero negations, check positive preferences (excluding compound nouns like 梦想看海).
-	var pos_rx := _compile_kind_regex(kind, false)
-	if pos_rx != null and pos_rx.search(text) != null:
-		return 23
-	return 0
+static func preference(state: Variant, kind: String) -> int:
+	var traits := Quirks.traits_of(state)
+	var score := 23 if Quirks.enjoys(state, kind) else 0
+	if kind in ["plant", "chop_tree", "hit_rock", "harvest", "water", "tidy", "gather"]:
+		score += 12 if "勤快" in traits else (-10 if "慵懒" in traits else 0)
+	if kind in ["read", "sit", "cook"] and "恋家" in traits:
+		score += 14
+	if (kind == "cook" and "贪吃" in traits) or (kind == "shop" and "爱美" in traits):
+		score += 12
+	if kind in ["sit", "view", "stroll"] and "悠闲" in traits:
+		score += 12
+	return score
 
 
 func remember(k: Node, kind: String) -> void:
 	last_choice = kind
 	last_attempt[kind] = k.clock.get_effective_utc_sec()
-	quiet = rng.randf_range(35.0, 55.0) * 60.0
+	var traits := Quirks.traits_of(Quirks.settings(k.villagers, "clover"))
+	var minutes := rng.randf_range(8.0, 10.0) if "规律" in traits else rng.randf_range(6.0, 12.0)
+	if "随性" in traits:
+		minutes = rng.randf_range(6.0, 8.0) if rng.randf() < 0.5 else rng.randf_range(10.0, 12.0)
+	quiet = minutes * 60.0
 
 
 func seed_for_today(k: Node) -> void:
@@ -153,7 +131,7 @@ func options(k: Node, targets: Array) -> Array:
 		elif fk == "pickup":
 			last["harvest"] = maxi(last.get("harvest", 0), fact.time)
 		last[fk] = maxi(last.get(fk, 0), fact.time)
-	var profile: String = k.villagers.document("clover").text
+	var state: Variant = Quirks.settings(k.villagers, "clover")
 	var result := []
 	for option in choices:
 		var kind: String = option.kind
@@ -165,10 +143,10 @@ func options(k: Node, targets: Array) -> Array:
 			continue
 		if kind in ["sit", "read"] and last.has(kind) and now - last[kind] < 9000:
 			continue
-		if kind == "harvest" and food >= 2 and pressure < 0.6:
+		if kind == "harvest" and food >= 2 and pressure < 0.6 and not Quirks.enjoys(state, kind):
 			continue
 		var penalty := 35 if kind == last_choice else 0
-		option.score = float(option.value) + preference(profile, kind) - penalty + rng.randf_range(-9, 9)
+		option.score = float(option.value) + preference(state, kind) - penalty + rng.randf_range(-9, 9)
 		if option.score >= 25:
 			result.append(option)
 	choices = result

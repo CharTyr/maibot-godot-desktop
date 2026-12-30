@@ -997,7 +997,7 @@ func _check_6_ui_dual_res_gate(ctx: Dictionary) -> void:
 	vm.move_home_requested.disconnect(cb_move)
 
 	# 6b. Dual-res pixel-crisp audit (3 residents & 8 long-name residents at 1320x828 & 540x360)
-	check(vm._fit_font_px("住所·溪边小屋", 40.0, 12.0, 8.0) >= 12.0, "P4-6 _fit_font_px strictly enforces >= 12px Zpix floor")
+	check(vm.BODY_FS >= 12 and M.snap_font_size(8) >= 12, "P4-6 resident labels retain the pixel font size floor", [vm.BODY_FS, M.snap_font_size(8)])
 	for stage_lbl in ["3res", "8res"]:
 		if stage_lbl == "8res":
 			for ni in range(4, 9):
@@ -1810,12 +1810,17 @@ func _check_11_round1_adversarial_regressions() -> void:
 	k.home.set_runtime_occupied_uid("main", "same_uid_chair", false)
 	k.exit_interior()
 
-	# Case B: Occupied secondary home hid2 (owned by cid3, not Clover) -> storage/decor blocked cleanly!
+	# Case B: Occupied secondary home hid2 (owned by cid3, not Clover) -> decor/renovation/upgrade blocked,
+	# while Phase 2A shared homestead storage deposit succeeds cleanly with depositor provenance!
 	k.enter_player_home("main", hid2)
 	var h1_st_b2 := k.home.storage_items.size()
 	var h2_st_b2 := h2.storage_items.size()
 	k.ui_root.open_decor_mode()
 	check(not k.ui_root.is_modal_open("decor_ui"), "P1-2 open_decor_mode blocks non-resident Clover in cid3's home hid2")
+	k.ui_root.open_home("upgrade", hid2)
+	check(not k.ui_root.is_modal_open("home_modal"), "P1-2 open_home('upgrade', hid2) blocks non-resident Clover in cid3's home hid2")
+	k.ui_root.open_renovation("structure", hid2)
+	check(not k.ui_root.is_modal_open("renovation_modal"), "P1-2 open_renovation blocks non-resident Clover in cid3's home hid2")
 	k.pockets.add_item("stone", 2)
 	var st_slot := -1
 	for ps in range(k.pockets.capacity):
@@ -1824,7 +1829,7 @@ func _check_11_round1_adversarial_regressions() -> void:
 			break
 	if st_slot >= 0:
 		k._on_home_deposit(st_slot)
-	check(k.home.storage_items.size() == h1_st_b2 and h2.storage_items.size() == h2_st_b2, "P1-2 _on_home_deposit blocks non-resident Clover in hid2 with zero leak to either home")
+	check(k.home.storage_items.size() == h1_st_b2 and h2.storage_items.size() == h2_st_b2 + 1, "P1-2 Phase 2A shared storage allows Clover deposit into active hid2 without touching home_clover", [k.home.storage_items.size(), h2.storage_items.size()])
 	k.exit_interior()
 
 	# --- P1-3 & P2-4: Secondary-home renovation waking off-stage resident NEVER unseats awake Clover in home_clover, AND clears stale waypoints ---

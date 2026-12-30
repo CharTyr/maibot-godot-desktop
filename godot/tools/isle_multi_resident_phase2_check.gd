@@ -1196,7 +1196,7 @@ func _check_9_partner_protection_ugc_freshness_body_sell_qty() -> void:
 	var f_after_eff := pb.fullness
 	check(e_after_eff < 90.0 and f_after_eff < 75.0, "P2-5 effort(3) drains Partner energy & fullness", [e_after_eff, f_after_eff])
 	k.advance_non_hero_bodies(30.0, false)
-	check(pb.energy > e_after_eff and pb.fullness > f_after_eff, "P2-5 Partner body recovers energy & fullness via advance_non_hero_bodies()", [pb.energy, pb.fullness])
+	check(pb.energy > e_after_eff and is_equal_approx(pb.fullness, f_after_eff - 30.0 / 540.0), "P2-5 daytime rest restores energy while hunger progresses without food", [pb.energy, pb.fullness])
 
 
 # =============================================================================

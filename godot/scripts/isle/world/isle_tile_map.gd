@@ -2259,6 +2259,230 @@ func import_state(d: Dictionary) -> void:
 	_mark_all_nav_dirty()
 
 
+static func _commerce_is_strict_int(raw: Variant) -> bool:
+	var t := typeof(raw)
+	if t == TYPE_INT:
+		return true
+	if t == TYPE_FLOAT:
+		var fv := float(raw)
+		return not is_nan(fv) and is_finite(fv) and fv == floor(fv) and absf(fv) <= 9007199254740991.0
+	return false
+
+
+static func _commerce_has_control_chars(s: String) -> bool:
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		if cp < 0x20 or cp == 0x7F:
+			return true
+		if (cp >= 0x202A and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069):
+			return true
+	return false
+
+
+static func _commerce_is_valid_lower_id(raw: Variant, max_len: int, allow_empty: bool = false) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if s.is_empty():
+		return allow_empty
+	if s.length() > max_len:
+		return false
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var ok := (cp >= 0x61 and cp <= 0x7A) or (cp >= 0x30 and cp <= 0x39) or cp == 0x5F or cp == 0x2D
+		if not ok:
+			return false
+	return true
+
+
+static func _validate_placement_sale_meta(raw: Variant, errs: Array[String]) -> void:
+	if not (raw is Dictionary):
+		errs.append("invalid_placement_sale_type")
+		return
+	var sd := raw as Dictionary
+	for k in sd.keys():
+		if not (k is String) or not (String(k) in ["price", "seller_cid", "pinned", "mode"]):
+			errs.append("unknown_placement_sale_key")
+			return
+	if not sd.has("price") or not _commerce_is_strict_int(sd["price"]):
+		errs.append("invalid_placement_sale_price")
+		return
+	var pr := int(sd["price"])
+	if pr < 1 or pr > 99999:
+		errs.append("invalid_placement_sale_price_range")
+		return
+	if not sd.has("pinned") or typeof(sd["pinned"]) != TYPE_BOOL:
+		errs.append("invalid_placement_sale_pinned")
+		return
+	if not sd.has("mode") or not (sd["mode"] is String) or not (String(sd["mode"]) in ["consumable", "sample", "replica"]):
+		errs.append("invalid_placement_sale_mode")
+		return
+	if not sd.has("seller_cid") or not _commerce_is_valid_lower_id(sd["seller_cid"], 32, false):
+		errs.append("invalid_placement_sale_seller_cid")
+		return
+
+
+static func _validate_placement_stall_meta(raw: Variant, errs: Array[String]) -> void:
+	if not (raw is Dictionary):
+		errs.append("invalid_placement_stall_type")
+		return
+	var st := raw as Dictionary
+	for k in st.keys():
+		if not (k is String) or not (String(k) in ["name", "manager_cid", "sign_design_id"]):
+			errs.append("unknown_placement_stall_key")
+			return
+	if st.has("name"):
+		if not (st["name"] is String):
+			errs.append("invalid_placement_stall_name")
+			return
+		var nm := String(st["name"])
+		if nm.length() > 16 or _commerce_has_control_chars(nm):
+			errs.append("invalid_placement_stall_name")
+			return
+	if st.has("manager_cid"):
+		if not _commerce_is_valid_lower_id(st["manager_cid"], 32, true):
+			errs.append("invalid_placement_stall_manager_cid")
+			return
+	if st.has("sign_design_id"):
+		if not _commerce_is_valid_lower_id(st["sign_design_id"], 64, true):
+			errs.append("invalid_placement_stall_sign_design_id")
+			return
+
+
+static func _validate_commerce_v1_landmark(raw: Variant, errs: Array[String]) -> void:
+	if not (raw is Dictionary):
+		errs.append("invalid_commerce_v1_type")
+		return
+	var cd := raw as Dictionary
+	for ck in cd.keys():
+		if not (ck is String) or not (String(ck) in ["last_prices", "sold_out_pins"]):
+			errs.append("unknown_commerce_v1_key")
+			return
+	if cd.has("last_prices"):
+		var lp_v: Variant = cd["last_prices"]
+		if not (lp_v is Dictionary):
+			errs.append("invalid_commerce_last_prices_type")
+			return
+		var lp := lp_v as Dictionary
+		if lp.size() > 256:
+			errs.append("commerce_last_prices_over_limit")
+			return
+		for lpk in lp.keys():
+			if not (lpk is String):
+				errs.append("invalid_commerce_last_price_key")
+				return
+			var lpks := String(lpk)
+			if lpks.is_empty() or lpks.length() > 192 or _commerce_has_control_chars(lpks):
+				errs.append("invalid_commerce_last_price_key")
+				return
+			if not _commerce_is_strict_int(lp[lpk]):
+				errs.append("invalid_commerce_last_price_value")
+				return
+			var lpv := int(lp[lpk])
+			if lpv < 1 or lpv > 99999:
+				errs.append("invalid_commerce_last_price_range")
+				return
+	if cd.has("sold_out_pins"):
+		var pins_v: Variant = cd["sold_out_pins"]
+		if not (pins_v is Array):
+			errs.append("invalid_commerce_sold_out_pins_type")
+			return
+		var pins := pins_v as Array
+		if pins.size() > 128:
+			errs.append("commerce_sold_out_pins_over_limit")
+			return
+		var allowed_pin_keys := [
+			"pin_id", "scope", "home_id", "room_id", "x2", "z2",
+			"cx", "cz", "rot", "host_uid", "host_pid", "surface_slot",
+			"local_offset", "item_id", "variant", "dish_dna", "price", "seller_cid",
+		]
+		for pv in pins:
+			if not (pv is Dictionary):
+				errs.append("invalid_commerce_pin_entry")
+				return
+			var pin := pv as Dictionary
+			for pk in pin.keys():
+				if not (pk is String) or not (String(pk) in allowed_pin_keys):
+					errs.append("unknown_commerce_pin_key")
+					return
+			var sc_v: Variant = pin.get("scope", null)
+			if not (sc_v is String) or not (String(sc_v) in ["indoor", "outdoor"]):
+				errs.append("invalid_commerce_pin_scope")
+				return
+			if not _commerce_is_valid_lower_id(pin.get("item_id", null), 96, false):
+				errs.append("invalid_commerce_pin_item_id")
+				return
+			if not pin.has("price") or not _commerce_is_strict_int(pin["price"]):
+				errs.append("invalid_commerce_pin_price")
+				return
+			var pp := int(pin["price"])
+			if pp < 1 or pp > 99999:
+				errs.append("invalid_commerce_pin_price_range")
+				return
+			if pin.has("pin_id") and not _commerce_is_valid_lower_id(pin["pin_id"], 64, true):
+				errs.append("invalid_commerce_pin_id")
+				return
+			if pin.has("seller_cid") and not _commerce_is_valid_lower_id(pin["seller_cid"], 32, true):
+				errs.append("invalid_commerce_pin_seller_cid")
+				return
+			if pin.has("variant"):
+				if not (pin["variant"] is String) or String(pin["variant"]).length() > 160 or _commerce_has_control_chars(String(pin["variant"])):
+					errs.append("invalid_commerce_pin_variant")
+					return
+			if pin.has("dish_dna"):
+				if not (pin["dish_dna"] is String) or String(pin["dish_dna"]).length() > 160 or _commerce_has_control_chars(String(pin["dish_dna"])):
+					errs.append("invalid_commerce_pin_dish_dna")
+					return
+			if pin.has("rot"):
+				if not _commerce_is_strict_int(pin["rot"]) or int(pin["rot"]) < 0 or int(pin["rot"]) >= 360:
+					errs.append("invalid_commerce_pin_rot")
+					return
+			if String(sc_v) == "indoor":
+				if not _commerce_is_valid_lower_id(pin.get("home_id", null), 64, false):
+					errs.append("invalid_commerce_pin_home_id")
+					return
+				if not _commerce_is_valid_lower_id(pin.get("room_id", null), 32, false):
+					errs.append("invalid_commerce_pin_room_id")
+					return
+				if not pin.has("x2") or not pin.has("z2") or not _commerce_is_strict_int(pin["x2"]) or not _commerce_is_strict_int(pin["z2"]):
+					errs.append("invalid_commerce_pin_indoor_coord")
+					return
+				var ix2 := int(pin["x2"])
+				var iz2 := int(pin["z2"])
+				if ix2 < -64 or ix2 > 64 or iz2 < -64 or iz2 > 64:
+					errs.append("invalid_commerce_pin_indoor_coord_range")
+					return
+				if pin.has("host_uid"):
+					if not (pin["host_uid"] is String) or String(pin["host_uid"]).length() > 64 or _commerce_has_control_chars(String(pin["host_uid"])):
+						errs.append("invalid_commerce_pin_host_uid")
+						return
+			else:
+				if not pin.has("cx") or not pin.has("cz") or not _commerce_is_strict_int(pin["cx"]) or not _commerce_is_strict_int(pin["cz"]):
+					errs.append("invalid_commerce_pin_outdoor_coord")
+					return
+				if not in_bounds(int(pin["cx"]), int(pin["cz"])):
+					errs.append("invalid_commerce_pin_outdoor_coord_range")
+					return
+				if pin.has("host_pid"):
+					if not (pin["host_pid"] is String) or String(pin["host_pid"]).length() > 64 or _commerce_has_control_chars(String(pin["host_pid"])):
+						errs.append("invalid_commerce_pin_host_pid")
+						return
+				if pin.has("surface_slot"):
+					if not _commerce_is_strict_int(pin["surface_slot"]) or int(pin["surface_slot"]) < -1 or int(pin["surface_slot"]) > 15:
+						errs.append("invalid_commerce_pin_surface_slot")
+						return
+				if pin.has("local_offset"):
+					var lo_v: Variant = pin["local_offset"]
+					if not (lo_v is Array) or (lo_v as Array).size() != 3:
+						errs.append("invalid_commerce_pin_local_offset")
+						return
+					for lov in (lo_v as Array):
+						var lt := typeof(lov)
+						if lt != TYPE_INT and (lt != TYPE_FLOAT or is_nan(float(lov)) or not is_finite(float(lov))):
+							errs.append("invalid_commerce_pin_local_offset")
+							return
+
+
 func validate_state() -> Array[String]:
 	var errs: Array[String] = _import_errors.duplicate()
 	if ground_arr.size() != CELL_COUNT or height_arr.size() != CELL_COUNT:
@@ -2288,6 +2512,15 @@ func validate_state() -> Array[String]:
 		if pw < 1 or pw > 16 or ph < 1 or ph > 16:
 			errs.append("invalid_placement_footprint")
 			break
+		var pmeta_v: Variant = pd.get("meta", null)
+		if pmeta_v is Dictionary:
+			var pmeta := pmeta_v as Dictionary
+			if pmeta.has("sale"):
+				_validate_placement_sale_meta(pmeta["sale"], errs)
+			if pmeta.has("stall"):
+				_validate_placement_stall_meta(pmeta["stall"], errs)
+	if landmarks.has("commerce_v1"):
+		_validate_commerce_v1_landmark(landmarks["commerce_v1"], errs)
 	if landmarks.has("voxel_blocks_v1"):
 		var vb_v: Variant = landmarks.get("voxel_blocks_v1", null)
 		if not (vb_v is Dictionary):

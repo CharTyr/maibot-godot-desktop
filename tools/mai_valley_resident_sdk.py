@@ -22,13 +22,244 @@ import ctypes
 import errno
 import json
 import os
+import re
 import socket
+import threading
 import time
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_PENDING_NOTIFICATIONS = 1024
+MEMORY_OPS: Tuple[str, ...] = ("add", "replace", "remove")
+DEFAULT_INTERACTION_PRIORITY: Dict[str, int] = {
+    "direct_chat": 100,
+    "player_interaction": 95,
+    "light_touch": 90,
+    "direct_speech": 85,
+    "table_turn_mine": 82,
+    "tabletop_turn": 82,
+    "table_invite": 80,
+    "tabletop_invite": 80,
+    "home_invite": 78,
+    "social_invite": 78,
+    "meal_invite": 78,
+    "invite": 78,
+    "gift_offer": 75,
+    "request": 75,
+    "companion_moment": 72,
+    "tabletop_ended": 70,
+    "harbor_earshot_chat": 60,
+    "harbor_earshot_batch": 60,
+}
+NON_INTERACTION_EVENT_KINDS = frozenset(
+    {
+        "ambient_change",
+        "nearby_activity",
+        "nearby_join",
+        "witnessed_speech",
+        "control_handoff",
+        "action_failed",
+        "extreme_need",
+        "harbor_player_spoke",
+        "ugc_created",
+    }
+)
+PLAYER_EVENT_SOURCES = frozenset(
+    {
+        "player",
+        "user",
+        "desktop_pet",
+        "island_chat",
+        "player_ui",
+    }
+)
+_LONG_TERM_MEMORY_HEADING_RE = re.compile(r"^\s*##\s*长期记忆\s*$")
+
+
+def _as_nonneg_int(value: Any) -> Optional[int]:
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
+def _norm_cid(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip().lower()
+
+
+def is_player_sourced_companion_moment(event: Dict[str, Any]) -> bool:
+    """Returns True only when a `companion_moment` event explicitly originates from the player."""
+    if not isinstance(event, dict):
+        return False
+    if str(event.get("kind", "") or "").strip().lower() != "companion_moment":
+        return False
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    if payload.get("player_initiated") is True or payload.get("by_player") is True:
+        return True
+    if event.get("player_initiated") is True or event.get("by_player") is True:
+        return True
+    for src_map, keys in (
+        (payload, ("source", "sender", "from", "from_id", "actor", "actor_id", "initiator", "origin")),
+        (event, ("source", "sender", "from")),
+    ):
+        for key in keys:
+            raw = src_map.get(key)
+            if not isinstance(raw, str):
+                continue
+            val = raw.strip().lower()
+            if val in PLAYER_EVENT_SOURCES or val.startswith("player_"):
+                return True
+    return False
+
+
+def interaction_event_priority(
+    event: Dict[str, Any],
+    allowed_kinds: Optional[Iterable[str]] = None,
+) -> int:
+    """Scores an event for standby wakeups (0 = ignore, higher = higher priority)."""
+    if not isinstance(event, dict):
+        return 0
+    kind = str(event.get("kind", "") or "").strip().lower()
+    if not kind:
+        return 0
+    if allowed_kinds is not None:
+        allowed = {str(k).strip().lower() for k in allowed_kinds if isinstance(k, str) and k.strip()}
+        if kind not in allowed:
+            return 0
+        if kind == "companion_moment" and not is_player_sourced_companion_moment(event):
+            return 0
+        return DEFAULT_INTERACTION_PRIORITY.get(kind, 50)
+    if kind in NON_INTERACTION_EVENT_KINDS:
+        return 0
+    if kind == "companion_moment":
+        return DEFAULT_INTERACTION_PRIORITY["companion_moment"] if is_player_sourced_companion_moment(event) else 0
+    if kind in DEFAULT_INTERACTION_PRIORITY:
+        return DEFAULT_INTERACTION_PRIORITY[kind]
+    if kind.endswith("_invite"):
+        return 78
+    if kind.endswith("_offer"):
+        return 75
+    if kind.startswith("tabletop_") or kind.startswith("table_"):
+        return 70
+    if str(event.get("priority", "") or "").strip().lower() == "high":
+        return 50
+    return 0
+
+
+def _parse_long_term_memory_lines(doc_text: str, max_items: int = 8) -> List[str]:
+    if not isinstance(doc_text, str) or not doc_text.strip():
+        return []
+    in_section = False
+    out: List[str] = []
+    for raw_line in doc_text.splitlines():
+        if not in_section:
+            if _LONG_TERM_MEMORY_HEADING_RE.match(raw_line):
+                in_section = True
+            continue
+        stripped = raw_line.strip()
+        if stripped.startswith("#"):
+            break
+        if stripped.startswith(("- ", "* ", "• ")):
+            item = stripped[2:].strip()
+            if item:
+                out.append(item[:96])
+                if len(out) >= max_items:
+                    break
+    return out
+
+
+def extract_context_cursor_state(obs: Dict[str, Any]) -> Tuple[str, Optional[int]]:
+    """Extracts `(stream_id, cursor)` from `self.observe` top-level `resident_context` (or fallback)."""
+    if not isinstance(obs, dict):
+        return ("", None)
+    ctx = obs.get("resident_context") if isinstance(obs.get("resident_context"), dict) else {}
+    raw_sid = ctx.get("stream_id", obs.get("stream_id", ""))
+    stream_id = raw_sid.strip() if isinstance(raw_sid, str) else ""
+    cursor = _as_nonneg_int(ctx.get("cursor"))
+    if cursor is None:
+        cursor = _as_nonneg_int(obs.get("cursor"))
+    return (stream_id, cursor)
+
+
+def extract_resident_context(obs: Dict[str, Any], fallback_char_id: str = "") -> Dict[str, Any]:
+    """Returns game-provided top-level `resident_context` verbatim, or builds a compatible fallback."""
+    if not isinstance(obs, dict):
+        return {}
+    raw_ctx = obs.get("resident_context")
+    if isinstance(raw_ctx, dict):
+        return dict(raw_ctx)
+    isle = obs.get("isle") if isinstance(obs.get("isle"), dict) else {}
+    scene = isle.get("scene") if isinstance(isle.get("scene"), dict) else {}
+    cid = _norm_cid(obs.get("char_id")) or _norm_cid(fallback_char_id)
+    doc = isle.get("document") if isinstance(isle.get("document"), dict) else {}
+    journal = isle.get("journal") if isinstance(isle.get("journal"), list) else []
+    recent = [
+        {k: e.get(k) for k in ("id", "stamp", "kind", "summary") if k in e}
+        for e in journal[:8]
+        if isinstance(e, dict)
+    ]
+    stream_id, cursor = extract_context_cursor_state(obs)
+    doc_text = str(doc.get("text", "") or "") if isinstance(doc, dict) else ""
+    memory_scope = f"maivalley/{stream_id}/{cid}" if (stream_id and cid) else ""
+    fallback: Dict[str, Any] = {
+        "char_id": cid,
+        "name": str(isle.get("name", "") or ""),
+        "role": str(isle.get("role", "") or ""),
+        "memory_scope": memory_scope,
+        "document": dict(doc),
+        "recent": recent,
+        "memory": _parse_long_term_memory_lines(doc_text),
+        "private_chat": [],
+        "unread_private_chat_count": int(obs.get("unread_private_chat_count", 0) or 0),
+        "scene": dict(scene),
+        "activity": scene.get("activity_label") or scene.get("activity") or isle.get("walk_activity") or {},
+        "cursor": cursor,
+        "stream_id": stream_id,
+    }
+    if not memory_scope:
+        fallback["memory_scope_warning"] = "no_reliable_stream_id_do_not_cache_across_sessions"
+    return fallback
+
+
+def match_journal_entries(
+    entries: List[Dict[str, Any]],
+    query: str,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Matches up to `limit` (max 5) recent journal summaries by keyword terms."""
+    if not isinstance(query, str):
+        return []
+    clean_q = query.strip().lower()
+    if not clean_q:
+        return []
+    cap = max(1, min(5, int(limit)))
+    terms = [t for t in clean_q.split() if t]
+    if not terms:
+        return []
+    scored: List[Tuple[int, int, Dict[str, Any]]] = []
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        hay_parts = []
+        for field in ("summary", "title", "kind", "stamp", "note", "annotation", "place"):
+            val = entry.get(field)
+            if isinstance(val, str) and val.strip():
+                hay_parts.append(val.strip().lower())
+        if not hay_parts:
+            continue
+        hay = " ".join(hay_parts)
+        hits = sum(1 for t in terms if t in hay)
+        if hits <= 0:
+            continue
+        compact = {k: entry.get(k) for k in ("id", "stamp", "kind", "summary") if k in entry}
+        if isinstance(entry.get("note"), str) and entry["note"].strip():
+            compact["note"] = entry["note"]
+        scored.append((hits, -idx, compact))
+    # Prefer entries matching more query terms (all-terms first), preserving newest-first recency.
+    scored.sort(key=lambda item: (-item[0], -item[1]))
+    return [item[2] for item in scored[:cap]]
 
 
 def _parse_valid_port(raw: str) -> Optional[int]:
@@ -390,6 +621,11 @@ class MaiValleyResidentClient:
         self.char_id: str = ""
         self.lease_id: str = ""
         self.world_epoch: int = 1
+        self.read_only_session: bool = False
+        self.client_kind: str = ""
+        self.event_stream_id: str = ""
+        self.event_cursor: Optional[int] = None
+        self._event_anchor_char_id: str = ""
         # Ownership generation observed from the gateway; a submit carrying a stale generation is rejected.
         # SCOPED to (char_id, lease_id, world_epoch): a new connection / lease / epoch invalidates it.
         self.control_gen: Optional[int] = None
@@ -425,7 +661,53 @@ class MaiValleyResidentClient:
         self._scan_from = 0
         self.lease_id = ""
         self.char_id = ""
+        self.read_only_session = False
+        self.client_kind = ""
         self.clear_control_gen()
+
+    # ---- Per-resident event stream anchor (`stream_id`, `cursor`) ----
+    def clear_event_cursor(self) -> None:
+        self.event_stream_id = ""
+        self.event_cursor = None
+        self._event_anchor_char_id = ""
+
+    def seed_event_cursor(self, stream_id: str, cursor: Optional[int], *, char_id: Optional[str] = None) -> None:
+        """Initializes `(stream_id, cursor)` when unset or when `stream_id` / `char_id` changed.
+
+        Never jumps forward on an already-anchored `(char_id, stream_id)` so events occurring
+        between an initial `resident_context` call and `wait_interaction` are never skipped.
+        """
+        cid = _norm_cid(char_id) or _norm_cid(self.char_id)
+        cur = _as_nonneg_int(cursor)
+        sid = stream_id.strip() if isinstance(stream_id, str) else ""
+        if not cid:
+            return
+        if self._event_anchor_char_id != cid:
+            self._event_anchor_char_id = cid
+            self.event_stream_id = sid
+            self.event_cursor = cur
+            return
+        if sid and self.event_stream_id and sid != self.event_stream_id:
+            self.event_stream_id = sid
+            self.event_cursor = cur
+            return
+        if sid and not self.event_stream_id:
+            self.event_stream_id = sid
+        if self.event_cursor is None and cur is not None:
+            self.event_cursor = cur
+
+    def set_event_cursor(self, stream_id: str, cursor: Optional[int], *, char_id: Optional[str] = None) -> None:
+        """Records the consumed event cursor from `events.read` for `(char_id, stream_id)`."""
+        cid = _norm_cid(char_id) or _norm_cid(self.char_id)
+        cur = _as_nonneg_int(cursor)
+        sid = stream_id.strip() if isinstance(stream_id, str) else ""
+        if not cid:
+            return
+        self._event_anchor_char_id = cid
+        if sid:
+            self.event_stream_id = sid
+        if cur is not None:
+            self.event_cursor = cur
 
     # ---- Ownership generation cache (scoped to the exact identity / lease / epoch) ----
     def clear_control_gen(self) -> None:
@@ -603,11 +885,40 @@ class MaiValleyResidentClient:
         self.clear_control_gen()
         res = self.call("session.authenticate", params)
         if isinstance(res, dict) and res.get("ok"):
-            self.char_id = str(res.get("char_id", ""))
+            res_cid = _norm_cid(res.get("char_id"))
+            want_cid = _norm_cid(char_id) if char_id is not None else ""
+            if want_cid and res_cid != want_cid:
+                self.close()
+                return {
+                    "ok": False,
+                    "reason": "identity_mismatch",
+                    "char_id": res.get("char_id", ""),
+                    "expected_char_id": want_cid,
+                }
+            self.char_id = res_cid or str(res.get("char_id", ""))
             self.lease_id = str(res.get("lease_id", ""))
             self.world_epoch = int(res.get("world_epoch", self.world_epoch))
+            self.read_only_session = bool(res.get("read_only_session", not acquire_lease))
+            self.client_kind = str(res.get("client_kind", ""))
+            if self._event_anchor_char_id and self._event_anchor_char_id != self.char_id:
+                self.clear_event_cursor()
         self.clear_control_gen()
         return res
+
+    def authenticate_readonly(
+        self,
+        token: str,
+        *,
+        char_id: Optional[str] = None,
+        client_kind: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Authenticates identity with `acquire_lease=False` without interrupting autonomy."""
+        return self.authenticate(
+            token,
+            char_id=char_id,
+            acquire_lease=False,
+            client_kind=client_kind,
+        )
 
     def heartbeat(
         self,
@@ -640,7 +951,7 @@ class MaiValleyResidentClient:
         return res
 
     # ---- First-Person Observation & Activity ----
-    def observe(self, *, char_id: Optional[str] = None) -> Dict[str, Any]:
+    def observe(self, *, char_id: Optional[str] = None, context_only: bool = False) -> Dict[str, Any]:
         """Returns first-person observation snapshot for the bound resident.
 
         In two-resident `manager_only` mode (`clover` + `starter_uchi`), `obs["isle"]` includes:
@@ -656,6 +967,8 @@ class MaiValleyResidentClient:
         params: Dict[str, Any] = {}
         if char_id is not None:
             params["char_id"] = str(char_id)
+        if context_only:
+            params["context_only"] = True
         res = self.call("self.observe", params)
         if isinstance(res, dict) and res.get("ok"):
             ## R3-15: the cached ownership generation is keyed to the EXACT observed identity AND
@@ -688,7 +1001,688 @@ class MaiValleyResidentClient:
                 }
             self.world_epoch = int(obs_epoch)
             self._cache_control_gen(res.get("control_gen"))
+            obs_sid, obs_cur = extract_context_cursor_state(res)
+            if obs_cur is not None or obs_sid:
+                self.seed_event_cursor(obs_sid, obs_cur, char_id=self.char_id)
         return res
+
+    def resident_context(
+        self,
+        *,
+        char_id: Optional[str] = None,
+        token: Optional[str] = None,
+        client_kind: Optional[str] = None,
+        ensure_cursor: bool = True,
+    ) -> Dict[str, Any]:
+        """Reads the bound resident's context without acquiring a lease.
+
+        When `token` is provided on an unauthenticated client, authenticates with
+        `acquire_lease=False`. Preserves the game's top-level `resident_context`
+        dictionary (`memory_scope`, `document`, `recent`, `memory`, `private_chat`,
+        `scene`, `activity`, `cursor`, `stream_id`) and anchors the event cursor
+        for subsequent `wait_interaction` calls.
+        """
+        want_cid = _norm_cid(char_id) or _norm_cid(self.char_id)
+        if token is not None and (self._sock is None or not self.char_id):
+            auth = self.authenticate_readonly(
+                token,
+                char_id=want_cid or None,
+                client_kind=client_kind,
+            )
+            if not isinstance(auth, dict) or not auth.get("ok"):
+                return auth if isinstance(auth, dict) else {"ok": False, "reason": "authentication_failed"}
+            want_cid = _norm_cid(self.char_id)
+        obs = self.observe(char_id=want_cid or None, context_only=True)
+        if not isinstance(obs, dict) or not obs.get("ok"):
+            return obs if isinstance(obs, dict) else {"ok": False, "reason": "observe_failed"}
+        used_fallback_ctx = not isinstance(obs.get("resident_context"), dict)
+        ctx = extract_resident_context(obs, self.char_id)
+        stream_id, cursor = extract_context_cursor_state(obs)
+        if ensure_cursor and (cursor is None or not stream_id):
+            page = self.events_read(cursor=0, limit=1, char_id=self.char_id or None)
+            if isinstance(page, dict) and page.get("ok"):
+                page_cid = _norm_cid(page.get("char_id"))
+                if page_cid and self.char_id and page_cid != self.char_id:
+                    return {
+                        "ok": False,
+                        "reason": "identity_mismatch",
+                        "char_id": page_cid,
+                        "expected_char_id": self.char_id,
+                    }
+                if not stream_id and isinstance(page.get("stream_id"), str):
+                    stream_id = page["stream_id"].strip()
+                if cursor is None:
+                    cursor = _as_nonneg_int(page.get("latest_cursor"))
+                    if cursor is None:
+                        cursor = _as_nonneg_int(page.get("cursor"))
+        if stream_id and not ctx.get("stream_id"):
+            ctx["stream_id"] = stream_id
+        if used_fallback_ctx:
+            if stream_id and self.char_id:
+                ctx["memory_scope"] = f"maivalley/{stream_id}/{self.char_id}"
+                ctx.pop("memory_scope_warning", None)
+            else:
+                ctx["memory_scope"] = ""
+                ctx["memory_scope_warning"] = "no_reliable_stream_id_do_not_cache_across_sessions"
+        if cursor is not None and _as_nonneg_int(ctx.get("cursor")) is None:
+            ctx["cursor"] = cursor
+        if cursor is not None or stream_id:
+            self.seed_event_cursor(stream_id, cursor, char_id=self.char_id)
+        isle = obs.get("isle") if isinstance(obs.get("isle"), dict) else {}
+        control_owner = obs.get("control_owner", isle.get("control_owner", ""))
+        return {
+            "ok": True,
+            "char_id": self.char_id,
+            "read_only": not bool(self.lease_id),
+            "has_lease": bool(self.lease_id),
+            "world_epoch": obs.get("world_epoch", self.world_epoch),
+            "control_gen": obs.get("control_gen"),
+            "control_owner": control_owner,
+            "cursor": cursor,
+            "stream_id": stream_id,
+            "resident_context": ctx,
+        }
+
+    def take_control(
+        self,
+        token: str,
+        *,
+        char_id: Optional[str] = None,
+        lease_ttl_ms: Optional[int] = None,
+        client_kind: Optional[str] = None,
+        respect_player_priority: bool = True,
+    ) -> Dict[str, Any]:
+        """Explicitly acquires a non-preemptive resident lease (`takeover=False`) and refreshes context."""
+        want_cid = _norm_cid(char_id)
+        auth = self.authenticate(
+            token,
+            char_id=want_cid or None,
+            lease_ttl_ms=lease_ttl_ms,
+            takeover=False,
+            acquire_lease=True,
+            client_kind=client_kind,
+        )
+        if not isinstance(auth, dict) or not auth.get("ok"):
+            return auth if isinstance(auth, dict) else {"ok": False, "reason": "authentication_failed"}
+        ctx_res = self.resident_context(char_id=self.char_id, ensure_cursor=True)
+        if not isinstance(ctx_res, dict) or not ctx_res.get("ok"):
+            if self.lease_id:
+                try:
+                    self.release(reason="take_control_observe_failed")
+                except Exception:
+                    pass
+            return ctx_res if isinstance(ctx_res, dict) else {"ok": False, "reason": "observe_failed"}
+        control_owner = str(ctx_res.get("control_owner", "") or "")
+        if respect_player_priority and control_owner == "player":
+            if self.lease_id:
+                try:
+                    self.release(reason="preempted_by_player")
+                except Exception:
+                    pass
+            return {
+                "ok": False,
+                "reason": "preempted_by_player",
+                "char_id": self.char_id,
+                "has_lease": False,
+                "control_owner": "player",
+                "control_gen": ctx_res.get("control_gen"),
+                "world_epoch": ctx_res.get("world_epoch", self.world_epoch),
+                "cursor": ctx_res.get("cursor"),
+                "stream_id": ctx_res.get("stream_id", ""),
+                "resident_context": ctx_res.get("resident_context", {}),
+            }
+        out: Dict[str, Any] = {
+            "ok": True,
+            "char_id": self.char_id,
+            "has_lease": bool(self.lease_id),
+            "lease_id": self.lease_id,
+            "world_epoch": ctx_res.get("world_epoch", self.world_epoch),
+            "control_gen": ctx_res.get("control_gen"),
+            "control_owner": control_owner or "agent",
+            "cursor": ctx_res.get("cursor"),
+            "stream_id": ctx_res.get("stream_id", ""),
+            "resident_context": ctx_res.get("resident_context", {}),
+        }
+        if "lease_ttl_ms" in auth:
+            out["lease_ttl_ms"] = auth["lease_ttl_ms"]
+        if "offline_summary" in auth:
+            out["offline_summary"] = auth["offline_summary"]
+        return out
+
+    def drain_events(
+        self,
+        *,
+        cursor: Optional[int] = None,
+        stream_id: Optional[str] = None,
+        limit: int = 64,
+        max_pages: int = 16,
+        kinds: Optional[Iterable[str]] = None,
+        commit_cursor: bool = True,
+    ) -> Dict[str, Any]:
+        """Paginates `events.read` without acknowledging unread events.
+
+        Detects `stream_id` switches (save-slot changes) and cursor regressions so
+        events never cross-contaminate across saves or stall on stale cursors.
+        """
+        expected_cid = _norm_cid(self.char_id)
+        cur_cursor = _as_nonneg_int(cursor)
+        if cur_cursor is None:
+            if self._event_anchor_char_id == expected_cid and self.event_cursor is not None:
+                cur_cursor = self.event_cursor
+            else:
+                cur_cursor = 0
+        if stream_id is not None:
+            cur_stream_id = stream_id.strip()
+        elif self._event_anchor_char_id == expected_cid:
+            cur_stream_id = self.event_stream_id
+        else:
+            cur_stream_id = ""
+
+        page_limit = max(1, min(256, int(limit)))
+        page_budget = max(1, int(max_pages))
+        matched: List[Dict[str, Any]] = []
+        seen_cursors: set[int] = set()
+        ignored_count = 0
+        stream_changed = False
+        previous_stream_id = ""
+        cursor_gap = False
+        earliest_available_seq = 0
+        has_more = False
+
+        for _ in range(page_budget):
+            page = self.events_read(cursor=cur_cursor, limit=page_limit, char_id=expected_cid or None)
+            if not isinstance(page, dict) or not page.get("ok"):
+                return page if isinstance(page, dict) else {"ok": False, "reason": "events_read_failed"}
+            page_cid = _norm_cid(page.get("char_id"))
+            if expected_cid and page_cid and page_cid != expected_cid:
+                return {
+                    "ok": False,
+                    "reason": "identity_mismatch",
+                    "char_id": page_cid,
+                    "expected_char_id": expected_cid,
+                }
+            if not expected_cid and page_cid:
+                expected_cid = page_cid
+            resp_stream = page.get("stream_id")
+            resp_stream_id = resp_stream.strip() if isinstance(resp_stream, str) else ""
+            latest_cursor = _as_nonneg_int(page.get("latest_cursor"))
+            next_cursor = _as_nonneg_int(page.get("cursor"))
+            raw_events = page.get("events") if isinstance(page.get("events"), list) else []
+
+            # Save-slot switch / stream reset guard: never mix cursors or events across stream_ids.
+            if cur_stream_id and resp_stream_id and resp_stream_id != cur_stream_id:
+                stream_changed = True
+                if not previous_stream_id:
+                    previous_stream_id = cur_stream_id
+                cur_stream_id = resp_stream_id
+                cur_cursor = latest_cursor if latest_cursor is not None else 0
+                matched.clear()
+                seen_cursors.clear()
+                ignored_count = 0
+                has_more = False
+                break
+            if not cur_stream_id and resp_stream_id:
+                cur_stream_id = resp_stream_id
+            if latest_cursor is not None and cur_cursor > latest_cursor:
+                stream_changed = True
+                cur_cursor = latest_cursor
+                matched.clear()
+                seen_cursors.clear()
+                ignored_count = 0
+                has_more = False
+                break
+
+            if bool(page.get("cursor_gap", False)):
+                cursor_gap = True
+                ea = _as_nonneg_int(page.get("earliest_available_seq"))
+                if ea is not None and (earliest_available_seq == 0 or ea < earliest_available_seq):
+                    earliest_available_seq = ea
+
+            max_ev_cursor = cur_cursor
+            for ev in raw_events:
+                if not isinstance(ev, dict):
+                    continue
+                ev_cid = _norm_cid(ev.get("char_id"))
+                if expected_cid and ev_cid and ev_cid != expected_cid:
+                    return {
+                        "ok": False,
+                        "reason": "identity_mismatch",
+                        "char_id": ev_cid,
+                        "expected_char_id": expected_cid,
+                    }
+                ev_cur = _as_nonneg_int(ev.get("cursor"))
+                if ev_cur is not None:
+                    if ev_cur > max_ev_cursor:
+                        max_ev_cursor = ev_cur
+                    if ev_cur in seen_cursors:
+                        continue
+                    seen_cursors.add(ev_cur)
+                prio = interaction_event_priority(ev, allowed_kinds=kinds)
+                if prio > 0:
+                    matched.append(dict(ev))
+                else:
+                    ignored_count += 1
+
+            advanced = max_ev_cursor
+            if next_cursor is not None and next_cursor > advanced:
+                advanced = next_cursor
+            has_more = bool(page.get("has_more", False))
+            if advanced <= cur_cursor:
+                has_more = False
+                break
+            cur_cursor = advanced
+            if not has_more:
+                break
+
+        if commit_cursor and expected_cid:
+            self.set_event_cursor(cur_stream_id, cur_cursor, char_id=expected_cid)
+
+        primary_event: Optional[Dict[str, Any]] = None
+        if matched:
+            primary_event = min(
+                matched,
+                key=lambda ev: (
+                    -interaction_event_priority(ev, allowed_kinds=kinds),
+                    _as_nonneg_int(ev.get("cursor")) or 0,
+                ),
+            )
+        return {
+            "ok": True,
+            "char_id": expected_cid or self.char_id,
+            "stream_id": cur_stream_id,
+            "cursor": cur_cursor,
+            "events": matched,
+            "primary_event": primary_event,
+            "ignored_count": ignored_count,
+            "has_more": has_more,
+            "stream_changed": stream_changed,
+            "previous_stream_id": previous_stream_id,
+            "cursor_gap": cursor_gap,
+            "earliest_available_seq": earliest_available_seq,
+        }
+
+    def wait_interaction(
+        self,
+        *,
+        timeout_s: float = 30.0,
+        cursor: Optional[int] = None,
+        stream_id: Optional[str] = None,
+        kinds: Optional[Iterable[str]] = None,
+        release_lease: bool = True,
+        token: Optional[str] = None,
+        char_id: Optional[str] = None,
+        client_kind: Optional[str] = None,
+        poll_interval_s: float = 0.5,
+        max_poll_interval_s: float = 1.2,
+        cancel_event: Optional[threading.Event] = None,
+        page_limit: int = 64,
+    ) -> Dict[str, Any]:
+        """Releases any held lease, waits read-only for real interactions or timeout, and refreshes context.
+
+        Uses `authenticate(acquire_lease=False)` and paginated `events.read` with `stream_id`
+        tracking. Never acknowledges unread events, never busy-polls, never steals a lease,
+        and strictly verifies resident identity on reconnect and timeout.
+        """
+        expected_cid = _norm_cid(char_id) or _norm_cid(self.char_id)
+        released_lease = False
+        if release_lease and self.lease_id:
+            try:
+                rel = self.release(reason="wait_interaction")
+                released_lease = bool(isinstance(rel, dict) and rel.get("ok") and rel.get("released", True))
+            except (OSError, MaiValleyResidentError, ValueError):
+                self.close()
+                released_lease = True
+
+        def _ensure_readonly_conn() -> Optional[Dict[str, Any]]:
+            nonlocal expected_cid
+            if self._sock is not None and self.char_id and not self.lease_id:
+                if expected_cid and self.char_id != expected_cid:
+                    self.close()
+                    return {
+                        "ok": False,
+                        "reason": "identity_mismatch",
+                        "char_id": self.char_id,
+                        "expected_char_id": expected_cid,
+                    }
+                return None
+            if token is None:
+                if self._sock is not None and self.char_id:
+                    return None
+                return {"ok": False, "reason": "not_connected", "char_id": expected_cid}
+            self.close()
+            auth = self.authenticate_readonly(
+                token,
+                char_id=expected_cid or None,
+                client_kind=client_kind,
+            )
+            if not isinstance(auth, dict) or not auth.get("ok"):
+                return auth if isinstance(auth, dict) else {"ok": False, "reason": "authentication_failed"}
+            if expected_cid and self.char_id != expected_cid:
+                self.close()
+                return {
+                    "ok": False,
+                    "reason": "identity_mismatch",
+                    "char_id": self.char_id,
+                    "expected_char_id": expected_cid,
+                }
+            if not expected_cid:
+                expected_cid = self.char_id
+            return None
+
+        if release_lease and released_lease and token is not None:
+            # Transition cleanly to an explicit read_only_session socket.
+            self.close()
+
+        conn_err = _ensure_readonly_conn()
+        if conn_err is not None:
+            conn_err.setdefault("released_lease", released_lease)
+            return conn_err
+
+        cur_cursor = _as_nonneg_int(cursor)
+        cur_stream_id = stream_id.strip() if isinstance(stream_id, str) else ""
+        if cur_cursor is None:
+            if self._event_anchor_char_id == expected_cid and self.event_cursor is not None:
+                cur_cursor = self.event_cursor
+                if not cur_stream_id:
+                    cur_stream_id = self.event_stream_id
+            else:
+                init_ctx = self.resident_context(char_id=expected_cid or None, ensure_cursor=True)
+                if not isinstance(init_ctx, dict) or not init_ctx.get("ok"):
+                    return init_ctx if isinstance(init_ctx, dict) else {"ok": False, "reason": "observe_failed"}
+                cur_cursor = _as_nonneg_int(init_ctx.get("cursor"))
+                if cur_cursor is None:
+                    cur_cursor = 0
+                if not cur_stream_id:
+                    cur_stream_id = str(init_ctx.get("stream_id", "") or "")
+        elif not cur_stream_id and self._event_anchor_char_id == expected_cid:
+            cur_stream_id = self.event_stream_id
+
+        base_step = max(0.01, float(poll_interval_s))
+        max_step = max(base_step, float(max_poll_interval_s))
+        current_step = base_step
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        fatal_reasons = frozenset(
+            {
+                "identity_mismatch",
+                "observe_identity_mismatch",
+                "invalid_credentials",
+                "credential_revoked",
+                "companion_observe_not_authorized",
+                "companion_token_scope_mismatch",
+            }
+        )
+
+        accum_stream_changed = False
+        accum_prev_stream_id = ""
+        accum_cursor_gap = False
+        accum_earliest_seq = 0
+        accum_ignored = 0
+
+        def _sleep_cancelable(sec: float) -> bool:
+            if sec <= 0:
+                return bool(cancel_event is not None and cancel_event.is_set())
+            if cancel_event is not None:
+                return cancel_event.wait(sec)
+            time.sleep(sec)
+            return False
+
+        def _finalize(
+            events: List[Dict[str, Any]],
+            primary_event: Optional[Dict[str, Any]],
+            *,
+            timed_out: bool,
+        ) -> Dict[str, Any]:
+            nonlocal cur_stream_id, cur_cursor, accum_stream_changed, accum_prev_stream_id
+            obs: Any = None
+            for fin_attempt in range(2):
+                try:
+                    obs = self.observe(char_id=expected_cid or None, context_only=True)
+                    break
+                except (OSError, TimeoutError):
+                    self.close()
+                    if fin_attempt > 0 or token is None or (cancel_event is not None and cancel_event.is_set()):
+                        raise
+                    re_err = _ensure_readonly_conn()
+                    if re_err is not None:
+                        re_err.setdefault("char_id", expected_cid)
+                        re_err["released_lease"] = released_lease
+                        re_err["cursor"] = cur_cursor
+                        re_err["stream_id"] = cur_stream_id
+                        return re_err
+            if not isinstance(obs, dict) or not obs.get("ok"):
+                err_out = dict(obs) if isinstance(obs, dict) else {"ok": False, "reason": "observe_failed"}
+                err_out.setdefault("char_id", expected_cid)
+                err_out["released_lease"] = released_lease
+                err_out["cursor"] = cur_cursor
+                err_out["stream_id"] = cur_stream_id
+                return err_out
+            ctx = extract_resident_context(obs, expected_cid)
+            obs_sid, obs_cur = extract_context_cursor_state(obs)
+            # If the save slot switched between events.read and observe, never pair old-save events with new-save context.
+            if obs_sid and cur_stream_id and obs_sid != cur_stream_id:
+                accum_stream_changed = True
+                if not accum_prev_stream_id:
+                    accum_prev_stream_id = cur_stream_id
+                cur_stream_id = obs_sid
+                cur_cursor = obs_cur if obs_cur is not None else 0
+                if expected_cid:
+                    self.set_event_cursor(cur_stream_id, cur_cursor, char_id=expected_cid)
+                events = []
+                primary_event = None
+            elif obs_sid and not cur_stream_id:
+                cur_stream_id = obs_sid
+            if expected_cid:
+                self.set_event_cursor(cur_stream_id, cur_cursor, char_id=expected_cid)
+            isle = obs.get("isle") if isinstance(obs.get("isle"), dict) else {}
+            control_owner = obs.get("control_owner", isle.get("control_owner", ""))
+            return {
+                "ok": True,
+                "char_id": self.char_id or expected_cid,
+                "read_only": not bool(self.lease_id),
+                "has_lease": bool(self.lease_id),
+                "released_lease": released_lease,
+                "triggered": bool(events),
+                "timed_out": bool(timed_out and not events),
+                "stream_changed": accum_stream_changed,
+                "previous_stream_id": accum_prev_stream_id,
+                "cursor_gap": accum_cursor_gap,
+                "earliest_available_seq": accum_earliest_seq,
+                "stream_id": cur_stream_id,
+                "cursor": cur_cursor,
+                "events": events,
+                "primary_event": primary_event,
+                "ignored_count": accum_ignored,
+                "resident_context": ctx,
+                "world_epoch": obs.get("world_epoch", self.world_epoch),
+                "control_gen": obs.get("control_gen"),
+                "control_owner": control_owner,
+            }
+
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "ok": False,
+                    "reason": "cancelled",
+                    "char_id": expected_cid,
+                    "released_lease": released_lease,
+                    "cursor": cur_cursor,
+                    "stream_id": cur_stream_id,
+                }
+            try:
+                drained = self.drain_events(
+                    cursor=cur_cursor,
+                    stream_id=cur_stream_id,
+                    limit=page_limit,
+                    kinds=kinds,
+                    commit_cursor=False,
+                )
+            except (OSError, TimeoutError, MaiValleyResidentError, ValueError) as exc:
+                if isinstance(exc, MaiValleyResidentError):
+                    reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
+                    if reason in fatal_reasons:
+                        return {
+                            "ok": False,
+                            "reason": str(reason),
+                            "char_id": expected_cid,
+                            "released_lease": released_lease,
+                            "cursor": cur_cursor,
+                            "stream_id": cur_stream_id,
+                        }
+                self.close()
+                left = deadline - time.monotonic()
+                if token is None or left <= 0:
+                    return {
+                        "ok": False,
+                        "reason": "connection_lost",
+                        "char_id": expected_cid,
+                        "released_lease": released_lease,
+                        "cursor": cur_cursor,
+                        "stream_id": cur_stream_id,
+                    }
+                if _sleep_cancelable(min(current_step, left)):
+                    return {
+                        "ok": False,
+                        "reason": "cancelled",
+                        "char_id": expected_cid,
+                        "released_lease": released_lease,
+                        "cursor": cur_cursor,
+                        "stream_id": cur_stream_id,
+                    }
+                current_step = min(max_step, current_step * 1.5)
+                try:
+                    re_err = _ensure_readonly_conn()
+                except (OSError, TimeoutError, MaiValleyResidentError, ValueError):
+                    re_err = {"ok": False, "reason": "connection_lost"}
+                if re_err is not None:
+                    if re_err.get("reason") in fatal_reasons:
+                        re_err.setdefault("char_id", expected_cid)
+                        re_err["released_lease"] = released_lease
+                        return re_err
+                    if deadline - time.monotonic() <= 0:
+                        return {
+                            "ok": False,
+                            "reason": str(re_err.get("reason", "connection_lost")),
+                            "char_id": expected_cid,
+                            "released_lease": released_lease,
+                            "cursor": cur_cursor,
+                            "stream_id": cur_stream_id,
+                        }
+                continue
+
+            if not isinstance(drained, dict) or not drained.get("ok"):
+                err_out = dict(drained) if isinstance(drained, dict) else {"ok": False, "reason": "events_read_failed"}
+                err_out.setdefault("char_id", expected_cid)
+                err_out["released_lease"] = released_lease
+                err_out["cursor"] = cur_cursor
+                err_out["stream_id"] = cur_stream_id
+                return err_out
+
+            cur_cursor = int(drained.get("cursor", cur_cursor))
+            if drained.get("stream_id"):
+                cur_stream_id = str(drained["stream_id"])
+            if drained.get("stream_changed"):
+                accum_stream_changed = True
+                if drained.get("previous_stream_id") and not accum_prev_stream_id:
+                    accum_prev_stream_id = str(drained["previous_stream_id"])
+            if drained.get("cursor_gap"):
+                accum_cursor_gap = True
+                ea = _as_nonneg_int(drained.get("earliest_available_seq"))
+                if ea is not None and (accum_earliest_seq == 0 or ea < accum_earliest_seq):
+                    accum_earliest_seq = ea
+            accum_ignored += int(drained.get("ignored_count", 0) or 0)
+
+            events = drained.get("events") if isinstance(drained.get("events"), list) else []
+            if events:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {
+                        "ok": False,
+                        "reason": "cancelled",
+                        "char_id": expected_cid,
+                        "released_lease": released_lease,
+                        "cursor": cur_cursor,
+                        "stream_id": cur_stream_id,
+                    }
+                try:
+                    return _finalize(events, drained.get("primary_event"), timed_out=False)
+                except (OSError, TimeoutError, MaiValleyResidentError, ValueError):
+                    return {
+                        "ok": False,
+                        "reason": "connection_lost",
+                        "char_id": expected_cid,
+                        "released_lease": released_lease,
+                        "cursor": cur_cursor,
+                        "stream_id": cur_stream_id,
+                    }
+
+            left = deadline - time.monotonic()
+            if left <= 0:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {
+                        "ok": False,
+                        "reason": "cancelled",
+                        "char_id": expected_cid,
+                        "released_lease": released_lease,
+                        "cursor": cur_cursor,
+                        "stream_id": cur_stream_id,
+                    }
+                try:
+                    return _finalize([], None, timed_out=True)
+                except (OSError, TimeoutError, MaiValleyResidentError, ValueError):
+                    return {
+                        "ok": False,
+                        "reason": "connection_lost",
+                        "char_id": expected_cid,
+                        "released_lease": released_lease,
+                        "cursor": cur_cursor,
+                        "stream_id": cur_stream_id,
+                    }
+
+            if _sleep_cancelable(min(left, current_step)):
+                return {
+                    "ok": False,
+                    "reason": "cancelled",
+                    "char_id": expected_cid,
+                    "released_lease": released_lease,
+                    "cursor": cur_cursor,
+                    "stream_id": cur_stream_id,
+                }
+            current_step = min(max_step, current_step * 1.5)
+
+    def recall(
+        self,
+        query: str,
+        *,
+        limit: int = 5,
+        kind: str = "",
+        char_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Read-only keyword recall over the bound resident's `journal.personal` history (max 5)."""
+        if not isinstance(query, str) or not query.strip():
+            return {"ok": False, "reason": "invalid_params"}
+        expected_cid = _norm_cid(char_id) or _norm_cid(self.char_id)
+        cap = max(1, min(5, int(limit)))
+        res = self.journal_personal(limit=160, kind=kind, char_id=expected_cid or None)
+        if not isinstance(res, dict) or not res.get("ok"):
+            return res if isinstance(res, dict) else {"ok": False, "reason": "journal_failed"}
+        resp_cid = _norm_cid(res.get("char_id"))
+        if expected_cid and resp_cid and resp_cid != expected_cid:
+            return {
+                "ok": False,
+                "reason": "identity_mismatch",
+                "char_id": resp_cid,
+                "expected_char_id": expected_cid,
+            }
+        entries = res.get("entries") if isinstance(res.get("entries"), list) else []
+        matches = match_journal_entries(entries, query, limit=cap)
+        return {
+            "ok": True,
+            "char_id": resp_cid or expected_cid,
+            "read_only": not bool(self.lease_id),
+            "query": query.strip(),
+            "count": len(matches),
+            "total_searched": len(entries),
+            "matches": matches,
+        }
 
     def look(self, *, lease_id: Optional[str] = None) -> Dict[str, Any]:
         """Render the bound resident's view, returned as a base64 PNG with projected markers."""
@@ -1557,13 +2551,75 @@ class MaiValleyResidentClient:
         )
 
     def edit_document(
-        self, text: str, revision: int, *, request_id: str,
-        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+        self,
+        text: Optional[str] = None,
+        revision: int = 0,
+        *,
+        memory: Optional[Dict[str, Any]] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Replace only the authenticated resident’s Markdown at the observed revision."""
+        """Update the authenticated resident's Markdown profile or `## 长期记忆` portable memory."""
+        if type(revision) is not int or revision < 0:
+            raise ValueError("revision must be a non-negative integer")
+        if memory is not None:
+            if text is not None:
+                raise ValueError("cannot provide both text and memory in edit_document")
+            if not isinstance(memory, dict):
+                raise ValueError("memory must be a dict")
+            op = memory.get("op")
+            if not isinstance(op, str) or op not in MEMORY_OPS:
+                raise ValueError(f"memory.op must be one of {MEMORY_OPS}")
+            args: Dict[str, Any] = {"revision": revision, "memory": dict(memory)}
+            return self.action_submit(
+                "edit_document", args,
+                request_id=request_id, epoch=epoch, lease_id=lease_id,
+            )
+        if not isinstance(text, str):
+            raise ValueError("text must be a string when memory is omitted")
         return self.action_submit(
             "edit_document", {"text": text, "revision": revision},
             request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def edit_memory(
+        self,
+        op: str,
+        revision: int,
+        *,
+        text: Optional[str] = None,
+        old_text: Optional[str] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Structured edit of the resident's visible `## 长期记忆` section (max 8 items, <=96 chars each)."""
+        if not isinstance(op, str) or op not in MEMORY_OPS:
+            raise ValueError(f"op must be one of {MEMORY_OPS}")
+        mem: Dict[str, Any] = {"op": op}
+        if op == "add":
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("text is required for edit_memory(op='add')")
+            mem["text"] = text
+        elif op == "replace":
+            if not isinstance(old_text, str) or not old_text.strip():
+                raise ValueError("old_text is required for edit_memory(op='replace')")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("text is required for edit_memory(op='replace')")
+            mem["old_text"] = old_text
+            mem["text"] = text
+        elif op == "remove":
+            target_old = old_text if (isinstance(old_text, str) and old_text.strip()) else text
+            if not isinstance(target_old, str) or not target_old.strip():
+                raise ValueError("old_text is required for edit_memory(op='remove')")
+            mem["old_text"] = target_old
+        return self.edit_document(
+            revision=revision,
+            memory=mem,
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
         )
 
     def buy_display(

@@ -514,7 +514,7 @@ func tick(k: Node, delta: float) -> void:
 			var in_ph_leave: bool = (k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))) or (clover_on_stage and stg_t != null and InteriorSpecs.is_player_home_site(String(stg_t.site_id)))
 			if in_ph_leave:
 				# A rested resident can stay in for the rest of the night.
-				if local(k) and k.clock.get_datetime().hour < 6:
+				if local(k) and Quirks.is_night(Quirks.settings(k.villagers, "clover"), k.clock.get_datetime().hour):
 					if life.fullness > Life.HUNGRY or _meal(k):
 						return
 				resume_after_rest = false
@@ -588,7 +588,7 @@ func tick(k: Node, delta: float) -> void:
 	if life.fullness <= Life.HUNGRY and _meal(k):
 		return
 	var hour: int = k.clock.get_datetime().hour
-	var night := hour >= 22 or hour < 6
+	var night := Quirks.is_night(Quirks.settings(k.villagers, "clover"), hour)
 	var tired := _needs_rest(k, night)
 	if inside:
 		if tired and inside_ph:
@@ -642,13 +642,14 @@ func _can_roam(k: Node, inside: bool) -> bool:
 	if life.fullness <= Life.HUNGRY or life.energy <= Life.TIRED:
 		return false
 	var hour: int = k.clock.get_datetime().hour
-	var night := hour >= 22 or hour < 6
+	var night := Quirks.is_night(Quirks.settings(k.villagers, "clover"), hour)
 	return not _needs_rest(k, night) and (inside or night or routine.quiet > 0.0)
 
 
 func _slept_tonight(k: Node) -> bool:
 	var dt: Dictionary = k.clock.get_datetime()
-	var since: int = k.clock.get_effective_utc_sec() - ((dt.hour + 2) % 24 * 3600 + dt.minute * 60 + dt.second)
+	var bedtime := Quirks.bedtime(Quirks.settings(k.villagers, "clover"))
+	var since: int = k.clock.get_effective_utc_sec() - (posmod(dt.hour - bedtime, 24) * 3600 + dt.minute * 60 + dt.second)
 	for fact in k.villagers.life.recent("clover", 16):
 		if fact.kind == "sleep" and fact.time >= since:
 			return true
@@ -661,15 +662,21 @@ func advance(k: Node) -> void:
 	var before: String = k.villagers.life.mode
 	var seconds := elapsed
 	elapsed = 0.0
+	var ate: Array[String] = []
 	var result: Dictionary = k.session.commit_op("system", "daily_needs", func() -> Dictionary:
 		var h_adv: Dictionary = k.villagers.life.advance(k, seconds)
 		if k.has_method("advance_non_hero_bodies"):
 			k.call("advance_non_hero_bodies", seconds, false)
+			_feed_residents(k, ate)
 		return h_adv
 	, "", {}, true, PackedStringArray(["residents", "villagers"]))
 	if not result.ok:
 		push_warning("daily_needs slot=%s result=%s" % [k.session.slot_name, result])
 		return
+	for cid in ate:
+		var actor: Variant = k.get_resident_actor(cid)
+		if actor != null and actor.visible:
+			actor.play_tool_action("eat_item")
 	if k.villagers.life.mode != before:
 		_show_rest(k)
 
@@ -1361,15 +1368,17 @@ func _visit_home(k: Node, action: Dictionary) -> bool:
 	return cx >= 0 and cz >= 0 and _walk(k, home_door(k), k.tile_map.cell_center_world(cx, cz), action)
 
 
-func _meal(k: Node) -> bool:
+func _meal_slot(k: Node, items: Array, equipped := -1, shared := false) -> int:
 	var slot := -1
 	var best := -1.0
-	for i in k.pockets.capacity:
-		var item: Dictionary = k.pockets.get_slot(i)
-		if item.is_empty() or Life.protected(item) or i == k.pockets.equipped_slot:
+	for i in items.size():
+		var item: Dictionary = items[i]
+		if item.is_empty() or Life.protected(item) or i == equipped:
 			continue
 		var iid := String(item.get("id", ""))
-		if iid == "spoiled_food":
+		if iid == "spoiled_food" or item.get("meta", {}).has("gift_to"):
+			continue
+		if shared and not iid.begins_with("dish_") and k.db.get_item_category(iid) != "fruit":
 			continue
 		if k.db.get_edible_stamina(iid) > 0 and int(k.db.get_item(iid).get("max_sips", 0)) <= 1:
 			var score := 3.0 if iid.begins_with("dish_") else (2.0 if k.db.get_item_category(iid) == "fruit" else 1.0)
@@ -1383,6 +1392,117 @@ func _meal(k: Node) -> bool:
 			if score > best:
 				best = score
 				slot = i
+	return slot
+
+
+# Reserve only prepared dishes and fruit from shared refrigerators. Keep raw ingredients for cooking.
+func _fridge_meal(k: Node, cid: String, pockets: Variant) -> Dictionary:
+	if k.is_away_from_main_island() or k.tile_map.write_fence:
+		return {}
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	for hid in k.homes.list_player_home_ids():
+		var home: Variant = k.homes.get_home(hid)
+		if home == null:
+			continue
+		var idx := _meal_slot(k, home.fridge_items, -1, true)
+		if idx < 0:
+			continue
+		# Nested calls expand the daily_needs snapshot only when a fridge actually supplies food.
+		return k.session.commit_op(key, "fridge_meal", func() -> Dictionary:
+			if pockets != null and pockets.count_free_slots() > 0:
+				var taken: Dictionary = home.withdraw_from_fridge(idx, 1, pockets, k.db)
+				if not taken.ok:
+					return taken
+				var slot := _meal_slot(k, pockets.slots, pockets.equipped_slot)
+				if slot < 0:
+					return {"ok": false, "reason": "meal_changed"}
+				return k.villagers.life.eat(k, slot, pockets.get_slot(slot), true, key)
+			# Full-pocket direct consumption from shared fridge (eliminates full-pocket hunger deadlock!)
+			if idx < 0 or idx >= home.fridge_items.size():
+				return {"ok": false, "reason": "meal_changed"}
+			var ft: Dictionary = home.fridge_items[idx]
+			if ft.is_empty() or Life.protected(ft):
+				return {"ok": false, "reason": "protected"}
+			var iid := String(ft.get("id", ""))
+			if iid.is_empty() or iid == "spoiled_food":
+				return {"ok": false, "reason": "cannot_eat"}
+			var f_meta: Dictionary = (ft.get("meta", {}) as Dictionary) if (ft.get("meta") is Dictionary) else {}
+			if f_meta.has("gift_to"):
+				return {"ok": false, "reason": "protected"}
+			if f_meta.get("fresh_u") is Array and not (f_meta["fresh_u"] as Array).is_empty():
+				if int((f_meta["fresh_u"] as Array)[0]) <= 0:
+					return {"ok": false, "reason": "spoiled"}
+			var points: int = int(k.db.get_edible_stamina(iid))
+			if points <= 0 or int(k.db.get_item(iid).get("max_sips", 0)) > 1:
+				return {"ok": false, "reason": "not_meal"}
+			var bd: Variant = k.call("get_resident_body", key) if k.has_method("get_resident_body") else (k.villagers.life if key == "clover" else null)
+			if bd == null and key == "clover":
+				bd = k.villagers.life
+			if bd == null or String(bd.mode) != "awake":
+				return {"ok": false, "reason": "cannot_eat"}
+			if float(bd.fullness) >= 100.0:
+				return {"ok": false, "reason": "not_meal"}
+			var have := maxi(1, int(ft.get("qty", 1)))
+			var sp := FoodEcology.pop_fifo_fresh_meta(iid, f_meta, have, 1, k.db)
+			var taken_item := ft.duplicate(true)
+			taken_item["qty"] = 1
+			taken_item["meta"] = (sp.get("taken_meta", f_meta) as Dictionary).duplicate(true)
+			if have <= 1:
+				home.fridge_items.remove_at(idx)
+			else:
+				ft["qty"] = have - 1
+				ft["meta"] = (sp.get("remain_meta", f_meta) as Dictionary).duplicate(true)
+				home.fridge_items[idx] = ft
+			if key == "clover" and k.nook_miles != null:
+				k.nook_miles.record_stat("fruit_eaten", 1)
+			if key == "clover" and k.villagers != null and k.villagers.life != null and k.villagers.life.food_ecology != null and k.villagers.life.food_ecology.has_method("apply_eat_buff"):
+				var is_rain := bool(k.call("is_currently_raining")) if k.has_method("is_currently_raining") else false
+				var w_id := String(k.call("_resolve_live_weather_id")) if k.has_method("_resolve_live_weather_id") else ""
+				k.villagers.life.food_ecology.call("apply_eat_buff", iid, taken_item, k.db, w_id, is_rain)
+			bd.fullness = minf(100.0, float(bd.fullness) + 24.0 + 8.0 * float(points))
+			bd.energy = minf(100.0, float(bd.energy) + 3.0 * float(points))
+			k.villagers.life.record(k, "eat", "吃了" + k.db.get_item_name(iid), {"item_id": iid}, [key])
+			return {
+				"ok": true,
+				"item_id": iid,
+				"actor_cid": key,
+				"fullness": float(bd.fullness),
+				"energy": float(bd.energy),
+				"direct_from_fridge": true,
+			}
+		, "", {}, true, PackedStringArray(["homes", "residents", "villagers", "nook_miles"]) if key != "clover" else PackedStringArray())
+	return {}
+
+
+# Called inside daily_needs so the meal, its ingredients and the journal roll back together.
+func _feed_residents(k: Node, ate: Array[String]) -> void:
+	if k.is_away_from_main_island() or k.tile_map.write_fence or k.onboarding.phase != "active":
+		return
+	for cid in k.residents.list_resident_ids():
+		if cid == "clover" or k.autonomy.get_owner(cid) != "autonomy":
+			continue
+		var body: Variant = k.get_resident_body(cid)
+		if body.mode != "awake" or body.fullness > Life.HUNGRY:
+			continue
+		if k.is_resident_ai_online_fast(cid) or k.is_resident_moving(cid) or k.is_resident_swimming(cid) or k.fishing.is_resident_casting(cid):
+			continue
+		if k.autonomy.is_partner_sleeping_in_cabin(cid) or k.player_controller.has_resident_pending_action(cid):
+			continue
+		var pockets: Variant = k.get_resident_pockets(cid)
+		var slot := _meal_slot(k, pockets.slots, pockets.equipped_slot)
+		var meal: Dictionary = k.villagers.life.eat(k, slot, pockets.get_slot(slot), true, cid) if slot >= 0 else _fridge_meal(k, cid, pockets)
+		if meal.get("ok", false):
+			ate.append(cid)
+
+
+func _meal(k: Node) -> bool:
+	var slot := _meal_slot(k, k.pockets.slots, k.pockets.equipped_slot)
+	if slot < 0:
+		var shared := _fridge_meal(k, "clover", k.pockets)
+		if not shared.is_empty():
+			return _finish_meal(k, shared)
 	var food := ""
 	if slot < 0:
 		for id in k.villagers.cabin.rooms.crops:
@@ -1391,7 +1511,6 @@ func _meal(k: Node) -> bool:
 				break
 		if food.is_empty() or k.pockets.count_free_slots() == 0:
 			return false
-	var eaten_iid: String = String(k.pockets.get_slot(slot).get("id", "")) if slot >= 0 else food
 	var result: Dictionary = k.session.commit_op("clover", "meal", func() -> Dictionary:
 		var index := slot
 		if index < 0:
@@ -1406,8 +1525,12 @@ func _meal(k: Node) -> bool:
 					break
 		return k.villagers.life.eat(k, index, k.pockets.get_slot(index), true)
 	)
+	return _finish_meal(k, result)
+
+
+func _finish_meal(k: Node, result: Dictionary) -> bool:
 	if result.ok:
-		if local(k) and eaten_iid.begins_with("dish_"):
+		if local(k) and String(result.get("item_id", "")).begins_with("dish_"):
 			# Tomodachi Life "Super All-Time Favorite" gourmet cooked-dish bliss spin!
 			k.player_actor.play_tool_action("food_bliss_spin")
 			k.player_actor.show_pixel_bubble("heart", "", 2.8)
@@ -1432,13 +1555,16 @@ func targets(k: Node, limit := 10) -> Array:
 		var task := ""
 		var priority := 0
 		if p.kind == "crop":
-			if int(p.meta.get("stage", 0)) >= 3:
+			var c_md: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
+			if bool(p.get("locked", false)) or bool(c_md.get("locked", false)):
+				continue
+			if int(c_md.get("stage", 0)) >= 3:
 				if not House.can_auto_harvest_crop(k, p):
 					continue
 				task = "harvest_crop"
 			else:
 				task = "water"
-				if p.meta.get("watered_today", false) or k.is_currently_raining():
+				if c_md.get("watered_today", false) or k.is_currently_raining():
 					continue
 				if k._find_tool_slot_by_kind("watering_can") < 0 and (not k.villagers.cabin.stock.has(CAN) or k.wallet.pocket_bells + k.wallet.abd_bells < int(k.db.get_item(CAN).buy_price)):
 					continue
@@ -1454,6 +1580,18 @@ func targets(k: Node, limit := 10) -> Array:
 				continue
 		if task != "water" and free == 0:
 			continue
+		if k.get("personal_life") != null:
+			var claim_k := ""
+			if task == "water":
+				claim_k = "crop_water:" + String(p.id)
+			elif task == "harvest_crop":
+				claim_k = "crop_harvest:" + String(p.id)
+			elif task in ["harvest", "gather"]:
+				claim_k = "gather:" + String(p.id)
+			if not claim_k.is_empty():
+				var claim_owner: String = k.personal_life.get_duty_target_owner(claim_k)
+				if not claim_owner.is_empty() and claim_owner != "clover":
+					continue
 		var cell := Vector2i(int(p.cx), int(p.cz))
 		var distance := here.distance_squared_to(cell)
 		if distance > 32 * 32:
@@ -1687,6 +1825,8 @@ func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 	var qty := 0
 	var verb := "采收"
 	if p.kind == "crop" and int(p.meta.get("stage", 0)) < 3:
+		if automatic and (bool(p.get("locked", false)) or bool(p.meta.get("locked", false))):
+			return {"ok": false, "reason": "locked"}
 		if p.meta.get("watered_today", false) or k.is_currently_raining():
 			return {"ok": false, "reason": "no_water_needed"}
 		var cost := 0
@@ -1703,6 +1843,8 @@ func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 			k.villagers.life.effort(2)
 		return {"ok": watered.ok, "watered": true, "spent": cost}
 	if p.kind == "crop":
+		if automatic and (bool(p.get("locked", false)) or bool(p.meta.get("locked", false))):
+			return {"ok": false, "reason": "locked"}
 		if automatic and not House.can_auto_harvest_crop(k, p):
 			return {"ok": false, "reason": "not_auto_harvestable"}
 		var crop: Dictionary = k.farming.harvest_crop_at(cell, k.tile_map, k.pockets, k.nook_miles, false, k.is_currently_raining())
@@ -2544,8 +2686,11 @@ func _pick_pastime(k: Node, candidates: Array[Dictionary], key: String) -> Dicti
 	if _recent_pastimes.size() == 2 and groups.has(_recent_pastimes[1]):
 		groups[_recent_pastimes[1]].weight *= 0.35
 	var temperament := Quirks.resolve_temperament(k.villagers, "clover")
+	var state: Variant = Quirks.settings(k.villagers, "clover")
 	for kind in groups:
-		if Quirks.favors_pastime(temperament, kind):
+		if Quirks.enjoys(state, kind):
+			groups[kind].weight *= 3
+		elif Quirks.favors_pastime(temperament, kind):
 			groups[kind].weight *= 2
 	var r := _rng_micro(k)
 	var group: Dictionary = Rng.pick_weighted(r, groups.values())

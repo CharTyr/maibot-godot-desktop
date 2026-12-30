@@ -12,6 +12,7 @@ const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const IslePlayerCommerceScript = preload("res://scripts/isle/facilities/isle_player_commerce.gd")
 
 const MAX_SHAKES_PER_TREE_PER_DAY: int = 3
 
@@ -334,7 +335,7 @@ func pickup_at(
 	var gp_var := String(gp.get("variant", ""))
 	# World weeds carry visual growth-stage metadata ("stage": 1|2); never leak it into inventory stacks!
 	var raw_gp_meta: Variant = gp.get("meta", {})
-	var gp_meta: Dictionary = {} if (kind == "weed" or not (raw_gp_meta is Dictionary)) else preserve_harbor_gift_meta(raw_gp_meta as Dictionary, (raw_gp_meta as Dictionary).duplicate(true))
+	var gp_meta: Dictionary = {} if (kind == "weed" or not (raw_gp_meta is Dictionary)) else preserve_harbor_gift_meta(raw_gp_meta as Dictionary, IslePlayerCommerceScript.strip_sale_meta_for_pocket(raw_gp_meta as Dictionary))
 	if gp.has("bells_amount") and wl != null:
 		var bamt := int(gp.get("bells_amount", 0))
 		if bamt > 0:
@@ -359,6 +360,7 @@ func pickup_at(
 	if not bool(added.get("ok", false)):
 		tile_map.add_placement(removed)
 		return added
+	IslePlayerCommerceScript.clear_pins_at_outdoor_spot(tile_map, cx, cz)
 
 	# Only credit gathering Miles stats for Clover's natural world items (prevent drop->pickup farming exploit!)
 	if actor_cid == "clover" and nook_miles != null and not bool(gp.get("player_dropped", false)):
@@ -671,12 +673,25 @@ func pickup_placed_furniture(
 	var iid := String(entry.get("item_id", ""))
 	var var_s := String(entry.get("variant", ""))
 	var raw_em: Variant = entry.get("meta", {})
-	var meta_d: Dictionary = preserve_harbor_gift_meta(raw_em as Dictionary, (raw_em as Dictionary).duplicate(true)) if raw_em is Dictionary else {}
+	var meta_d: Dictionary = preserve_harbor_gift_meta(raw_em as Dictionary, IslePlayerCommerceScript.strip_sale_meta_for_pocket(raw_em as Dictionary)) if raw_em is Dictionary else {}
 	if iid.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
+	var stowed_group: Array = Layout.children(tm, pid)
+	stowed_group.append(entry)
 	var result := Layout.stow(tm, pk, home, _cdb, entry)
 	if not result.ok:
 		return result
+	for sp_v in stowed_group:
+		if sp_v is Dictionary:
+			var sp_d := sp_v as Dictionary
+			var sp_m: Dictionary = sp_d.get("meta", {}) as Dictionary if (sp_d.get("meta") is Dictionary) else {}
+			IslePlayerCommerceScript.clear_pins_at_outdoor_spot(
+				tm,
+				int(sp_d.get("cx", 0)),
+				int(sp_d.get("cz", 0)),
+				String(sp_m.get("host_pid", "")),
+				int(sp_m.get("surface_slot", -1))
+			)
 	var cx := int(entry.get("cx", 0))
 	var cz := int(entry.get("cz", 0))
 	var w_t := maxi(1, int(entry.get("w", 1)))

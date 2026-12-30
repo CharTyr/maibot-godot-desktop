@@ -89,7 +89,7 @@ func _run() -> void:
 					k.fishing.tick_cast(1.0 / 60, k.tile_map, k.session.world_seed)
 		else:
 			life.tick(k, 1.0)
-		if life.routine.quiet > quiet_before and life.routine.quiet > 900:
+		if life.routine.quiet > quiet_before and life.routine.quiet <= 720.0:
 			plans.append(s)
 			await physics_frame
 			print("PLAN ",s, " ", life.routine.last_choice, " ", k.get_player_cell())
@@ -111,7 +111,7 @@ func _run() -> void:
 		if s % 3600 == 3599:
 			print("HOUR ", (s + 1) / 3600, " wallet ", House.funds(k), " free ", free, " stored ", k.home.get_storage_used_count(), " food ", House.food_count(k), " hunger ", int(k.villagers.life.fullness), " energy ", int(k.villagers.life.energy), " state ",k.villagers.life.mode, " place ", (k.interior_stage.site_id if k.interior_stage.is_active else "outdoor"), " elapsed ", (Time.get_ticks_msec()-begin)/1000)
 	print("PLANS ", plans.size(), " peak_per_hour ", peak)
-	check(peak <= 2 and plans.size() <= 28 * days, "at most two optional starts in any hour")
+	check(peak > 0 and peak <= 10 and plans.size() <= 160 * days, "optional activities respect six-minute minimum and eight-hour night")
 	print("TOTAL ", counts, " ", balances, " min_free ", min_free, " full_s ", longest_full, " empty_stomach_s ", longest_fast, " leisure_s ", leisure_seconds, " sleep_s ", sleep_seconds, " rest_s ", rest_seconds)
 	check(day + days == k.clock.high_water_day_key, "all rollovers")
 	check(k.villagers.document("clover") == doc, "profile unchanged")

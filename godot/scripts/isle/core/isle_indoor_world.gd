@@ -286,13 +286,30 @@ func sync_home_room_occupied_uids(k: Node, home_id: String, room_id: String) -> 
 		return
 	if k.has_method("_sync_runtime_occupied_uids_for_room"):
 		k.call("_sync_runtime_occupied_uids_for_room", room_id, home_id)
-		return
-	if k.has_method("get_home_by_id"):
+	elif k.has_method("get_home_by_id"):
 		var h := k.call("get_home_by_id", home_id) as IsleHomeScript
 		if h != null:
 			h.clear_runtime_occupied_uids(room_id)
 			for fuid in get_occupied_uids_in_room(home_id, room_id):
 				h.set_runtime_occupied_uid(room_id, fuid, true)
+	# Preserve temporary dock tourist 4-tuple seat claims (`tourist_*`) in `_occupancy`.
+	if k.has_method("get_home_by_id"):
+		var h_t := k.call("get_home_by_id", home_id) as IsleHomeScript
+		if h_t != null:
+			var prefix := "%s|%s|" % [home_id.strip_edges(), room_id.strip_edges()]
+			for ok_v in _occupancy.keys():
+				var occ_id := String(_occupancy[ok_v])
+				if not occ_id.begins_with("tourist_"):
+					continue
+				var ok_s := String(ok_v)
+				if not ok_s.begins_with(prefix):
+					continue
+				var rest := ok_s.trim_prefix(prefix)
+				var sep := rest.rfind("|")
+				if sep > 0:
+					var fuid_t := rest.substr(0, sep)
+					if not fuid_t.is_empty():
+						h_t.set_runtime_occupied_uid(room_id, fuid_t, true)
 
 
 func sync_all_homes_runtime_occupancy(k: Node) -> void:
@@ -304,6 +321,23 @@ func sync_all_homes_runtime_occupancy(k: Node) -> void:
 			continue
 		for rid_v in h.rooms.keys():
 			sync_home_room_occupied_uids(k, hid, String(rid_v))
+	# Explicitly preserve all temporary tourist (`tourist_*`) 4-tuple claims in `_occupancy`
+	# and ensure their corresponding room furniture remains marked runtime-occupied.
+	for ok_v in _occupancy.keys():
+		var occ_id := String(_occupancy[ok_v])
+		if not occ_id.begins_with("tourist_"):
+			continue
+		var parts := String(ok_v).split("|")
+		if parts.size() < 4:
+			continue
+		var t_hid := parts[0]
+		var t_rid := parts[1]
+		var t_fuid := parts[2]
+		if t_hid.is_empty() or t_rid.is_empty() or t_fuid.is_empty():
+			continue
+		var h_occ := k.homes.get_home(t_hid) as IsleHomeScript
+		if h_occ != null and h_occ.rooms.has(t_rid):
+			h_occ.set_runtime_occupied_uid(t_rid, t_fuid, true)
 
 
 # =============================================================================
@@ -928,6 +962,8 @@ func enter_home_for(
 			k.set("view_cid", "")
 		if k.has_method("_sync_resident_bindings_after_actor_change"):
 			k.call("_sync_resident_bindings_after_actor_change", true)
+	if k.get("_resident_team") != null and String(k._resident_team.leader) == key and String(k._resident_team.helper) != key:
+		k._resident_team.on_leader_enter_home(k, key, hid, rid)
 	return {
 		"ok": true,
 		"char_id": key,
@@ -1039,6 +1075,8 @@ func switch_room_for(k: Node, cid: String, new_room_id: String, entry: String = 
 				k.set("view_cid", "")
 		if k.has_method("_sync_resident_bindings_after_actor_change"):
 			k.call("_sync_resident_bindings_after_actor_change", true)
+	if k.get("_resident_team") != null and String(k._resident_team.leader) == key and String(k._resident_team.helper) != key:
+		k._resident_team.on_leader_switch_room(k, key, hid, rid, eff_entry)
 	return {
 		"ok": true,
 		"char_id": key,
@@ -1178,6 +1216,8 @@ func exit_home_for(k: Node, cid: String, skip_stage_exit: bool = false) -> Dicti
 		if k != null and k.has_method("_sync_resident_bindings_after_actor_change"):
 			k.call("_sync_resident_bindings_after_actor_change", true)
 
+	if k != null and k.get("_resident_team") != null and String(k._resident_team.leader) == key and String(k._resident_team.helper) != key:
+		k._resident_team.on_leader_exit_home(k, key, hid)
 	return {
 		"ok": true,
 		"char_id": key,
@@ -1422,6 +1462,8 @@ func sit_for(
 		else:
 			sync_stage_residents(k)
 
+	if k.get("_resident_team") != null and String(k._resident_team.leader) == key and String(k._resident_team.helper) != key and not is_bed:
+		k._resident_team.on_leader_sit(k, key, resolved_seat, true)
 	return {
 		"ok": true,
 		"char_id": key,
@@ -1586,6 +1628,8 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 		var na := stg._indoor_npc_actors.get(key, null) as ValleyResidentActor
 		if na != null and is_instance_valid(na):
 			_apply_actor_indoor_visuals(k, na, rec)
+	if k != null and k.get("_resident_team") != null and String(k._resident_team.leader) == key and String(k._resident_team.helper) != key:
+		k._resident_team.on_leader_stand(k, key)
 
 
 # =============================================================================

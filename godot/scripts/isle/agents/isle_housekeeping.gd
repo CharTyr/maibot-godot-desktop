@@ -4,6 +4,8 @@ const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const ProceduralCooking = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
+const HomesteadStorage = preload("res://scripts/isle/facilities/isle_homestead_storage.gd")
+const IndoorWorld = preload("res://scripts/isle/core/isle_indoor_world.gd")
 const CASH_BUFFER := 2400
 const FREE_SLOTS := 5
 const AUTO_GARDEN_OFFSETS: Array[Vector2i] = [
@@ -63,17 +65,32 @@ static func food_count(k: Node) -> int:
 	return total
 
 
+static func _shared_homes(k: Node, cid: String = "clover") -> Array:
+	if k != null and k.has_method("get_shared_homes_for_materials"):
+		return k.call("get_shared_homes_for_materials", cid) as Array
+	return HomesteadStorage.collect_player_homes(k.get("homes") if k != null else null, k.get("home") if k != null else null)
+
+
 # Sell repeat catches first. A tent has no storage, so common fish may also
 # be sold individually under pressure. Never dispose of unrelated possessions.
 static func sorting_plan(k: Node) -> Dictionary:
 	var space: int = k.pockets.count_free_slots()
-	var can_store_home: bool = k.onboarding.player_tent_cell.x >= 0 and k.home.stage > 0
-	var capacity: int = maxi(0, k.home.get_storage_capacity() - k.home.get_storage_used_count()) if can_store_home else 0
+	var homes := _shared_homes(k, "clover")
+	var has_built_home := false
+	for h_v in homes:
+		if h_v != null and int(h_v.get("stage")) > 0:
+			has_built_home = true
+			break
+	var can_store_home: bool = k.onboarding.player_tent_cell.x >= 0 and has_built_home
+	var capacity: int = maxi(0, HomesteadStorage.get_total_storage_capacity(homes) - HomesteadStorage.get_total_storage_used(homes)) if can_store_home else 0
 	var skip := excluded(k)
 	var fish := {}
-	for item in k.home.storage_items:
-		if k.db.get_item_category(item.id) == "fish":
-			fish[item.id] = -1
+	for h_v in homes:
+		if h_v == null or not (h_v.get("storage_items") is Array):
+			continue
+		for item in (h_v.get("storage_items") as Array):
+			if item is Dictionary and k.db.get_item_category(String((item as Dictionary).get("id", ""))) == "fish":
+				fish[String((item as Dictionary).get("id", ""))] = -1
 	var sell := []
 	var store := []
 	var prices := {}
@@ -106,11 +123,12 @@ static func sorting_plan(k: Node) -> Dictionary:
 		if sell.is_empty() and funds(k) < 400 and common.size() >= 2:
 			sell.append(common.front())
 		return {"sell": sell, "store": []} if not sell.is_empty() else {}
+	var primary_h: Variant = homes[0] if not homes.is_empty() else k.home
 	for i in common + materials:
 		if space + sell.size() + store.size() >= FREE_SLOTS:
 			break
 		var item_s: Dictionary = k.pockets.slots[i]
-		var need_slots: int = k.home.calc_storage_slots_needed(String(item_s.id), int(item_s.qty), String(item_s.get("variant", "")), item_s.get("meta", {}) as Dictionary, k.db)
+		var need_slots: int = primary_h.calc_storage_slots_needed(String(item_s.id), int(item_s.qty), String(item_s.get("variant", "")), item_s.get("meta", {}) as Dictionary, k.db) if primary_h != null else 1
 		if can_store_home and capacity >= need_slots:
 			store.append(i)
 			capacity -= need_slots
@@ -129,10 +147,11 @@ static func tidy(k: Node) -> Dictionary:
 	var stored := 0
 	var contents := []
 	var catches := []
-	if not plan.store.is_empty() and (not k.is_interior_active() or k._interior_stage.site_id != "home:player"):
+	if not plan.store.is_empty() and (not k.is_interior_active() or not IndoorWorld.is_player_home_site(String(k._interior_stage.site_id))):
 		return {"ok": false, "reason": "not_home"}
+	var homes := _shared_homes(k, "clover")
 	for i in plan.store:
-		var moved: Dictionary = k.home.deposit_from_pocket(i, k.pockets, k.db)
+		var moved: Dictionary = HomesteadStorage.deposit_to_shared_storage(i, k.pockets, homes, k.db, "clover")
 		if not moved.ok:
 			return moved
 		stored += int(moved.qty)
@@ -168,12 +187,14 @@ static func _improvise_freeform_dna(k: Node, skip: Dictionary) -> String:
 		var surplus := maxi(0, int(pocket_counts[pid_s]) - 2)
 		if surplus > 0:
 			counts[pid_s] = surplus
-	if k.home != null and k.home.fridge_items is Array:
-		for fst in (k.home.fridge_items as Array):
-			if fst is Dictionary and not (fst as Dictionary).is_empty() and not Life.protected(fst as Dictionary):
-				var fiid := String((fst as Dictionary).get("id", ""))
-				if ProceduralCooking.is_culinary_ingredient(fiid, k.db):
-					counts[fiid] = int(counts.get(fiid, 0)) + int((fst as Dictionary).get("qty", 1))
+	var shared_homes := _shared_homes(k, "clover")
+	for h_v in shared_homes:
+		if h_v != null and h_v.get("fridge_items") is Array:
+			for fst in (h_v.get("fridge_items") as Array):
+				if fst is Dictionary and not (fst as Dictionary).is_empty() and not Life.protected(fst as Dictionary):
+					var fiid := String((fst as Dictionary).get("id", ""))
+					if ProceduralCooking.is_culinary_ingredient(fiid, k.db):
+						counts[fiid] = int(counts.get(fiid, 0)) + int((fst as Dictionary).get("qty", 1))
 	if counts.is_empty():
 		return ""
 	var cands: Array[String] = []
@@ -205,7 +226,7 @@ static func _improvise_freeform_dna(k: Node, skip: Dictionary) -> String:
 	var dna := ProceduralCooking.encode_dna(method_id, glaze_id, 0, pick_ing, k.db)
 	if dna.is_empty():
 		return ""
-	if not bool(k.diy.can_cook_freeform({"variant": dna}, k.pockets, 1, skip, {}, k.home).get("ok", false)):
+	if not bool(k.diy.can_cook_freeform({"variant": dna}, k.pockets, 1, skip, {}, shared_homes).get("ok", false)):
 		return ""
 	return "freeform:" + dna
 
@@ -214,16 +235,17 @@ static func recipe(k: Node) -> String:
 	if not k.diy.cooking_unlocked:
 		return ""
 	var skip := excluded(k)
+	var shared_homes := _shared_homes(k, "clover")
 	for crec in k.diy.get_custom_recipes():
 		var crid := String(crec.get("id", ""))
-		if not crid.is_empty() and k.diy.can_craft_on(crid, k.pockets, "cooking", 1, skip, {}, k.home).ok:
+		if not crid.is_empty() and k.diy.can_craft_on(crid, k.pockets, "cooking", 1, skip, {}, shared_homes).ok:
 			return crid
 	var prep := ""
 	for rid in k.diy.learned_recipes:
 		if k.diy.get_recipe_station_kind(rid) != "cooking":
 			continue
 		var data: Dictionary = k.db.get_recipe(rid)
-		if not k.diy.can_craft_on(rid, k.pockets, "cooking", 1, skip, {}, k.home).ok:
+		if not k.diy.can_craft_on(rid, k.pockets, "cooking", 1, skip, {}, shared_homes).ok:
 			continue
 		if k.db.get_edible_stamina(data.output) > 0:
 			return rid
@@ -243,12 +265,13 @@ static func cook(k: Node, rid: String) -> Dictionary:
 		"hemisphere": k.clock.hemisphere if k.get("clock") != null else "north",
 		"is_lake": k.tile_map != null and k.tile_map.is_lake(),
 	}
+	var shared_homes := _shared_homes(k, "clover")
 	var result: Dictionary
 	if rid.begins_with("freeform:"):
 		var dna := rid.trim_prefix("freeform:")
-		result = k.diy.cook_freeform({"variant": dna}, k.pockets, k.nook_miles, 1, excluded(k), cook_ctx, k.home, "clover")
+		result = k.diy.cook_freeform({"variant": dna}, k.pockets, k.nook_miles, 1, excluded(k), cook_ctx, shared_homes, "clover")
 	else:
-		result = k.diy.craft_on(rid, k.pockets, "cooking", k.nook_miles, 1, excluded(k), cook_ctx, k.home)
+		result = k.diy.craft_on(rid, k.pockets, "cooking", k.nook_miles, 1, excluded(k), cook_ctx, shared_homes, null, "clover")
 	if result.ok:
 		var dish_nm := String(result.get("dish_name", ""))
 		if dish_nm.is_empty():
@@ -310,10 +333,11 @@ static func total_available_item_count(k: Node, item_id: String) -> int:
 	var total := 0
 	if k.pockets != null:
 		total += int(k.pockets.count_item(item_id))
-	if k.home != null and k.home.fridge_items is Array:
-		for fi_v in (k.home.fridge_items as Array):
-			if fi_v is Dictionary and String((fi_v as Dictionary).get("id", "")) == item_id:
-				total += int((fi_v as Dictionary).get("qty", 1))
+	for h_v in _shared_homes(k, "clover"):
+		if h_v != null and h_v.get("fridge_items") is Array:
+			for fi_v in (h_v.get("fridge_items") as Array):
+				if fi_v is Dictionary and String((fi_v as Dictionary).get("id", "")) == item_id:
+					total += int((fi_v as Dictionary).get("qty", 1))
 	return total
 
 

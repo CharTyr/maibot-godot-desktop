@@ -11,6 +11,9 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
+const IsleResidentTraitsScript = preload("res://scripts/isle/core/isle_resident_traits.gd")
+const IsleHomesStoreScript = preload("res://scripts/isle/core/isle_homes_store.gd")
+const IsleResidentTraitsEditorScript = preload("res://scripts/isle/ui/isle_resident_traits_editor.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 
 signal gift_villager_requested(vid: String)
@@ -22,6 +25,7 @@ signal control_resident_requested(vid: String, take: bool)
 signal create_resident_requested()
 signal move_home_requested(vid: String, target_home_id: String)
 signal build_home_requested(move_resident_cid: String)
+signal resident_traits_saved(vid: String)
 signal closed()
 
 const PERSONALITY_ZH := {
@@ -76,6 +80,11 @@ var _move_page: int = 0
 var _move_prev_rect: Rect2 = Rect2()
 var _move_next_rect: Rect2 = Rect2()
 var _move_choice_hits: Array[Dictionary] = []
+var _edit_traits_rect: Rect2 = Rect2()
+var _traits_editor_open: bool = false
+var _traits_back_rect: Rect2 = Rect2()
+var _traits_save_rect: Rect2 = Rect2()
+var _traits_editor: IsleResidentTraitsEditorScript = IsleResidentTraitsEditorScript.new()
 var _selected_create_home_id: String = "home_clover"
 var _page_prev_rect: Rect2 = Rect2()
 var _page_next_rect: Rect2 = Rect2()
@@ -156,7 +165,7 @@ func _can_build_new_home() -> bool:
 			return false
 		if kernel.has_method("list_player_home_ids"):
 			var ph_ids: Array = kernel.call("list_player_home_ids") as Array
-			if ph_ids.size() >= 8:
+			if ph_ids.size() >= IsleHomesStoreScript.MAX_PLAYER_HOMES:
 				return false
 	return true
 
@@ -174,6 +183,99 @@ func _resident_home_display_name(vid: String) -> String:
 		if not hn.is_empty():
 			return hn
 	return "搭档小屋" if hid == "home_partner_cabin" else "主宅"
+
+
+func _get_resident_state(vid: String) -> IsleResidentState:
+	var key := vid.strip_edges().to_lower()
+	if key.is_empty():
+		return null
+	if kernel != null and is_instance_valid(kernel):
+		var rs: IsleResidentsStore = kernel.get("residents") as IsleResidentsStore
+		if rs != null:
+			return rs.get_resident(key)
+	if villagers != null and villagers._residents_store != null:
+		var vrs: IsleResidentsStore = villagers._residents_store as IsleResidentsStore
+		if vrs != null:
+			return vrs.get_resident(key)
+	return null
+
+
+func _get_session() -> IsleSession:
+	if kernel != null and is_instance_valid(kernel):
+		return kernel.get("session") as IsleSession
+	return null
+
+
+func open_traits_editor(vid: String = "") -> bool:
+	if not _is_dual_resident_mode():
+		return false
+	if not vid.is_empty():
+		var ids := _display_ids()
+		if ids.has(vid):
+			_selected_vid = vid
+	var st := _get_resident_state(_selected_vid)
+	if st == null:
+		return false
+	_traits_editor.load_from_state(st)
+	_traits_editor_open = true
+	_move_picker_open = false
+	_move_page = 0
+	_move_prev_rect = Rect2()
+	_move_next_rect = Rect2()
+	_move_choice_hits.clear()
+	_kstate.reset(self)
+	_layout_dirty = true
+	_compute_layout()
+	queue_redraw()
+	return true
+
+
+func close_traits_editor() -> void:
+	if not _traits_editor_open:
+		return
+	_traits_editor_open = false
+	_traits_back_rect = Rect2()
+	_traits_save_rect = Rect2()
+	_traits_editor.clear_layout()
+	_kstate.reset(self)
+	_layout_dirty = true
+	_compute_layout()
+	queue_redraw()
+
+
+func _save_traits_editor() -> bool:
+	var st := _get_resident_state(_selected_vid)
+	if st == null:
+		_traits_editor.set_feedback("居民数据不可用", true)
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		queue_redraw()
+		return false
+	if not _traits_editor.is_dirty():
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		close_traits_editor()
+		return true
+	var sess := _get_session()
+	var res := IsleResidentTraitsScript.commit_resident_profile_tags(
+		sess,
+		st,
+		_traits_editor.draft_traits,
+		_traits_editor.draft_hobbies,
+		_traits_editor.draft_chronotype,
+		"player",
+		_traits_editor.draft_duties
+	)
+	if bool(res.get("ok", false)):
+		_traits_editor.mark_saved()
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		resident_traits_saved.emit(_selected_vid)
+		close_traits_editor()
+		return true
+	var reason := String(res.get("reason", ""))
+	var err_msg := "只读存档无法保存" if reason in ["read_only_session", "ephemeral_scene_read_only", "commit_unknown_write_locked"] else "保存失败"
+	_traits_editor.set_feedback(err_msg, true)
+	ValleyPocketUiTheme.play_sfx("deny", self)
+	queue_redraw()
+	return false
 
 
 func _eligible_move_homes(vid: String) -> Array[String]:
@@ -351,6 +453,11 @@ func open_modal(focus_vid: String = "") -> void:
 	_move_prev_rect = Rect2()
 	_move_next_rect = Rect2()
 	_move_choice_hits.clear()
+	_edit_traits_rect = Rect2()
+	_traits_editor_open = false
+	_traits_back_rect = Rect2()
+	_traits_save_rect = Rect2()
+	_traits_editor.clear_layout()
 	_layout_dirty = true
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -368,6 +475,11 @@ func close_modal(immediate: bool = false) -> void:
 	_move_page = 0
 	_move_prev_rect = Rect2()
 	_move_next_rect = Rect2()
+	_edit_traits_rect = Rect2()
+	_traits_editor_open = false
+	_traits_back_rect = Rect2()
+	_traits_save_rect = Rect2()
+	_traits_editor.clear_layout()
 	_kstate.reset(self)
 	if immediate:
 		IsleMotionScript.cancel_motion(self, true, false)
@@ -501,7 +613,7 @@ func _compute_layout() -> void:
 
 	var pw: float
 	var ph: float
-	var multi_n := dual and _dual_resident_ids().size() > 2
+	var multi_n := dual and (_dual_resident_ids().size() > 2 or _traits_editor_open)
 	if dual:
 		if multi_n:
 			pw = minf(vs.x - 16.0, 496.0 if is_tiny else (508.0 if not is_desk else 536.0))
@@ -586,7 +698,15 @@ func _collect_hit_rects() -> Dictionary:
 	## R2-X: the gift keycap is only hit-tested when it actually has area AND is really drawn.
 	## In dual-resident mode Clover never gets a gift keycap, so an invisible rectangle must not
 	## swallow hover / press state.
-	var picker_hides_actions := _is_dual_resident_mode() and _move_picker_open
+	var picker_hides_actions := _is_dual_resident_mode() and (_move_picker_open or _traits_editor_open)
+	if _is_dual_resident_mode() and _traits_editor_open:
+		if _traits_back_rect.has_area():
+			hits["traits_back"] = _traits_back_rect
+		if _traits_save_rect.has_area():
+			hits["traits_save"] = _traits_save_rect
+		var te_hits := _traits_editor.get_hit_rects()
+		for tk in te_hits.keys():
+			hits[String(tk)] = te_hits[tk]
 	if not picker_hides_actions and not _selected_vid.is_empty() and _cta_rect.has_area() and not (_is_dual_resident_mode() and _selected_vid == "clover"):
 		hits["cta"] = _cta_rect
 	if not picker_hides_actions and _chat_rect.has_area():
@@ -597,6 +717,8 @@ func _collect_hit_rects() -> Dictionary:
 		hits["follow"] = _follow_rect
 	if not picker_hides_actions and _control_rect.has_area():
 		hits["control"] = _control_rect
+	if not picker_hides_actions and _edit_traits_rect.has_area():
+		hits["edit_traits"] = _edit_traits_rect
 	if _add_resident_rect.has_area():
 		hits["add_res"] = _add_resident_rect
 	if _build_home_rect.has_area():
@@ -641,6 +763,11 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if _is_dual_resident_mode() and _traits_editor_open:
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_traits_editor()
+				accept_event()
+				return
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
 			accept_event()
@@ -663,6 +790,21 @@ func _gui_input(event: InputEvent) -> void:
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			close_modal(true)
 			build_home_requested.emit("")
+			accept_event()
+			return
+		if _is_dual_resident_mode() and _traits_editor_open:
+			if _traits_back_rect.has_area() and _traits_back_rect.has_point(mp):
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				close_traits_editor()
+				accept_event()
+				return
+			if _traits_save_rect.has_area() and _traits_save_rect.has_point(mp):
+				_save_traits_editor()
+				accept_event()
+				return
+			var hres := _traits_editor.handle_click(mp, self)
+			if bool(hres.get("handled", false)):
+				queue_redraw()
 			accept_event()
 			return
 		if _move_prev_rect.has_area() and _move_prev_rect.has_point(mp):
@@ -701,6 +843,11 @@ func _gui_input(event: InputEvent) -> void:
 				_move_page = 0
 				ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
+			accept_event()
+			return
+		if not _move_picker_open and _edit_traits_rect.has_area() and _edit_traits_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			open_traits_editor(_selected_vid)
 			accept_event()
 			return
 		if _page_prev_rect.has_area() and _page_prev_rect.has_point(mp):
@@ -785,6 +932,9 @@ func _draw() -> void:
 	_move_home_rect = Rect2()
 	_move_prev_rect = Rect2()
 	_move_next_rect = Rect2()
+	_edit_traits_rect = Rect2()
+	_traits_back_rect = Rect2()
+	_traits_save_rect = Rect2()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -820,10 +970,10 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(face_add.position.x, M.text_baseline_y(face_add.position.y, face_add.size.y, add_fs)), M.fit_text_px(add_lbl, face_add.size.x - 4.0, add_fs), HORIZONTAL_ALIGNMENT_CENTER, face_add.size.x, add_fs, M.COL_ON_INK)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	# Single Recessed LCD split by 1px vertical hairline (hidden while full-width move-home picker subview is open)
+	# Single Recessed LCD split by 1px vertical hairline (hidden while full-width subview is open)
 	M.draw_lcd_screen(self, _lcd_rect, false, true)
 	var div_x := _lcd_rect.position.x + _left_w
-	if not (dual and _move_picker_open):
+	if not (dual and (_move_picker_open or _traits_editor_open)):
 		M.draw_hairline(self, div_x, _lcd_rect.position.y + 8.0, _lcd_rect.size.y - 16.0, true)
 
 	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
@@ -852,6 +1002,29 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
 	var disp_name := _resident_display_name(_selected_vid)
+	if _traits_editor_open:
+		_page_prev_rect = Rect2()
+		_page_next_rect = Rect2()
+		var pad_t := 10.0 if is_desk else (6.0 if _lcd_rect.size.y < 215.0 else 8.0)
+		var px0_t := _lcd_rect.position.x + pad_t
+		var pw_t := _lcd_rect.size.x - pad_t * 2.0
+		var py0_t := _lcd_rect.position.y + pad_t
+		var hdr_h_t := 26.0 if is_desk else 24.0
+		var save_w := 56.0
+		var back_w := 50.0
+		_traits_save_rect = Rect2(roundf(px0_t + pw_t - save_w), roundf(py0_t), save_w, hdr_h_t)
+		_traits_back_rect = Rect2(roundf(_traits_save_rect.position.x - 6.0 - back_w), roundf(py0_t), back_w, hdr_h_t)
+		var face_bk := M.draw_keycap(self, _traits_back_rect, "normal", _kstate.is_pressed("traits_back"), _kstate.is_hovered("traits_back"))
+		M.draw_text(self, f, Vector2(face_bk.position.x, M.text_baseline_y(face_bk.position.y, face_bk.size.y, 12)), "返回", HORIZONTAL_ALIGNMENT_CENTER, face_bk.size.x, 12, M.COL_INK_DEEP)
+		var face_sv := M.draw_keycap(self, _traits_save_rect, "coral", _kstate.is_pressed("traits_save"), _kstate.is_hovered("traits_save"))
+		M.draw_text(self, f, Vector2(face_sv.position.x, M.text_baseline_y(face_sv.position.y, face_sv.size.y, 12)), "保存", HORIZONTAL_ALIGNMENT_CENTER, face_sv.size.x, 12, M.COL_HOT_INK)
+		var title_tr := "%s · 特质" % disp_name
+		M.draw_text(self, f, Vector2(px0_t, M.text_baseline_y(py0_t, hdr_h_t, 12)), M.fit_text_px(title_tr, maxf(60.0, _traits_back_rect.position.x - px0_t - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		M.draw_hairline(self, px0_t, py0_t + hdr_h_t + 3.0, pw_t)
+		var body_y_t := py0_t + hdr_h_t + (7.0 if is_desk else 5.0)
+		var body_r_t := Rect2(px0_t, body_y_t, pw_t, maxf(96.0, _lcd_rect.end.y - pad_t - body_y_t))
+		_traits_editor.draw_into(self, f, body_r_t, is_desk, _kstate)
+		return
 	var elig_top := _eligible_move_homes(_selected_vid)
 	if elig_top.size() < 2:
 		_move_picker_open = false
@@ -1039,6 +1212,27 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		var face_mv := M.draw_keycap(self, _move_home_rect, "normal", _kstate.is_pressed("move_home"), _kstate.is_hovered("move_home"))
 		M.draw_text(self, f, Vector2(face_mv.position.x, M.text_baseline_y(face_mv.position.y, face_mv.size.y, 12)), "搬家", HORIZONTAL_ALIGNMENT_CENTER, face_mv.size.x, 12, M.COL_INK_DEEP)
 	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(y_home, home_row_h, 12)), M.fit_text_px(home_lbl, home_lbl_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+
+	# Traits / hobbies / chronotype summary row + direct edit keycap
+	var tr_st := _get_resident_state(_selected_vid)
+	if tr_st != null:
+		var y_traits := y_home + home_row_h + (5.0 if is_desk else 4.0)
+		var traits_row_h := 24.0 if is_desk else 22.0
+		var tr_btn_w := 46.0
+		_edit_traits_rect = Rect2(roundf(rx + rw - tr_btn_w), roundf(y_traits), tr_btn_w, traits_row_h)
+		var tr_lbl_w := maxf(48.0, rw - tr_btn_w - 6.0)
+		var face_tr := M.draw_keycap(self, _edit_traits_rect, "normal", _kstate.is_pressed("edit_traits"), _kstate.is_hovered("edit_traits"))
+		M.draw_text(self, f, Vector2(face_tr.position.x, M.text_baseline_y(face_tr.position.y, face_tr.size.y, 12)), "特质", HORIZONTAL_ALIGNMENT_CENTER, face_tr.size.x, 12, M.COL_INK_DEEP)
+		var tr_sum := IsleResidentTraitsScript.format_summary_for_width(
+			tr_st.traits,
+			tr_st.hobbies,
+			tr_st.chronotype,
+			tr_lbl_w,
+			func(s: String) -> float: return M.measure_text_px(s, 12),
+			tr_st.duties
+		)
+		var has_custom_tr := not IsleResidentTraitsScript.is_default_empty(tr_st.traits, tr_st.hobbies, tr_st.chronotype, tr_st.duties)
+		M.draw_text(self, f, Vector2(rx, M.text_baseline_y(y_traits, traits_row_h, 12)), tr_sum, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if has_custom_tr else M.COL_SCREEN_DIM)
 
 	# Row 1: camera follow / player control (both are explicit intent; a tile click is only a view).
 	if _follow_rect.has_area():

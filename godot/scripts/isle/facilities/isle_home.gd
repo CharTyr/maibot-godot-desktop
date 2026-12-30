@@ -586,26 +586,38 @@ func buy_independent_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
 	return {"ok": true, "capacity": get_storage_capacity(), "cost": cost, "label": String(next_tier.get("label", ""))}
 
 
-func deliver_workbench_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, meta: Dictionary, variant: String = "") -> String:
-	if pockets.can_add(iid, qty, variant, meta) and pockets.add_item(iid, qty, -1, variant, meta).ok:
+static func _tag_meta_with_depositor(meta: Dictionary, depositor_cid: String) -> Dictionary:
+	var out := meta.duplicate(true)
+	var clean_cid := depositor_cid.strip_edges().to_lower()
+	if IslePocketsScript.is_valid_depositor_cid(clean_cid):
+		out["deposited_by"] = clean_cid
+	return out
+
+
+func deliver_workbench_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, meta: Dictionary, variant: String = "", depositor_cid: String = "") -> String:
+	var pocket_meta := IslePocketsScript.strip_depositor_meta(meta)
+	if pockets.can_add(iid, qty, variant, pocket_meta) and pockets.add_item(iid, qty, -1, variant, pocket_meta).ok:
 		return "pockets"
-	if can_store_item(iid, qty, variant, meta, db):
-		_append_or_merge_storage(iid, qty, -1, variant, meta, db)
+	var store_meta := _tag_meta_with_depositor(meta, depositor_cid)
+	if can_store_item(iid, qty, variant, store_meta, db):
+		_append_or_merge_storage(iid, qty, -1, variant, store_meta, db)
 		return "storage"
-	migration_overflow.append({"id": iid, "qty": qty, "variant": variant, "meta": meta.duplicate(true), "durability": -1})
+	migration_overflow.append({"id": iid, "qty": qty, "variant": variant, "meta": store_meta.duplicate(true), "durability": -1})
 	return "overflow"
 
 
-func deliver_cooked_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, variant: String, meta: Dictionary) -> String:
-	if pockets.can_add(iid, qty, variant, meta) and pockets.add_item(iid, qty, -1, variant, meta).ok:
+func deliver_cooked_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, variant: String, meta: Dictionary, depositor_cid: String = "") -> String:
+	var pocket_meta := IslePocketsScript.strip_depositor_meta(meta)
+	if pockets.can_add(iid, qty, variant, pocket_meta) and pockets.add_item(iid, qty, -1, variant, pocket_meta).ok:
 		return "pockets"
-	if is_fridge_eligible_item(iid, db) and get_fridge_used_count() + calc_fridge_slots_needed(iid, qty, variant, meta, db) <= FRIDGE_CAPACITY:
-		_append_or_merge_fridge(iid, qty, -1, variant, meta, db)
+	var store_meta := _tag_meta_with_depositor(meta, depositor_cid)
+	if is_fridge_eligible_item(iid, db) and get_fridge_used_count() + calc_fridge_slots_needed(iid, qty, variant, store_meta, db) <= FRIDGE_CAPACITY:
+		_append_or_merge_fridge(iid, qty, -1, variant, store_meta, db)
 		return "fridge"
-	if can_store_item(iid, qty, variant, meta, db):
-		_append_or_merge_storage(iid, qty, -1, variant, meta, db)
+	if can_store_item(iid, qty, variant, store_meta, db):
+		_append_or_merge_storage(iid, qty, -1, variant, store_meta, db)
 		return "storage"
-	migration_overflow.append({"id": iid, "qty": qty, "variant": variant, "meta": meta.duplicate(true), "durability": -1})
+	migration_overflow.append({"id": iid, "qty": qty, "variant": variant, "meta": store_meta.duplicate(true), "durability": -1})
 	return "overflow"
 
 
@@ -740,7 +752,7 @@ func _append_or_merge_fridge(iid: String, qty: int, durability: int, variant: St
 		rem -= chunk
 
 
-func deposit_to_fridge(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+func deposit_to_fridge(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript, depositor_cid: String = "") -> Dictionary:
 	if pockets == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
 	var sd := pockets.get_slot(slot_idx)
@@ -752,13 +764,14 @@ func deposit_to_fridge(slot_idx: int, pockets: IslePocketsScript, db: IsleConten
 	var qty := maxi(1, int(sd.get("qty", 1)))
 	var variant := String(sd.get("variant", ""))
 	var meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+	meta = _tag_meta_with_depositor(meta, depositor_cid)
 	if IsleFoodEcologyScript.is_perishable(iid, db, meta, variant) and not meta.has("fresh_u"):
 		meta = IsleFoodEcologyScript.make_fresh_meta(iid, qty, db, meta)
 	if get_fridge_used_count() + calc_fridge_slots_needed(iid, qty, variant, meta, db) > FRIDGE_CAPACITY:
 		return {"ok": false, "reason": "fridge_full"}
 	pockets.remove_slot(slot_idx, qty)
 	_append_or_merge_fridge(iid, qty, int(sd.get("durability", 0)), variant, meta, db)
-	return {"ok": true, "item_id": iid, "qty": qty}
+	return {"ok": true, "item_id": iid, "qty": qty, "deposited_by": String(meta.get("deposited_by", ""))}
 
 
 func withdraw_from_fridge(fridge_idx: int, qty: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
@@ -773,7 +786,7 @@ func withdraw_from_fridge(fridge_idx: int, qty: int, pockets: IslePocketsScript,
 	var variant := String(ft.get("variant", ""))
 	var f_meta: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
 	var sp := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, f_meta, have, take, db)
-	var taken_m: Dictionary = (sp["taken_meta"] as Dictionary).duplicate(true)
+	var taken_m: Dictionary = IslePocketsScript.strip_depositor_meta(sp["taken_meta"] as Dictionary)
 	if not pockets.can_add(iid, take, variant, taken_m):
 		return {"ok": false, "reason": "pocket_full"}
 	pockets.add_item(iid, take, int(ft.get("durability", -1)), variant, taken_m)
@@ -802,7 +815,7 @@ static func _is_key_item(iid: String, db: IsleContentDBScript) -> bool:
 	return false
 
 
-func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript, depositor_cid: String = "") -> Dictionary:
 	if db != null:
 		_db_ref = db
 	if pockets == null:
@@ -818,11 +831,12 @@ func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleCont
 	var qty := maxi(1, int(sd.get("qty", 1)))
 	var variant := String(sd.get("variant", ""))
 	var meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+	meta = _tag_meta_with_depositor(meta, depositor_cid)
 	if not can_store_item(iid, qty, variant, meta, db):
 		return {"ok": false, "reason": "storage_full"}
 	pockets.remove_slot(slot_idx, qty)
 	_append_or_merge_storage(iid, qty, int(sd.get("durability", 0)), variant, meta, db)
-	return {"ok": true, "item_id": iid, "qty": qty}
+	return {"ok": true, "item_id": iid, "qty": qty, "deposited_by": String(meta.get("deposited_by", ""))}
 
 
 func withdraw_to_pocket(storage_idx: int, qty: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
@@ -841,7 +855,7 @@ func withdraw_to_pocket(storage_idx: int, qty: int, pockets: IslePocketsScript, 
 	var variant := String(st.get("variant", ""))
 	var st_meta: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
 	var sp := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, st_meta, have, take, db)
-	var taken_m: Dictionary = (sp["taken_meta"] as Dictionary).duplicate(true)
+	var taken_m: Dictionary = IslePocketsScript.strip_depositor_meta(sp["taken_meta"] as Dictionary)
 	if not pockets.can_add(iid, take, variant, taken_m):
 		return {"ok": false, "reason": "pocket_full"}
 	pockets.add_item(iid, take, int(st.get("durability", -1)), variant, taken_m)
@@ -863,6 +877,11 @@ const SWITCHES := {"lamp_states": "lamp_on", "hearth_states": "hearth_lit"}
 static func _packed_meta(room: Dictionary, item: Dictionary) -> Dictionary:
 	var raw_meta: Variant = item.get("meta", {})
 	var meta: Dictionary = (raw_meta as Dictionary).duplicate(true) if (raw_meta is Dictionary) else {}
+	# Strip commerce listing & stall tags when returning placed items to pockets/storage (parity with IslePlayerCommerce.strip_sale_meta_for_pocket).
+	meta.erase("sale")
+	meta.erase("stall")
+	meta.erase("for_sale")
+	meta.erase("sale_price")
 	var uid := String(item.get("uid", ""))
 	if not uid.is_empty():
 		for key in SWITCHES:

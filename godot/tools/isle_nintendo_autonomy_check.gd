@@ -378,10 +378,10 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 	check(Quirks.resolve_temperament(k.villagers, "starter_uchi") in ["cool", "thinker", "lively"], "Partner resolves valid temperament")
 	check(k.villagers.document("clover") == doc_before, "Quirks never mutates villagers.document")
 
-	# Player edits OC profile -> temperament adapts live without writing back!
+	# Profile edits are independent of explicit traits.
 	check(k.villagers.write_document("clover", "## 性格与喜好\n充满元气与阳光的活泼冒险少女\n", int(doc_before.get("revision", 0))).ok, "simulate player editing OC profile")
 	var rev_after_player: int = int(k.villagers.document("clover").get("revision", 0))
-	check(Quirks.resolve_temperament(k.villagers, "clover") == "lively", "Quirks adapts to player-authored lively OC profile")
+	check(Quirks.resolve_temperament(k.villagers, "clover") == "dreamy", "Prose cannot change the selected local temperament")
 	check(int(k.villagers.document("clover").get("revision", 0)) == rev_after_player, "autonomy read leaves document revision untouched")
 	# Restore dreamy profile for shy camera blush check
 	check(k.villagers.write_document("clover", "## 性格与喜好\n温柔安静喜欢发呆喝茶的慢热少女\n", rev_after_player).ok, "set dreamy OC profile")

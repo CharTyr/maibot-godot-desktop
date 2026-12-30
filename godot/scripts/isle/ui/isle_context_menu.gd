@@ -1129,7 +1129,7 @@ func _input(event: InputEvent) -> void:
 					var k0 := String(first_act.get("kind", ""))
 					var is_confirm := bool(first_act.get("confirm_menu", false)) or k0 == "trade_otter" or k0 == "return_from_harbor"
 					if not is_confirm:
-						if bool(first_act.get("no_double_click", false)) or k0 == "fell_tree":
+						if bool(first_act.get("no_double_click", false)) or k0 in ["fell_tree", "open_home_venue", "commerce_buy_item", "commerce_price_item", "commerce_unlist_item", "commerce_config_stall"]:
 							ValleyPocketUiTheme.play_sfx("deny", self)
 							var blk_toast := String(first_act.get("double_click_blocked_toast", ""))
 							close_menu(false)

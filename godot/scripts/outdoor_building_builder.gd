@@ -148,6 +148,9 @@ const WING_MODES: Array[String] = [
 ]
 
 const ROOF_GROUP_NAME: String = "BuildingRoofGroup"
+const VENUE_SIGN_GROUP_NAME: String = "VenueSignGroup"
+const VENUE_LAMP_NODE_NAME: String = "VenueManagerLamp"
+const VALID_VENUE_SIGN_MOUNTS: Array[String] = ["none", "wall", "side", "stand"]
 const DOLLHOUSE_COLLAR_H: float = 0.14
 const DOLLHOUSE_COLLAR_W: float = 0.18
 
@@ -796,6 +799,20 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 		roof_group.add_child(roof_mi)
 		roof_group.set_meta("roof_local_aabb", roof_mesh.get_aabb())
 		root.add_child(roof_group)
+
+	# 3b. Optional 1F south-facade venue signboard & manager presence lamp (strictly outside BuildingRoofGroup!)
+	var venue_mount: String = String(spec.get("venue_sign_mount", "none")).strip_edges()
+	if venue_mount in ["wall", "side", "stand"] and not open_pavilion:
+		var venue_tex_v: Variant = spec.get("venue_sign_tex", null)
+		var venue_tex: Texture2D = venue_tex_v as Texture2D if (venue_tex_v is Texture2D) else null
+		var sign_grp: Node3D = _build_venue_sign_group(
+			venue_mount, width_x, depth_z, plinth_h, floor_h, connect_right,
+			catalog, pal_mat, uv_trim, uv_accent, uv_brass, venue_tex, ghost_mode
+		)
+		root.add_child(sign_grp)
+		var init_lit: bool = bool(spec.get("venue_lamp_lit", false)) and not ghost_mode
+		var init_damp: float = float(spec.get("venue_lamp_day_damp", 1.0))
+		set_venue_lamp_lit(root, init_lit, init_damp)
 
 	# 4. 真实 3D 物理碰撞体积挂载 (幽灵预览态跳过全部 StaticBody3D 碰撞体，防止放置射线自遮挡!)
 	if not ghost_mode:
@@ -2092,3 +2109,352 @@ static func _build_exterior_stair_mesh(
 		Vector3(rail_pitch, 0.0, 0.0),
 		uv_trim
 	)
+
+
+static func _fit_sign_art_size(tex: Texture2D, max_w: float, max_h: float) -> Vector2:
+	if tex == null:
+		return Vector2(minf(max_w, max_h), minf(max_w, max_h))
+	var ts: Vector2 = tex.get_size()
+	if ts.x <= 0.0 or ts.y <= 0.0:
+		return Vector2(minf(max_w, max_h), minf(max_w, max_h))
+	var aspect: float = ts.x / ts.y
+	var w: float = max_w
+	var h: float = w / aspect
+	if h > max_h:
+		h = max_h
+		w = h * aspect
+	return Vector2(maxf(0.12, w), maxf(0.12, h))
+
+
+static func _make_venue_sign_art_quad(
+	node_name: String,
+	tex: Texture2D,
+	max_w: float,
+	max_h: float,
+	pos: Vector3,
+	rot_deg: Vector3
+) -> MeshInstance3D:
+	var quad := MeshInstance3D.new()
+	quad.name = node_name
+	var qm := QuadMesh.new()
+	qm.size = _fit_sign_art_size(tex, max_w, max_h)
+	quad.mesh = qm
+	quad.position = pos
+	quad.rotation_degrees = rot_deg
+	quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = tex
+	mat.albedo_color = Color("#FAF6EC")
+	mat.roughness = 0.88
+	mat.metallic = 0.0
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	mat.cull_mode = BaseMaterial3D.CULL_BACK
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	quad.material_override = mat
+	return quad
+
+
+static func _build_venue_manager_lamp(
+	lamp_pos: Vector3,
+	pal_mat: Material,
+	uv_iron: Vector2,
+	uv_brass: Vector2,
+	ghost_mode: bool
+) -> Node3D:
+	var lamp := Node3D.new()
+	lamp.name = VENUE_LAMP_NODE_NAME
+	lamp.position = lamp_pos
+	lamp.set_meta("venue_lamp_lit", false)
+
+	# Hollow-rimmed wrought-iron / dark-wood wall lantern hood + brass cap & mounting arm
+	var st_l := SurfaceTool.new()
+	st_l.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Wall/bracket backplate & short curved neck
+	_add_box(st_l, Vector3(0.12, 0.14, 0.05), Vector3(0.0, 0.12, -0.16), uv_iron)
+	_add_box(st_l, Vector3(0.05, 0.05, 0.20), Vector3(0.0, 0.14, -0.07), uv_iron)
+	# Top finial & stepped flared hood with bottom hollow rim around the glass bulb
+	_add_box(st_l, Vector3(0.06, 0.07, 0.06), Vector3(0.0, 0.17, 0.0), uv_brass)
+	_add_box(st_l, Vector3(0.18, 0.05, 0.18), Vector3(0.0, 0.12, 0.0), uv_iron)
+	_add_box(st_l, Vector3(0.26, 0.05, 0.26), Vector3(0.0, 0.08, 0.0), uv_iron)
+	# 4 corner cage ribs cradling the amber glass bulb
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_add_box(st_l, Vector3(0.025, 0.16, 0.025), Vector3(sx * 0.085, -0.02, sz * 0.085), uv_iron)
+	# Bottom brass base ring
+	_add_box(st_l, Vector3(0.17, 0.035, 0.17), Vector3(0.0, -0.11, 0.0), uv_brass)
+	st_l.index()
+	var housing := MeshInstance3D.new()
+	housing.name = "LampHousing"
+	housing.mesh = st_l.commit()
+	housing.material_override = pal_mat
+	if ghost_mode:
+		housing.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lamp.add_child(housing)
+
+	# Warm amber glass bulb mesh with dedicated StandardMaterial3D (zero pure black!)
+	var bulb := MeshInstance3D.new()
+	bulb.name = "LampBulb"
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.13, 0.15, 0.13)
+	bulb.mesh = bm
+	bulb.position = Vector3(0.0, -0.02, 0.0)
+	bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color("#D6CBB8")
+	bmat.roughness = 0.72
+	bmat.metallic = 0.0
+	bmat.emission_enabled = false
+	bmat.emission = Color("#FFB85C")
+	bmat.emission_energy_multiplier = 0.0
+	bulb.material_override = bmat
+	lamp.add_child(bulb)
+
+	# Soft warm point light (shadow_enabled = false; starts completely off until set_venue_lamp_lit(true))
+	var omni := OmniLight3D.new()
+	omni.name = "LampOmni"
+	omni.position = Vector3(0.0, -0.05, 0.06)
+	omni.light_color = Color("#FFB85C")
+	omni.light_energy = 0.0
+	omni.omni_range = 2.6
+	omni.omni_attenuation = 1.6
+	omni.shadow_enabled = false
+	omni.visible = false
+	lamp.add_child(omni)
+
+	return lamp
+
+
+static func _build_venue_sign_group(
+	mount: String,
+	width_x: float,
+	depth_z: float,
+	plinth_h: float,
+	floor_h: float,
+	connect_right: bool,
+	catalog: ValleyCatalog,
+	pal_mat: Material,
+	uv_trim: Vector2,
+	uv_accent: Vector2,
+	uv_brass: Vector2,
+	venue_tex: Texture2D,
+	ghost_mode: bool
+) -> Node3D:
+	var grp := Node3D.new()
+	grp.name = VENUE_SIGN_GROUP_NAME
+	grp.set_meta("venue_sign_mount", mount)
+
+	var uv_cream: Vector2 = catalog.get_ramp_uv("wall_cream")
+	var uv_iron: Vector2 = catalog.get_ramp_uv("stone_slate", 4)
+	var st_s := SurfaceTool.new()
+	st_s.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var fz: float = depth_z * 0.5
+	var lamp_pos := Vector3.ZERO
+
+	if mount == "wall":
+		# Centered lintel signboard directly above the south front door (clear of doorway & 2F jetty)
+		var y_c: float = clampf(plinth_h + floor_h - 0.48, plinth_h + 2.28, plinth_h + 3.22)
+		var z_c: float = fz + 0.14
+		var bw: float = clampf(width_x * 0.28, 1.12, 1.46)
+		var bh: float = 0.58
+		# Twin mounting standoffs into facade wall
+		for sx in [-1.0, 1.0]:
+			_add_box(st_s, Vector3(0.08, 0.10, 0.16), Vector3(sx * (bw * 0.36), y_c, z_c - 0.08), uv_iron)
+		# Dark-wood recessed frame (4 perimeter rails + top/bottom cornice moulding + brass rivets)
+		_add_box(st_s, Vector3(bw + 0.10, 0.08, 0.12), Vector3(0.0, y_c + bh * 0.5 + 0.02, z_c), uv_trim)
+		_add_box(st_s, Vector3(bw + 0.10, 0.08, 0.12), Vector3(0.0, y_c - bh * 0.5 - 0.02, z_c), uv_trim)
+		for sx2 in [-1.0, 1.0]:
+			_add_box(st_s, Vector3(0.08, bh, 0.10), Vector3(sx2 * (bw * 0.5 + 0.01), y_c, z_c), uv_trim)
+			_add_box(st_s, Vector3(0.05, 0.05, 0.13), Vector3(sx2 * (bw * 0.5 - 0.02), y_c + bh * 0.5 + 0.02, z_c + 0.01), uv_brass)
+			_add_box(st_s, Vector3(0.05, 0.05, 0.13), Vector3(sx2 * (bw * 0.5 - 0.02), y_c - bh * 0.5 - 0.02, z_c + 0.01), uv_brass)
+		# Warm cream recessed signboard panel
+		_add_box(st_s, Vector3(bw - 0.06, bh - 0.06, 0.05), Vector3(0.0, y_c, z_c - 0.01), uv_cream)
+		if venue_tex != null:
+			grp.add_child(_make_venue_sign_art_quad(
+				"VenueSignArtFront",
+				venue_tex,
+				bw - 0.16,
+				bh - 0.10,
+				Vector3(0.0, y_c, z_c + 0.024),
+				Vector3.ZERO
+			))
+		lamp_pos = Vector3(0.0, y_c + bh * 0.5 + 0.24, z_c + 0.18)
+
+	elif mount == "side":
+		# Front-right eave-column cantilevered iron bracket + hanging double-sided square signboard
+		var y_arm: float = clampf(plinth_h + floor_h - 0.62, plinth_h + 2.25, plinth_h + 3.06)
+		var board_s: float = 0.62
+		var y_board: float = y_arm - 0.14 - board_s * 0.5
+		if not connect_right:
+			var x_wall: float = width_x * 0.5
+			var z_arm: float = fz + 0.06
+			var arm_len: float = 0.84
+			var x_board: float = x_wall + 0.44
+			# Wall mounting plate + cantilever bar + diagonal scroll brace + finial tip
+			_add_box(st_s, Vector3(0.08, 0.58, 0.14), Vector3(x_wall + 0.02, y_arm - 0.14, z_arm), uv_iron)
+			_add_box(st_s, Vector3(arm_len, 0.07, 0.07), Vector3(x_wall + arm_len * 0.5, y_arm, z_arm), uv_iron)
+			_add_tilted_box(st_s, Vector3(0.46, 0.05, 0.05), Vector3(x_wall + 0.20, y_arm - 0.16, z_arm), Vector3(0.0, 0.0, 0.72), uv_iron)
+			_add_box(st_s, Vector3(0.09, 0.09, 0.09), Vector3(x_wall + arm_len + 0.02, y_arm, z_arm), uv_brass)
+			# Twin hanging loops
+			for ox in [-0.20, 0.20]:
+				_add_box(st_s, Vector3(0.04, 0.14, 0.04), Vector3(x_board + ox, y_arm - 0.07, z_arm), uv_iron)
+			# Framed double-sided square board (facing +Z and -Z)
+			_add_box(st_s, Vector3(board_s + 0.08, 0.07, 0.10), Vector3(x_board, y_board + board_s * 0.5, z_arm), uv_trim)
+			_add_box(st_s, Vector3(board_s + 0.08, 0.07, 0.10), Vector3(x_board, y_board - board_s * 0.5, z_arm), uv_trim)
+			for sx_b in [-1.0, 1.0]:
+				_add_box(st_s, Vector3(0.07, board_s, 0.10), Vector3(x_board + sx_b * (board_s * 0.5), y_board, z_arm), uv_trim)
+			_add_box(st_s, Vector3(board_s - 0.06, board_s - 0.06, 0.05), Vector3(x_board, y_board, z_arm), uv_cream)
+			if venue_tex != null:
+				grp.add_child(_make_venue_sign_art_quad(
+					"VenueSignArtFront",
+					venue_tex,
+					board_s - 0.10,
+					board_s - 0.10,
+					Vector3(x_board, y_board, z_arm + 0.032),
+					Vector3.ZERO
+				))
+				grp.add_child(_make_venue_sign_art_quad(
+					"VenueSignArtBack",
+					venue_tex,
+					board_s - 0.10,
+					board_s - 0.10,
+					Vector3(x_board, y_board, z_arm - 0.032),
+					Vector3(0.0, 180.0, 0.0)
+				))
+			lamp_pos = Vector3(x_board, y_arm + 0.10, z_arm + 0.16)
+		else:
+			# Rowhouse-safe forward (+Z) cantilevered bracket strictly within +/- width_x * 0.5!
+			var x_pier: float = clampf(width_x * 0.5 - 0.44, 1.24, maxf(1.24, width_x * 0.5 - 0.40))
+			var arm_len_z: float = 0.80
+			var z_board: float = fz + 0.44
+			_add_box(st_s, Vector3(0.14, 0.58, 0.08), Vector3(x_pier, y_arm - 0.14, fz + 0.02), uv_iron)
+			_add_box(st_s, Vector3(0.07, 0.07, arm_len_z), Vector3(x_pier, y_arm, fz + arm_len_z * 0.5), uv_iron)
+			_add_tilted_box(st_s, Vector3(0.05, 0.05, 0.46), Vector3(x_pier, y_arm - 0.16, fz + 0.20), Vector3(-0.72, 0.0, 0.0), uv_iron)
+			_add_box(st_s, Vector3(0.09, 0.09, 0.09), Vector3(x_pier, y_arm, fz + arm_len_z + 0.02), uv_brass)
+			for oz in [-0.20, 0.20]:
+				_add_box(st_s, Vector3(0.04, 0.14, 0.04), Vector3(x_pier, y_arm - 0.07, z_board + oz), uv_iron)
+			_add_box(st_s, Vector3(0.10, 0.07, board_s + 0.08), Vector3(x_pier, y_board + board_s * 0.5, z_board), uv_trim)
+			_add_box(st_s, Vector3(0.10, 0.07, board_s + 0.08), Vector3(x_pier, y_board - board_s * 0.5, z_board), uv_trim)
+			for sz_b in [-1.0, 1.0]:
+				_add_box(st_s, Vector3(0.10, board_s, 0.07), Vector3(x_pier, y_board, z_board + sz_b * (board_s * 0.5)), uv_trim)
+			_add_box(st_s, Vector3(0.05, board_s - 0.06, board_s - 0.06), Vector3(x_pier, y_board, z_board), uv_cream)
+			if venue_tex != null:
+				grp.add_child(_make_venue_sign_art_quad(
+					"VenueSignArtFront",
+					venue_tex,
+					board_s - 0.10,
+					board_s - 0.10,
+					Vector3(x_pier + 0.032, y_board, z_board),
+					Vector3(0.0, 90.0, 0.0)
+				))
+				grp.add_child(_make_venue_sign_art_quad(
+					"VenueSignArtBack",
+					venue_tex,
+					board_s - 0.10,
+					board_s - 0.10,
+					Vector3(x_pier - 0.032, y_board, z_board),
+					Vector3(0.0, -90.0, 0.0)
+				))
+			lamp_pos = Vector3(x_pier, y_arm + 0.10, fz + arm_len_z + 0.10)
+
+	else:
+		# "stand": Grounded wooden A-frame sidewalk signboard clear of the central doorway steps (min_y >= 0.0)
+		var stand_x: float = clampf(maxf(1.48, width_x * 0.35), 1.38, maxf(1.38, width_x * 0.5 - 0.24))
+		var stand_z: float = fz + 0.88
+		var stand_pivot := Node3D.new()
+		stand_pivot.name = "VenueStandPivot"
+		stand_pivot.position = Vector3(stand_x, 0.0, stand_z)
+		stand_pivot.rotation_degrees.y = -12.0
+		grp.add_child(stand_pivot)
+
+		var st_a := SurfaceTool.new()
+		st_a.begin(Mesh.PRIMITIVE_TRIANGLES)
+		# Grounded flat timber foot pads (min_y == 0.0 strictly!)
+		for sx_f in [-0.30, 0.30]:
+			_add_box(st_a, Vector3(0.11, 0.06, 0.14), Vector3(sx_f, 0.03, 0.22), uv_trim)
+			_add_box(st_a, Vector3(0.11, 0.06, 0.14), Vector3(sx_f, 0.03, -0.22), uv_trim)
+			# Splayed A-frame front & rear timber legs meeting at top apex (y = 1.16)
+			_add_tilted_box(st_a, Vector3(0.075, 1.12, 0.075), Vector3(sx_f, 0.60, 0.11), Vector3(-0.19, 0.0, 0.0), uv_trim)
+			_add_tilted_box(st_a, Vector3(0.075, 1.12, 0.075), Vector3(sx_f, 0.60, -0.11), Vector3(0.19, 0.0, 0.0), uv_accent)
+		# Top ridge bar + brass hinge caps + lower spreader brace
+		_add_box(st_a, Vector3(0.74, 0.08, 0.10), Vector3(0.0, 1.14, 0.0), uv_trim)
+		_add_box(st_a, Vector3(0.64, 0.05, 0.06), Vector3(0.0, 0.26, 0.0), uv_accent)
+		# Slanted front wooden chalkboard/art board + cream inner face
+		var board_tilt_rad := -0.19
+		var board_c := Vector3(0.0, 0.68, 0.11)
+		_add_tilted_box(st_a, Vector3(0.64, 0.64, 0.055), board_c, Vector3(board_tilt_rad, 0.0, 0.0), uv_accent)
+		_add_tilted_box(st_a, Vector3(0.56, 0.56, 0.03), board_c + Vector3(0.0, 0.005, 0.022), Vector3(board_tilt_rad, 0.0, 0.0), uv_cream)
+		# Slender top brass-tipped post supporting the warm manager presence lamp
+		_add_box(st_a, Vector3(0.06, 0.28, 0.06), Vector3(0.0, 1.28, -0.02), uv_iron)
+		_add_box(st_a, Vector3(0.08, 0.06, 0.08), Vector3(0.0, 1.42, -0.02), uv_brass)
+		st_a.index()
+		var stand_mi := MeshInstance3D.new()
+		stand_mi.name = "VenueSignFrame"
+		stand_mi.mesh = st_a.commit()
+		stand_mi.material_override = pal_mat
+		if ghost_mode:
+			stand_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		stand_pivot.add_child(stand_mi)
+		if venue_tex != null:
+			var tilt_b := Basis.from_euler(Vector3(board_tilt_rad, 0.0, 0.0))
+			stand_pivot.add_child(_make_venue_sign_art_quad(
+				"VenueSignArtFront",
+				venue_tex,
+				0.50,
+				0.50,
+				board_c + tilt_b * Vector3(0.0, 0.0, 0.044),
+				Vector3(rad_to_deg(board_tilt_rad), 0.0, 0.0)
+			))
+		var stand_lamp := _build_venue_manager_lamp(Vector3(0.0, 1.28, 0.14), pal_mat, uv_iron, uv_brass, ghost_mode)
+		stand_pivot.add_child(stand_lamp)
+		return grp
+
+	st_s.index()
+	var frame_mi := MeshInstance3D.new()
+	frame_mi.name = "VenueSignFrame"
+	frame_mi.mesh = st_s.commit()
+	frame_mi.material_override = pal_mat
+	if ghost_mode:
+		frame_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	grp.add_child(frame_mi)
+	grp.add_child(_build_venue_manager_lamp(lamp_pos, pal_mat, uv_iron, uv_brass, ghost_mode))
+	return grp
+
+
+static func set_venue_lamp_lit(building_root: Node3D, lit: bool, day_damp: float = 1.0) -> void:
+	if building_root == null:
+		return
+	var lamp: Node3D = building_root.get_node_or_null(VENUE_SIGN_GROUP_NAME + "/" + VENUE_LAMP_NODE_NAME) as Node3D
+	if lamp == null:
+		lamp = building_root.find_child(VENUE_LAMP_NODE_NAME, true, false) as Node3D
+	if lamp == null:
+		return
+	lamp.set_meta("venue_lamp_lit", lit)
+	var omni: OmniLight3D = lamp.get_node_or_null("LampOmni") as OmniLight3D
+	if omni != null:
+		omni.shadow_enabled = false
+		if lit:
+			omni.light_color = Color("#FFB85C")
+			omni.omni_range = 2.6
+			omni.light_energy = 0.75 * clampf(day_damp, 0.25, 1.0)
+			omni.visible = true
+		else:
+			omni.light_energy = 0.0
+			omni.visible = false
+	var bulb: MeshInstance3D = lamp.get_node_or_null("LampBulb") as MeshInstance3D
+	if bulb != null:
+		var mat: StandardMaterial3D = bulb.material_override as StandardMaterial3D
+		if mat == null:
+			mat = StandardMaterial3D.new()
+			bulb.material_override = mat
+		if lit:
+			mat.albedo_color = Color("#FFE3A3")
+			mat.roughness = 0.45
+			mat.emission_enabled = true
+			mat.emission = Color("#FFB85C")
+			mat.emission_energy_multiplier = 1.65 * clampf(day_damp, 0.35, 1.0)
+		else:
+			mat.albedo_color = Color("#D6CBB8")
+			mat.roughness = 0.72
+			mat.emission_enabled = false
+			mat.emission_energy_multiplier = 0.0

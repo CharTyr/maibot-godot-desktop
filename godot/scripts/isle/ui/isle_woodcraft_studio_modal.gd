@@ -64,6 +64,8 @@ const MAX_UNDO_STEPS: int = 32
 
 var db: IsleContentDBScript = null
 var pockets: IslePocketsScript = null
+var bound_helper_pockets: IslePocketsScript = null
+var _has_explicit_bound_helper: bool = false
 var catalog: ValleyCatalog = null
 var thumb_baker: Variant = null
 var onboarding_ref: Variant = null
@@ -357,10 +359,55 @@ func open_modal(p_at_workbench: bool = true, p_station_mode: String = "workbench
 	queue_redraw()
 
 
+func set_helper_pockets(p_helper: IslePocketsScript = null) -> void:
+	bound_helper_pockets = p_helper
+	_has_explicit_bound_helper = true
+	if is_open:
+		_validate_flower_choice()
+		queue_redraw()
+
+
+func _resolve_kernel_ref() -> Node:
+	var cur: Node = get_parent()
+	while cur != null:
+		if cur.has_method("get_craft_helper_pockets") or cur.has_method("resident_helper_cid"):
+			return cur
+		var ctx_v: Variant = cur.get("_ctx")
+		if ctx_v is Dictionary:
+			var k_v: Variant = (ctx_v as Dictionary).get("kernel", null)
+			if k_v is Node and is_instance_valid(k_v):
+				return k_v as Node
+		cur = cur.get_parent()
+	return null
+
+
+func _effective_helper_pockets() -> IslePocketsScript:
+	if _has_explicit_bound_helper:
+		return bound_helper_pockets if (bound_helper_pockets != null and bound_helper_pockets != pockets) else null
+	var k_ref := _resolve_kernel_ref()
+	if k_ref == null or not k_ref.has_method("get_craft_helper_pockets"):
+		return null
+	var res_v: Variant = k_ref.call("get_craft_helper_pockets", "clover")
+	if res_v is IslePocketsScript:
+		var h_pk := res_v as IslePocketsScript
+		if h_pk != pockets:
+			return h_pk
+	return null
+
+
+func _effective_shared_homes() -> Array:
+	var k_ref := _resolve_kernel_ref()
+	if k_ref != null and k_ref.has_method("get_shared_homes_for_materials"):
+		return k_ref.call("get_shared_homes_for_materials", "clover") as Array
+	return []
+
+
 func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	bound_helper_pockets = null
+	_has_explicit_bound_helper = false
 	_craft_anim_t = -1.0
 	_pending_payload.clear()
 	_left_sculpting = false
@@ -648,7 +695,7 @@ func _get_saved_sketches() -> Array[Dictionary]:
 func _validate_flower_choice() -> void:
 	if _flower_id.is_empty():
 		return
-	if pockets == null or pockets.count_unlocked_item(_flower_id, true) <= 0:
+	if pockets == null or IsleCustomWoodcraftScript.count_custom_material(_flower_id, pockets, db, _effective_helper_pockets(), _effective_shared_homes()) <= 0:
 		_flower_id = ""
 
 
@@ -2135,7 +2182,7 @@ func _handle_button_click(hk: String) -> void:
 			_rotate_active_shape()
 			return
 		"flower":
-			var flws := IsleCustomWoodcraftScript.scan_pocket_flowers(pockets, db)
+			var flws := IsleCustomWoodcraftScript.scan_pocket_flowers(pockets, db, _effective_helper_pockets())
 			if flws.size() <= 1:
 				_flower_id = ""
 				_flash_status("口袋中有采摘鲜花时可为花簇配花色")
@@ -2156,7 +2203,7 @@ func _handle_button_click(hk: String) -> void:
 			return
 		"craft_cta":
 			_rebuild_compiled_payload_if_needed()
-			var chk := IsleCustomWoodcraftScript.can_craft_custom(_active_payload, pockets, ugc_registry_ref, at_workbench, station_mode)
+			var chk := IsleCustomWoodcraftScript.can_craft_custom(_active_payload, pockets, ugc_registry_ref, at_workbench, station_mode, _effective_helper_pockets(), db, _effective_shared_homes())
 			if bool(chk.get("ok", false)):
 				_pending_payload = _active_payload.duplicate(true)
 				_craft_anim_t = 0.0
@@ -2562,6 +2609,8 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 	var flw_lbl := ("" if _flower_btn_rect.size.x < 40.0 else flw_name) if _flower_inline else ("花色：" + flw_name)
 	M.draw_icon_keycap(self, _flower_btn_rect, "sakura", M.fit_text_px(flw_lbl, _flower_btn_rect.size.x - 26.0, 12), "mint" if not _flower_id.is_empty() else "normal", _kstate.is_pressed("flower"), _kstate.is_hovered("flower"))
 
+	var eff_helper_wc := _effective_helper_pockets()
+	var eff_homes_wc := _effective_shared_homes()
 	# Material Cost Grid (between _name_rect and _craft_btn_rect; laid out as _cost_rect)
 	var cost_top := _cost_rect.position.y
 	var cost_h := _cost_rect.size.y
@@ -2576,7 +2625,7 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 		if c_rows_fit * c_cols < ckeys.size():
 			# Not every pill fits: show the materials the player is shortest on first.
 			ckeys.sort_custom(func(a, b) -> bool:
-				return int(cost_d[a]) - pockets.count_unlocked_item(String(a), true) > int(cost_d[b]) - pockets.count_unlocked_item(String(b), true)
+				return int(cost_d[a]) - IsleCustomWoodcraftScript.count_custom_material(String(a), pockets, db, eff_helper_wc, eff_homes_wc) > int(cost_d[b]) - IsleCustomWoodcraftScript.count_custom_material(String(b), pockets, db, eff_helper_wc, eff_homes_wc)
 			)
 		n_show = mini(n_show, c_rows_fit * c_cols)
 		var c_rows := maxi(1, int(ceil(float(n_show) / float(c_cols))))
@@ -2593,7 +2642,7 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 			for ci in range(i0, i1):
 				var mk := String(ckeys[ci])
 				var need := int(cost_d[mk])
-				var have := pockets.count_unlocked_item(mk, true)
+				var have := IsleCustomWoodcraftScript.count_custom_material(mk, pockets, db, eff_helper_wc, eff_homes_wc)
 				var m_short := db.get_item_name(mk).replace("木材", "木").substr(0, 2)
 				r_ok.append(have >= need)
 				r_txt.append("%s %d / %d" % [m_short, have, need])
@@ -2642,7 +2691,7 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 			"cost": _draft_cost,
 			"item_id": "",
 		}
-		var chk := IsleCustomWoodcraftScript.can_craft_custom(draft_pl, pockets, ugc_registry_ref, at_workbench, station_mode)
+		var chk := IsleCustomWoodcraftScript.can_craft_custom(draft_pl, pockets, ugc_registry_ref, at_workbench, station_mode, eff_helper_wc, db, eff_homes_wc)
 		var can_mk := bool(chk.get("ok", false))
 		var cta_avail := maxf(40.0, _craft_btn_rect.size.x - 30.0)
 		var full_cta := "打造 · %s造" % _resolve_author_name()

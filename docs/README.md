@@ -14,7 +14,7 @@
 ### 1. `docs/` 顶层现行文档（共 5 份，零重叠）
 
 - [文档总索引与验证矩阵](README.md) — 全仓文档导航、契约门禁与分模块回归命令速查。
-- [MaiValley 原创玩法决定](maivalley-gameplay.md) — 「屏幕外的陪伴者」、`1..8` 多角色与多住宅、冷启动与 3 槽卡带选档、海岛/湖区地貌、联排与 1m 方块砌筑/透视屋顶/单击直入、3D 自由创菜、搭档小屋、公共海港、实时串门、UGC 棋牌桌游、同角色三态运行与 Markdown 角色档案。
+- [MaiValley 原创玩法决定](maivalley-gameplay.md) — 「屏幕外的陪伴者」、`1..8` 多角色自主生活/双联结伴与 `1..32` 自由建筑场所经营、全家园共享仓储、岛外游客、冷启动与 3 槽卡带选档、海岛/湖区地貌、联排与 1m 方块砌筑/透视屋顶/单击直入、3D 自由创菜、搭档小屋、公共海港、实时串门、UGC 棋牌桌游、同角色三态运行与 Markdown 角色档案。
 - [美学与像素视觉规范](aesthetic-foundation.md) — 1.0 色彩令牌、逻辑 `uipx` 四档排版、结构反 Slop 减法、双层级像素图标、触感动效分级、`-28.5°` 面南舞台/凹腔壁厚/透视屋顶及 `Forward+` ↔ `gl_compatibility` 跨端等价契约。
 - [实现进度与系统规格账本](phase_progress.md) — 对齐 `valley` 1.0 主线（`2026-12-30`）的子系统架构、配表/资产/脚本真实计数、家园营造、实时串门、公共海港、UGC 桌游、多角色 `IsleSave v9`、性能/分发实测基线与专项映射。
 - [待办与远期议题](TODO.md) — 1.0 多设备高刷基准补录项与 Post-1.0 远期待拍板玩法议题。
@@ -47,10 +47,10 @@
 
 ## 三、自动化验证矩阵
 
-> 备注：`lint_valley_contracts.py` 现行共 **7 项**机械门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`；旧 `M3` 与 Legacy V2 已物理清理）。全仓 `godot/tools/` 共 **113** 个 `.gd` 脚本，其中 **98 套** `*_check.gd`（`92` 套 `isle_*_check.gd` + `6` 套专项检查）全部接入 `tools/build_all.sh --full`（无需 `--fixed-fps 60`）。实时串门 wire 协议见 [harbor-worker/README.md](../harbor-worker/README.md#homestead-wire-v1)，Web 交易持久化测试见 `tools/verify_home_visit_web.py`。
+> 备注：`lint_valley_contracts.py` 现行共 **7 项**机械门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`；旧 `M3` 与 Legacy V2 已物理清理）。全仓 `godot/tools/` 共 **131** 个 `.gd` 脚本，其中 **116 套** `*_check.gd`（`109` 套 `isle_*_check.gd` + `7` 套专项/压测检查）全部接入 `tools/build_all.sh --full`（无需 `--fixed-fps 60`）。实时串门 wire 协议见 [harbor-worker/README.md](../harbor-worker/README.md#homestead-wire-v1)，Web 交易持久化测试见 `tools/verify_home_visit_web.py`。
 
 ```sh
-# 0. 一键跑契约门禁 + 核心回归 + 重新打包角色接入包（加 --full 跑全部 98 套检查）
+# 0. 一键跑契约门禁 + 核心回归 + 重新打包角色接入包（加 --full 跑全部 116 套检查）
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot ./tools/build_all.sh
 
 # 1. 全仓库机械契约门禁（7/7：M1 纯黑底线、M2 像素视口/字体/WebGL2 着色器、M4/M4b 资产与三端动词对齐、M5 UID/编译/34模块/禁词、M6 反Slop/排印/双层图标/零EASE_IN、M7 拓扑预算、M8 配表/零耐久/弹窗<=34/应用==16/Web原生API守卫）

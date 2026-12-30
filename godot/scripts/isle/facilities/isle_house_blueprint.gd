@@ -1736,7 +1736,7 @@ static func check_building_adjacency_rules(
 	return conflicts
 
 
-static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = {}) -> Dictionary:
+static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = {}, venue_ctx: Dictionary = {}) -> Dictionary:
 	## Computes exact, non-overlapping 3D geometry & attachment coordinates for OutdoorBuildingBuilder
 	## + .glb facade attachments so characters, windows, doors, awnings, chimneys & wings harmonize cleanly!
 	var bp := normalize_blueprint(bp_raw)
@@ -1826,6 +1826,10 @@ static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = 
 	# Optional roof edge accent override: omitted => builder keeps the theme's built-in roof_alt.
 	if not String(ext.get("roof_alt_color", "")).is_empty():
 		b_spec["roof_alt_ramp"] = roof_color_to_ramp(String(ext["roof_alt_color"]))
+	if not venue_ctx.is_empty():
+		b_spec["venue_sign_mount"] = String(venue_ctx.get("sign_mount", "none")).strip_edges()
+		b_spec["venue_sign_tex"] = venue_ctx.get("sign_tex", null)
+		b_spec["venue_lamp_lit"] = bool(venue_ctx.get("lamp_lit", false))
 
 	var fz0 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 0)
 	var fz1 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 1)
@@ -2121,12 +2125,12 @@ static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = 
 	}
 
 
-static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatalog, adj_ctx: Dictionary = {}) -> Node3D:
+static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatalog, adj_ctx: Dictionary = {}, venue_ctx: Dictionary = {}) -> Node3D:
 	## Builds a standalone live 3D house preview node using the EXACT same OutdoorBuildingBuilder +
 	## catalog piece layout as IsleWorldProps (guarantees Preview == Built == Reloaded!).
 	var root := Node3D.new()
 	root.name = "HouseExteriorPreview"
-	var plan := build_outdoor_render_plan(bp_raw, adj_ctx)
+	var plan := build_outdoor_render_plan(bp_raw, adj_ctx, venue_ctx)
 	if catalog == null:
 		return root
 	if bool(plan.get("is_tent", false)):
@@ -2153,7 +2157,10 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 	grp.name = "HousePlotPivot"
 	grp.position = plan.get("group_offset", Vector3.ZERO) as Vector3
 	root.add_child(grp)
-	grp.add_child(OutdoorBuildingBuilder.build_building_node(b_spec, catalog))
+	var b_node := OutdoorBuildingBuilder.build_building_node(b_spec, catalog)
+	grp.add_child(b_node)
+	if String(venue_ctx.get("sign_mount", "none")).strip_edges() != "none":
+		OutdoorBuildingBuilder.set_venue_lamp_lit(b_node, bool(venue_ctx.get("lamp_lit", false)), 1.0)
 	for pc_v in (plan["pieces"] as Array):
 		var pc := pc_v as Dictionary
 		var bid := String(pc["block"])

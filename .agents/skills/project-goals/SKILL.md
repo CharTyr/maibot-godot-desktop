@@ -6,7 +6,7 @@ description: >-
 
 # MaiValley 项目与子系统量化指标账本（当前值 / 目标值与硬红线）
 
-本技能汇总 `MaiValley` 1.0 主线（`main` 主分支，2026-12-30 基线）在 `lint_valley_contracts.py`、`98` 套 `*_check.gd`、实机 GPU 双渲染器与多轮 ACP 试玩验收中锁定的真实量化指标。配合 [empirical-research](../empirical-research/SKILL.md) 评估任何新想法或优化时，以本账本作为 `Before → After` 裁决准绳；演进记录见 [phase_progress.md](../../../docs/phase_progress.md) 与 [TODO.md](../../../docs/TODO.md)。
+本技能汇总 `MaiValley` 1.0 主线（`main` 主分支，2026-12-31 基线）在 `lint_valley_contracts.py`、`116` 套 `*_check.gd`、实机 GPU 双渲染器与多轮 ACP 试玩验收中锁定的真实量化指标。配合 [empirical-research](../empirical-research/SKILL.md) 评估任何新想法或优化时，以本账本作为 `Before → After` 裁决准绳；演进记录见 [phase_progress.md](../../../docs/phase_progress.md) 与 [TODO.md](../../../docs/TODO.md)。
 
 ---
 
@@ -15,7 +15,7 @@ description: >-
 | 指标项 | 当前实测值（Current） | 目标值 / 硬红线（Target） | 测量入口 |
 | --- | --- | --- | --- |
 | 机械契约门禁（`M1, M2, M4+M4b, M5+A/B, M6, M7, M8`） | **`7 / 7 PASS`**（`0` errors，静态 `~1 s` / 含 Godot 1-shot 全编译 `~11–13 s`） | **`7 / 7 PASS`**（`0` errors / `0` GDScript `WARNING:` / `0` `Variant :=` 解析错，`< 15 s`） | `python3 tools/lint_valley_contracts.py --with-godot` |
-| Godot 专项回归全集与反假绿防线 | **`98 / 98 PASS`**（`100%`，`BUILD_ALL_JOBS=4` 隔离并行 + 4 串行套 `~529 s`，无 `--fixed-fps 60` 依赖） | **`100% PASS`**（日志 `SCRIPT ERROR == 0` / `0` 静默跳过 / 测试前后 `audio_settings.json` 字节 `1:1`） | `SKIP_BLENDER=1 ./tools/build_all.sh --full` |
+| Godot 专项回归全集与反假绿防线 | **`116 / 116 PASS`**（`100%`，`BUILD_ALL_JOBS=4` 隔离并行 + 串行套，无 `--fixed-fps 60` 依赖） | **`100% PASS`**（日志 `SCRIPT ERROR == 0` / `0` 静默跳过 / 测试前后 `audio_settings.json` 字节 `1:1`） | `SKIP_BLENDER=1 ./tools/build_all.sh --full` |
 | 存档顶层模块 / 弹窗活性 / 掌机定容 | **`IsleSave v9 = 34` 持久 + `5` 临时 · `MODAL_DEFS = 34`（`34/34` 解析与按钮点击活性全通）· `APPS = 16`（`8+8`）** | **持久模块恒 `== 34`（`M5 Gate A`）· `MODAL_DEFS <= 34`（`0` 动作拼写哑火）· `APPS == 16`（`M8`）** | `lint_valley_contracts.py` · `isle_save_system_check.gd` |
 | 3D 资产网格精度、全 SKU 辨识度与色板定容 | **`169` 资产 / `230` 网格 / `105,753` 三角面 `0` 缺陷；`palette_lookup` `39` 色带 × `5` 阶；工具/服饰/商品/节庆物全独立造型** | **退化面（`area2<=1e-7`）`= 0` · 反法线（`dot<-0.15`）`= 0` · 多偏航角共面 Z-fighting `= 0` · 不同 SKU 同模复刻 `= 0%`** | `godot/tools/audit_r21_meshes.gd` · `isle_voxel_wardrobe_check.gd` · `M4` |
 | 惰性舞台/引用零泄漏、分发包与文档单一真相 | **HA-8 清零 `116` 处惰性 `interior_stage` 泄漏；6 轮切档 `WeakRef` 旧会话/地图残留 `0`；`25` 份 `.md` `0/328` 断链、`0` 外部作品比附词** | **停机懒舞台 `= 0` · 退出 `ObjectDB`/离树子道具残留 `= 0` · `MaiValley-Agent.zip` 字节漂移 `= 0` · 活文档计数偏差与外部 IP 比附词 `= 0`** | `isle_v1_ha_cozy_polish_check.gd` · `isle_save_system_check.gd` · 文档审计脚本 |
@@ -82,7 +82,7 @@ description: >-
 
 | 子系统指标 | 当前实测值（Current） | 目标值 / 硬红线（Target） | 测量入口 |
 | --- | --- | --- | --- |
-| 多角色五向解耦、室内三态与单身物理唯一 | **单档 `1..8` 居民 + `1..8` 住宅，`(home_id, room_id, uid, slot)` 占座，`refundable_bells_by_cid` 合资退还，Phase 1–5（36 轮对抗审修）全绿** | **非 `"clover"` 操控/出行跨人账务/增益/舞台串漏 `== 0` · 跨室内外/海港同人分身 `== 0` · 寻路强拉受控同伴出屋 `== 0` · 他人进屋冻结室外钓鱼/游泳计时 `== 0` · `3..5` 人潜海黑影池（上限 `5`）驱逐抖动 `== 0`** | `isle_multi_resident_phase1..5_check.gd` |
+| 多角色五向解耦、共享仓储、场所经营与单身物理唯一 | **单档 `1..8` 居民 + `1..32` 建筑（含空置场所 3D 店招/主理人小灯、全家园共享仓/冰箱指纹防漂移、双联结伴头像栏、6 项分工、三模商业 `0 G` 复制品守恒与避私宅码头游客），`(home_id, room_id, uid, slot)` 占座，`refundable_bells_by_cid` 合资退还，全套对抗审修全绿** | **非 `"clover"` 操控/出行跨人账务/增益/舞台串漏 `== 0` · 跨室内外/海港同人分身 `== 0` · 寻路强拉受控同伴出屋 `== 0` · 他人进屋冻结室外钓鱼/游泳计时 `== 0` · 游客入已住私宅 `== 0` · 复制品回收套利 `== 0 G`** | `isle_multi_resident_phase1..5_check.gd` · `isle_phase4_and_phase5_e2e_check.gd` |
 | 离线非 Agent 自主节律与三态停机纪律 | **每小时主动日常 `<= 2` 次，24h 进食 `3–4` 次、`hunger == 0` 时长 `0`；短消遣室内 `18–28s` / 室外 `24–38s`（`360s` 内 `>= 3` 类不重复、`299..360s` 准点启首日程、手帐与档案变动 `0`）** | **7d 离线零擅自建房/贷款/动储备金/改档案/反哺习惯权重 · 离线主角预设台词输出 `== 0`（含气泡底层拦截）· 迟到 `aborted` 回调误睡 `== 0` · 关机期间劳动/收支/饱腹扣减/腐坏 `== 0`** | `isle_autonomy_pacing_check.gd` · `isle_daily_life_check.gd` · `isle_resident_edges_check.gd` |
 | `IsleResidentGateway` / WS 中继 / SDK / MCP | **三端动词 `100%` 对齐（`M4b`）· 每 Tick `64` 行 / `2.0 ms` · TCP 单行 `<= 1 MiB`（并发 `<= 32`，未认证 `15s`）vs WS/SDK `<= 8 MiB` · 租约 `0.4..180s`（伴随 `<= 30s`）· 队列 `<= 8`/人 · `look` `576×360`（`700ms` 冷却，`4s` 票据）** | **主线程网关 `<= 2.0 ms/tick` · 非法/`dry_run` 收据污染 `== 0` · 玩家交接后短租约同连接先 `observe` 续控成功率 `100%`（旧代 `stale_control_gen` 拒 `100%`）· 真 MCP 带 `look` 自由试住跨场断链 `== 0`** | `isle_gateway_backpressure_check.gd` · `verify_isle_m4_sdk.py` · `verify_agent_overhaul_e2e.py` · `verify_isle_agent.py` |
 | 桌宠 6 档整数像素镜像与 MaiBot 异步感知 | **6 档 `180×204 @ 16px/m×2 .. 520×660 @ 32px/m×5`（穿透多边形 `0.28s`），主/UI 视口缩 `2×2` + 静置 `1.8s` 降 `12 FPS`；MaiBot `WorkerThreadPool` 异步截屏、历史 `<= 160`、发信看门狗 `25s`、读屏确认默认 `ON`（`20s` / 总 `30s`）** | **隐藏栏混合半透明/纯黑/边沿裁切 `== 0` · 全屏往返尺寸偏差 `== 0 px` · 退出 `100%` 还原 `max_fps` · 截屏主线程阻塞 `== 0 ms` · 断连 `sending` 死锁与撤权后旧代发图 `== 0` · 密码/Cookie 落盘 `== 0`** | `isle_desktop_pet_mode_check.gd` · `desktop_pet_check.gd` · `isle_maibot_companion_check.gd` · `verify_maibot_companion_e2e.py` |

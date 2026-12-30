@@ -5,6 +5,7 @@ class_name IsleResidentGateway
 ## AND procedural 3D item/furniture creation (`create_ugc_item`) backed by IsleUgcValidator (S0-S7) & IsleUgcRegistry!
 
 const Yards = preload("res://scripts/isle/agents/isle_yard_actions.gd")
+const ResidentContext = preload("res://scripts/isle/agents/isle_resident_context.gd")
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
 const IsleUgcRegistryScript = preload("res://scripts/isle/agents/isle_ugc_registry.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -1693,6 +1694,17 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["upstairs"] = vil.cabin.room_items("upstairs")
 			isle_obs["yard_storage"] = Yards.inventory(isle_kernel, cid, "storage")
 	base["isle"] = isle_obs
+	if playable_obs and isle_obs.has("document") and isle_obs.has("scene"):
+		# Snapshot the event boundary together with the scene, before the client begins waiting.
+		# Reading does not acknowledge any event, acquire a lease, or mark a chat as read.
+		var boundary := _resident_event_page(cid, resident_events.get_latest_cursor(cid), 1)
+		var state: Variant = isle_kernel.residents.get_resident(cid) if isle_kernel.get("residents") != null else null
+		var activity := _snapshot_resident_activity(cid)
+		if activity.is_empty() and cid == "clover" and not stay_behind:
+			activity = {"kind": isle_kernel.hero_life.activity}
+		if activity.is_empty() and aut_o != null and aut_o.has_method("get_activity_label"):
+			activity = {"label": aut_o.get_activity_label(cid)}
+		base["resident_context"] = ResidentContext.build(cid, state, isle_obs, base, boundary, activity, private_chat.get_history(cid, 4))
 	return base
 
 
@@ -1874,6 +1886,10 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 					return Yards.fail("player_priority_active")
 				return Living.decorate(k, args, cid)
 			"edit_document":
+				if args.has("memory"):
+					if not _is_int_like(args.get("revision")):
+						return {"ok": false, "reason": "invalid_params"}
+					return ResidentContext.update_memory(vil_h, cid, args)
 				if args.get("text") is String and _is_int_like(args.get("revision")):
 					var written: Dictionary = vil_h.write_document(cid, args.text, int(args.revision))
 					if written.ok:
@@ -1924,7 +1940,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 					out_c["bells_deposited"] = int(bf.get("deposited", 0))
 				if not mat_id.is_empty() and mat_qty > 0:
 					var allow_home_m: bool = (k.get_resident_home_id(cid) == String(cr_home.bound_home_id))
-					var mf: Dictionary = cr_home.renovation.deposit_materials(cid, mat_id, mat_qty, cr_pk, cr_home, k.db, k.clock, allow_home_m)
+					var mat_homes: Variant = k.get_shared_storage_homes(cr_home) if (allow_home_m and k.has_method("get_shared_storage_homes")) else cr_home
+					var mf: Dictionary = cr_home.renovation.deposit_materials(cid, mat_id, mat_qty, cr_pk, mat_homes, k.db, k.clock, allow_home_m)
 					if not bool(mf.get("ok", false)):
 						return mf
 					out_c["material_deposited"] = {"item_id": mat_id, "qty": int(mf.get("deposited", 0))}
@@ -2236,7 +2253,10 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if _is_int_like(rx_sw) and _is_int_like(rz_sw):
 				return isle_kernel.swim_to_for("clover", Vector2i(int(rx_sw), int(rz_sw)), false, "agent")
 			return {"ok": false, "reason": "in_water"}
-		if not allow_harbor_leisure and (isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving()):
+		# Reactions and speech can accompany an autonomous walk without replacing its arrival action.
+		var pc: Variant = isle_kernel.player_controller
+		var along_route: bool = verb in ["say", "react", "emote"] and not pc.player_commanded_move and pc._pending_action.get("kind") == "local_work"
+		if not allow_harbor_leisure and (isle_kernel.hero_life.busy(isle_kernel) or (pc.is_moving() and not along_route)):
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["walk", "move_to"]:
 			if clover_on_harbor_act:
@@ -3522,7 +3542,7 @@ func _exec_craft_diy(cid: String, args: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "station_not_nearby", "required_station": "stove" if st_kind == "cooking" else "workbench"}
 	var pull_home_default := (st_kind == "cooking")
 	var use_home_flag := bool(args.get("use_home_storage", pull_home_default))
-	var use_home: Variant = k.get_resident_home(cid) if use_home_flag else null
+	var use_home: Variant = (k.get_shared_homes_for_materials(cid) if k.has_method("get_shared_homes_for_materials") else k.get_resident_home(cid)) if use_home_flag else null
 	var use_miles: Variant = k.nook_miles if cid == "clover" else null
 	var dt_ck: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 6}
 	var cook_ctx := {
@@ -3547,7 +3567,7 @@ func _exec_craft_diy(cid: String, args: Dictionary) -> Dictionary:
 			}
 			cr = k.diy.cook_freeform(f_spec, pk_c, use_miles, batch_qty, IsleHousekeepingScript.excluded(k, cid), cook_ctx, use_home, cid, cur_dk)
 		else:
-			cr = k.diy.craft_on(recipe_id, pk_c, st_kind, use_miles, batch_qty, IsleHousekeepingScript.excluded(k, cid), cook_ctx, use_home)
+			cr = k.diy.craft_on(recipe_id, pk_c, st_kind, use_miles, batch_qty, IsleHousekeepingScript.excluded(k, cid), cook_ctx, use_home, null, cid)
 		if bool(cr.get("ok", false)):
 			var verb_zh := "做了" if st_kind == "cooking" else "制作"
 			var out_nm := String(cr.get("dish_name", ""))
@@ -3957,7 +3977,8 @@ func _exec_renovation(cid: String, args: Dictionary) -> Dictionary:
 				if iid_m.is_empty() or not _is_int_like(raw_qm) or int(raw_qm) <= 0:
 					return {"ok": false, "reason": "invalid_qty"}
 				var allow_h_src: bool = (k.get_resident_home_id(cid) == target_hid)
-				var dm_r: Dictionary = live_h.renovation.deposit_materials(cid, iid_m, int(raw_qm), pk_cid, live_h, k.db, k.clock, allow_h_src)
+				var dm_homes: Variant = k.get_shared_storage_homes(live_h) if (allow_h_src and k.has_method("get_shared_storage_homes")) else live_h
+				var dm_r: Dictionary = live_h.renovation.deposit_materials(cid, iid_m, int(raw_qm), pk_cid, dm_homes, k.db, k.clock, allow_h_src)
 				if bool(dm_r.get("ok", false)):
 					dm_r["home_id"] = target_hid
 					k.villagers.life.record(k, "renovation_contribute", "为住宅改建投入了材料", {"home_id": target_hid, "item_id": iid_m, "qty": int(dm_r.get("deposited", 0))}, [cid])
@@ -4069,14 +4090,14 @@ func _exec_store_item(cid: String, args: Dictionary) -> Dictionary:
 			var p_it: Dictionary = res_pk.get_slot(slot_idx)
 			if not p_it.is_empty() and Living.Life.protected(p_it):
 				return {"ok": false, "reason": "protected"}
-			return live_h.deposit_from_pocket(slot_idx, res_pk, k.db)
+			return live_h.deposit_from_pocket(slot_idx, res_pk, k.db, cid)
 		if mode == "withdraw":
 			return live_h.withdraw_to_pocket(slot_idx, qty, res_pk, k.db)
 		if mode == "fridge_deposit":
 			var pf_it: Dictionary = res_pk.get_slot(slot_idx)
 			if not pf_it.is_empty() and Living.Life.protected(pf_it):
 				return {"ok": false, "reason": "protected"}
-			return live_h.deposit_to_fridge(slot_idx, res_pk, k.db)
+			return live_h.deposit_to_fridge(slot_idx, res_pk, k.db, cid)
 		if mode == "fridge_withdraw":
 			return live_h.withdraw_from_fridge(slot_idx, qty, res_pk, k.db)
 		return {"ok": false, "reason": "invalid_mode"}

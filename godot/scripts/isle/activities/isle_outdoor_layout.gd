@@ -118,6 +118,10 @@ static func stow(tm, pk, home, db, entry: Dictionary) -> Dictionary:
 		var md: Dictionary = p.get("meta", {}).duplicate(true)
 		var variant := String(p.get("variant", ""))
 		clear_surface(md)
+		md.erase("sale")
+		md.erase("stall")
+		md.erase("for_sale")
+		md.erase("sale_price")
 		var reason := ""
 		if locked(p):
 			reason = "请先解锁物件"

@@ -14,6 +14,7 @@ const IsleResidentBodyScript = preload("res://scripts/isle/core/isle_resident_bo
 const IsleResidentStateScript = preload("res://scripts/isle/core/isle_resident_state.gd")
 const IsleResidentsStoreScript = preload("res://scripts/isle/core/isle_residents_store.gd")
 const IsleHomesStoreScript = preload("res://scripts/isle/core/isle_homes_store.gd")
+const IslePlayerCommerceScript = preload("res://scripts/isle/facilities/isle_player_commerce.gd")
 const IsleHousingServiceScript = preload("res://scripts/isle/core/isle_housing.gd")
 const IsleIndoorWorldScript = preload("res://scripts/isle/core/isle_indoor_world.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
@@ -151,6 +152,7 @@ const IsleStarlightScript = preload("res://scripts/isle/meta/isle_starlight.gd")
 const IsleIslandEvalScript = preload("res://scripts/isle/meta/isle_island_eval.gd")
 const Strokes = preload("res://scripts/isle/activities/isle_terraform_strokes.gd")
 const BuildMaterials = preload("res://scripts/isle/activities/isle_build_materials.gd")
+const IsleHomesteadStorageScript = preload("res://scripts/isle/facilities/isle_homestead_storage.gd")
 const IsleTerraformingScript = preload("res://scripts/isle/activities/isle_terraforming.gd")
 const IsleFlowerGeneticsScript = preload("res://scripts/isle/activities/isle_flower_genetics.gd")
 const IsleFarmingScript = preload("res://scripts/isle/activities/isle_farming.gd")
@@ -330,6 +332,9 @@ var player_actor: ValleyResidentActor = null
 ## Who the camera/HUD is currently framing. "" = free camera, nobody followed.
 var view_cid: String = "clover"
 ## Who the player is currently controlling. "" = hands-off; world clicks never move anyone.
+var _resident_team := preload("res://scripts/isle/agents/isle_resident_team.gd").new()
+var personal_life := preload("res://scripts/isle/agents/isle_personal_life.gd").new()
+var island_tourists := preload("res://scripts/isle/agents/isle_island_tourists.gd").new()
 var controlled_cid: String = "clover"
 ## Phase 5B: pinned traveling resident during Harbor / Guest Island Visit ("" on main island). Pure runtime.
 var traveling_cid: String = ""
@@ -342,6 +347,7 @@ var _stay_behind_actors: Dictionary = {} # cid -> ValleyResidentActor (hidden ma
 ## so switching away and switching back STILL invalidates stale delayed UI callbacks!
 var control_switch_seq: int = 0
 var _non_hero_body_last_utc: int = -1
+var _non_hero_body_accum_s: float = 0.0
 ## cid -> {char_id, location, active_execution_id, execution_seq, seat_uid, walk_*, recent_outcomes}
 var _resident_runtimes: Dictionary = {}
 ## Monotonic scene epoch bumped on every outdoor map switch (main / Mystery Tour / Harbor / Home Visit).
@@ -1850,6 +1856,7 @@ func advance_non_hero_bodies(seconds: float, loading: bool = false) -> Dictionar
 	if residents == null:
 		return {"ok": true, "advanced": 0}
 	var eff_sec := maxf(0.0, seconds)
+	_non_hero_body_accum_s += eff_sec
 	var main_clk: Variant = get_main_module("clock")
 	if main_clk == null:
 		main_clk = clock
@@ -1857,8 +1864,14 @@ func advance_non_hero_bodies(seconds: float, loading: bool = false) -> Dictionar
 		var now_utc := int(main_clk.get_effective_utc_sec())
 		if _non_hero_body_last_utc > 0 and now_utc > _non_hero_body_last_utc:
 			var clk_dt := float(now_utc - _non_hero_body_last_utc)
-			if clk_dt > eff_sec and clk_dt <= 86400.0:
-				eff_sec = clk_dt
+			var unaccounted := clk_dt - _non_hero_body_accum_s
+			if unaccounted >= 1.5 and clk_dt <= 86400.0:
+				eff_sec += unaccounted
+				_non_hero_body_accum_s = 0.0
+			else:
+				_non_hero_body_accum_s = maxf(0.0, _non_hero_body_accum_s - clk_dt)
+		elif _non_hero_body_last_utc > 0 and now_utc < _non_hero_body_last_utc:
+			_non_hero_body_accum_s = 0.0
 		_non_hero_body_last_utc = now_utc
 	var advanced := 0
 	for rcid in residents.list_resident_ids():
@@ -2123,9 +2136,69 @@ func can_actor_manage_home(actor_cid: String, target_home_id: String) -> bool:
 		hid = IsleHomesStoreScript.HERO_HOME_ID
 	if get_resident_home_id(key) == hid:
 		return true
-	if key == "clover" and get_home_residents(hid).is_empty():
+	if is_playable_resident(key) and get_home_residents(hid).is_empty():
 		return true
 	return false
+
+
+func can_actor_access_shared_storage(actor_cid: String = "") -> bool:
+	if is_away_from_main_island() or is_visiting_home() or (session != null and session.is_ephemeral_scene):
+		return false
+	var key := actor_cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = controlled_cid.strip_edges().to_lower()
+	if key == "player":
+		key = "clover"
+	if key.is_empty():
+		return false
+	return is_playable_resident(key)
+
+
+func _require_shared_storage_control() -> String:
+	var ctl := controlled_cid.strip_edges().to_lower()
+	if ctl.is_empty():
+		if ui_root != null:
+			ui_root.show_toast("请先切回操控居民")
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return ""
+	if not can_actor_access_shared_storage(ctl):
+		if ui_root != null:
+			ui_root.show_toast("当前无法使用家园共享储物")
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return ""
+	return ctl
+
+
+func get_shared_storage_homes(preferred_home: IsleHomeScript = null) -> Array:
+	if is_away_from_main_island() or is_visiting_home() or (session != null and session.is_ephemeral_scene):
+		return []
+	var pref := preferred_home if preferred_home != null else _resolve_ui_managed_home()
+	return IsleHomesteadStorageScript.collect_player_homes(homes, pref)
+
+
+func get_shared_homes_for_materials(actor_cid: String = "") -> Array:
+	## Collects the actor's own home (if a player_home, even at stage 0 tent) first,
+	## followed by all other stage >= 1 player homes on the main island.
+	## Returns [] when away from main island or visiting a guest home.
+	if is_away_from_main_island() or is_visiting_home() or (session != null and session.is_ephemeral_scene):
+		return []
+	var key := actor_cid.strip_edges().to_lower()
+	if key.is_empty() or key == "player":
+		key = controlled_cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	var out: Array = []
+	var own_h := get_resident_home(key)
+	if own_h != null:
+		out.append(own_h)
+	if homes != null:
+		for hid in homes.list_player_home_ids():
+			var h := homes.get_home(hid)
+			if h != null and h.stage >= 1 and not out.has(h):
+				out.append(h)
+	elif home != null and home.stage >= 1 and not out.has(home):
+		out.append(home)
+	return out
 
 
 func _resolve_ui_managed_home() -> IsleHomeScript:
@@ -2351,6 +2424,8 @@ func _finish_travel_return_placement(spawn_c: Vector2i) -> void:
 
 
 func _prepare_resident_for_island_departure(depart_cid: String) -> void:
+	if island_tourists != null:
+		island_tourists.reset_runtime(self)
 	var key := depart_cid.strip_edges().to_lower()
 	if key.is_empty() or key == "clover":
 		_prepare_clover_for_island_departure()
@@ -2768,6 +2843,7 @@ func cancel_resident_cast(cid: String) -> void:
 		key = "clover"
 	if fishing != null:
 		fishing.cancel_cast_for(key)
+	_resident_team.on_end_cast(self, key)
 	var ang: Dictionary = _resident_angling.get(key, {}) as Dictionary
 	_resident_angling.erase(key)
 	if key != "clover":
@@ -2920,10 +2996,11 @@ func execute_resident_cast_line(
 		if is_trav and is_multiplayer_active() and _harbor_net != null:
 			var wg_cl = _harbor_peers_script().world_to_grid(bpos)
 			harbor_net.send_fish("cast", wg_cl.x, wg_cl.y)
-		if world_props != null:
-			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
-		if ui_root != null:
-			ui_root.refresh_all_views()
+		_resident_team.on_cast_line(self, key, water)
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+	if ui_root != null:
+		ui_root.refresh_all_views()
 	return res
 
 
@@ -3038,10 +3115,11 @@ func execute_resident_reel_in(
 				v_badge,
 				v_id
 			)
-		if world_props != null:
-			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
-		if ui_root != null:
-			ui_root.refresh_all_views()
+	_resident_team.on_end_cast(self, key)
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+	if ui_root != null:
+		ui_root.refresh_all_views()
 	return res
 
 
@@ -3272,6 +3350,7 @@ func execute_resident_pickup(
 	, request_id, request_args, false)
 	trees.tile_map = prev_tm
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
+		_resident_team.on_pickup(self, key, cell, pre_gkind)
 		var pk_iid := String(res.get("item_id", ""))
 		var is_pluck := (pk_iid == "weed" or pk_iid == "weed_clump" or pk_iid.begins_with("flower_") or pre_gkind in ["weed", "flower"])
 		var live_act := get_resident_actor(key)
@@ -3632,6 +3711,7 @@ func _on_session_world_imported() -> void:
 	if _housing != null:
 		_housing.reset_runtime()
 	_non_hero_body_last_utc = int(clock.get_effective_utc_sec()) if clock != null else -1
+	_non_hero_body_accum_s = 0.0
 	_terraform_cells.clear()
 	_terraform_acres.clear()
 	_cancel_fell_tree_sequence()
@@ -3675,6 +3755,10 @@ func _on_session_world_imported() -> void:
 		_partner_stroll.call("reset_runtime", self)
 	if _partner_small_talk != null:
 		_partner_small_talk.call("reset_runtime")
+	if personal_life != null:
+		personal_life.reset_runtime()
+	if island_tourists != null:
+		island_tourists.reset_runtime(self)
 	_sync_exhibition_season_runtime()
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
@@ -4007,6 +4091,8 @@ func mount_scene_landmarks() -> Dictionary:
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db, init_season, init_sakura)
 	world_props._homes_ref = homes
+	if world_props.has_method("set_indoor_world_ref"):
+		world_props.set_indoor_world_ref(indoor_world)
 	if tile_map != null:
 		tile_map.rebuild_rooftop_surfaces(homes)
 	world_props.camera_anchors_ready.connect(_apply_fauna_and_water_anchors)
@@ -4929,6 +5015,18 @@ func recenter_camera_on_resident(toggle_follow: bool = false, fly: bool = false)
 		interior_stage.call("set_outdoor_follow_override", bool(camera_rig.follow_actor))
 
 
+func resident_helper_cid() -> String:
+	return _resident_team.current(self)
+
+
+func request_resident_help(cid: String) -> Dictionary:
+	return _resident_team.request(self, cid)
+
+
+func end_resident_help() -> void:
+	_resident_team.finish(self)
+
+
 func take_player_control(cid: String) -> Dictionary:
 	## Player explicitly takes control of one resident. An in-flight route / activity is NOT cancelled
 	## until the player actually issues a new command; the previous resident keeps walking.
@@ -4945,12 +5043,9 @@ func take_player_control(cid: String) -> Dictionary:
 	if player_controller == null or autonomy == null:
 		return {"ok": false, "reason": "not_ready"}
 	var prev := controlled_cid
-	if prev != key and not prev.is_empty() and _player_control_claims.has(prev):
-		var prev_gen := int(_player_control_claims.get(prev, -1))
-		_player_control_claims.erase(prev)
-		var hr_p := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
-		var dk_p := clock.get_current_day_key() if clock != null else 0
-		autonomy.release(prev, "player", prev_gen, hr_p, dk_p, session.world_seed, tile_map, "", PLAYER_CONTROL_HOLD_ID)
+	var want_handover := (prev != key) and _resident_team.can_handover(self, prev, key)
+	if prev != key and not want_handover:
+		end_resident_help()
 	var gen := -1
 	if not (_player_control_claims.has(key) and autonomy.has_player_hold(key, PLAYER_CONTROL_HOLD_ID)):
 		var cr := autonomy.claim(key, "player", "", PLAYER_CONTROL_HOLD_ID)
@@ -4958,6 +5053,14 @@ func take_player_control(cid: String) -> Dictionary:
 		_player_control_claims[key] = gen
 	else:
 		gen = int(_player_control_claims[key])
+	if want_handover:
+		_resident_team.handover_leader(self, prev, key)
+	if prev != key and not prev.is_empty() and _player_control_claims.has(prev):
+		var prev_gen := int(_player_control_claims.get(prev, -1))
+		_player_control_claims.erase(prev)
+		var hr_p := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
+		var dk_p := clock.get_current_day_key() if clock != null else 0
+		autonomy.release(prev, "player", prev_gen, hr_p, dk_p, session.world_seed, tile_map, "", PLAYER_CONTROL_HOLD_ID)
 	controlled_cid = key
 	if prev != key:
 		control_switch_seq += 1
@@ -5005,6 +5108,7 @@ func release_player_control() -> Dictionary:
 	var prev := controlled_cid
 	if prev.is_empty() or autonomy == null:
 		return {"ok": true, "controlled_cid": "", "released": ""}
+	end_resident_help()
 	var gen := int(_player_control_claims.get(prev, -1))
 	_player_control_claims.erase(prev)
 	var hr := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
@@ -5208,7 +5312,9 @@ func command_resident_walk(cid: String, world_pt: Vector3, run_fast: bool = fals
 		## own seat / cabin lifecycle, so delegating an autonomous route must be side-effect free
 		## on the autonomy plan (it must never "stand the walker up" mid-plan).
 		if src != "autonomy" and autonomy != null:
-			autonomy.stand_up_resident_if_seated(key, act, world_props, _active_outdoor_map_for(key))
+			var stood_nh := autonomy.stand_up_resident_if_seated(key, act, world_props, _active_outdoor_map_for(key))
+			if stood_nh:
+				_resident_team.on_leader_stand(self, key)
 	else:
 		_stand_up_if_seated(false)
 		act = player_actor
@@ -5714,6 +5820,13 @@ func _on_resident_action_arrived(cid: String, act: Dictionary) -> void:
 	## The mover emits the terminal `done` event right after this delivery.
 	if not _is_valid_resident_execution(cid, act):
 		return
+	var ak_disp := String(act.get("kind", ""))
+	if ak_disp.begins_with("team_"):
+		_resident_team.arrive(self, cid, act)
+		return
+	if ak_disp == "personal_duty":
+		personal_life.on_duty_arrived(self, cid, act)
+		return
 	if cid.strip_edges().to_lower() == "clover":
 		_on_pending_action_arrived(act)
 	else:
@@ -5723,6 +5836,12 @@ func _on_resident_action_arrived(cid: String, act: Dictionary) -> void:
 func _on_resident_action_aborted(cid: String, act: Dictionary, reason: String) -> void:
 	## Mover-delivered abort. The exact same validation as arrival applies (uniform for ALL residents).
 	if not _is_valid_resident_execution(cid, act):
+		return
+	var ak_ab := String(act.get("kind", ""))
+	if ak_ab.begins_with("team_"):
+		return
+	if ak_ab == "personal_duty":
+		personal_life.on_duty_aborted(cid, act)
 		return
 	var key := cid.strip_edges().to_lower()
 	if key != "clover":
@@ -5905,7 +6024,8 @@ func _on_partner_world_clicked(screen_pos: Vector2, hit: Dictionary, force_menu:
 		if in_acts.is_empty():
 			return
 		var in_k0 := String(in_acts[0].get("kind", ""))
-		if in_acts.size() == 1 or in_k0 == "walk":
+		var in_need_menu := bool(in_acts[0].get("confirm_menu", false))
+		if (in_acts.size() == 1 and not in_need_menu) or in_k0 == "walk":
 			_dispatch_partner_indoor_action(ctl_cid, in_acts[0])
 		elif ui_root != null:
 			_show_world_menu(screen_pos, in_acts)
@@ -5944,8 +6064,12 @@ func _on_partner_world_clicked(screen_pos: Vector2, hit: Dictionary, force_menu:
 		_show_world_menu(screen_pos, acts)
 		return
 	var is_own_home_hub := (k0 == "home_hub" and String(act0.get("home_id", "")).strip_edges() == get_resident_home_id(ctl_cid))
-	if is_own_home_hub and acts.size() >= 2 and ui_root != null:
+	var partner_need_menu := bool(act0.get("confirm_menu", false)) or (acts.size() >= 2 and k0 in ["commerce_buy_item", "commerce_price_item", "commerce_unlist_item", "commerce_config_stall", "open_home_venue"])
+	if (is_own_home_hub and acts.size() >= 2 or partner_need_menu) and ui_root != null:
 		_show_world_menu(screen_pos, acts)
+		return
+	if k0 in ["commerce_price_item", "commerce_unlist_item", "commerce_config_stall"]:
+		_execute_commerce_action(ctl_cid, act0)
 		return
 	if k0 == "walk":
 		var wp0: Vector3 = act0.get("stand_pos", dst) as Vector3
@@ -5972,7 +6096,7 @@ func _on_partner_world_clicked(screen_pos: Vector2, hit: Dictionary, force_menu:
 		if not bool(res_ex.get("ok", false)) and ui_root != null:
 			ui_root.show_toast("请靠近沙滩再上岸")
 		return
-	if k0 in ["pickup", "partner_cabin_counter", "chop_tree", "hit_rock", "open_diy", "cast_line", "enter_water", "home_hub", "open_home_storage", "open_home_upgrade", "enter_shop_t1", "enter_shop_t2", "enter_tailor_shop", "enter_cafe_shop", "visit_villager_house"]:
+	if k0 in ["pickup", "shake_fruit", "partner_cabin_counter", "chop_tree", "hit_rock", "open_diy", "cast_line", "enter_water", "home_hub", "open_home_storage", "open_fridge", "open_home_upgrade", "open_home_venue", "commerce_buy_item", "enter_shop_t1", "enter_shop_t2", "enter_tailor_shop", "enter_cafe_shop", "visit_villager_house"]:
 		var wp_act: Vector3 = act0.get("stand_pos", dst) as Vector3
 		var run_act := Vector2(wp_act.x - partner_act.current_anchor_pos.x, wp_act.z - partner_act.current_anchor_pos.z).length() >= 9.0
 		var disp_act := act0.duplicate(true)
@@ -6006,6 +6130,7 @@ func _build_partner_indoor_furniture_actions(cid: String, fent: Dictionary, seat
 	var is_ph_click := IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))
 	var stage_hid := get_active_stage_home_id()
 	var can_manage := is_ph_click and can_actor_manage_home(cid, stage_hid)
+	var can_shared_store := is_ph_click and can_actor_access_shared_storage(cid)
 	var stand_i: Vector3 = from_p if fast_nearby else _indoor_furniture_approach(fent, from_p)
 	if db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "actor_cid": cid, "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
@@ -6026,11 +6151,13 @@ func _build_partner_indoor_furniture_actions(cid: String, fent: Dictionary, seat
 		actions.append({"kind": "open_diy", "actor_cid": cid, "station_mode": "stove", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
 		actions.append({"kind": "indoor_furniture", "actor_cid": cid, "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "fridge"):
-		if can_manage:
+		if can_shared_store:
 			actions.append({"kind": "open_fridge", "actor_cid": cid, "home_id": stage_hid, "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
-	elif is_ph_click and can_manage and _is_storage_furniture(fiid):
+	elif is_ph_click and can_shared_store and _is_storage_furniture(fiid):
 		actions.append({"kind": "open_home_storage", "actor_cid": cid, "home_id": stage_hid, "label": "打开储物", "icon": "package", "stand_pos": stand_i, "face_pos": fpos})
-	elif actions.is_empty() and not db.item_has_tag(fiid, "seat"):
+	if is_ph_click:
+		_append_indoor_commerce_actions(actions, cid, stage_hid, String(interior_stage.room_id), fent, stand_i, fpos)
+	if actions.is_empty() and not db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "actor_cid": cid, "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname, "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	if bool(interior_stage.current_spec.get("editable", false)) and can_manage:
 		actions.append({"kind": "open_decor_mode", "actor_cid": cid, "label": "布置房间", "icon": "house_edit", "immediate": true})
@@ -6067,14 +6194,14 @@ func _dispatch_partner_indoor_action(cid: String, act: Dictionary) -> void:
 		if not bool(wr_in.get("ok", false)) and ui_root != null:
 			ui_root.show_toast("走不过去")
 		return
-	if bool(act.get("immediate", false)) or k in ["open_decor_mode", "open_home_upgrade", "toggle_window_curtain", "indoor_stow_uid"]:
+	if bool(act.get("immediate", false)) or k in ["open_decor_mode", "open_home_upgrade", "open_home_venue", "toggle_window_curtain", "indoor_stow_uid", "commerce_price_item", "commerce_unlist_item"]:
 		_execute_partner_indoor_action(key, act)
 		return
 	var r_act := get_resident_actor(key)
 	var cur_p := r_act.current_anchor_pos if (r_act != null and is_instance_valid(r_act)) else ((indoor_world.get_presence(key) as Dictionary).get("local_pos", Vector3.ZERO) as Vector3)
 	var stand_p: Vector3 = act.get("stand_pos", cur_p) as Vector3
 	var d_sp := Vector2(stand_p.x - cur_p.x, stand_p.z - cur_p.z).length()
-	if d_sp <= 2.25 or k in ["indoor_furniture", "exit_interior", "switch_room", "open_home_storage", "open_fridge", "open_diy"]:
+	if d_sp <= 2.25 or k in ["indoor_furniture", "exit_interior", "switch_room", "open_home_storage", "open_fridge", "open_diy", "commerce_buy_item"]:
 		_execute_partner_indoor_action(key, act)
 		return
 	var w_pend := indoor_world.walk_to_for(self, key, stand_p, {"kind": "partner_indoor_action", "act": act.duplicate(true)})
@@ -6126,6 +6253,13 @@ func _execute_partner_indoor_action(cid: String, act: Dictionary) -> void:
 	if k == "open_home_upgrade":
 		if ui_root != null:
 			ui_root.open_renovation("structure", String(act.get("home_id", stage_hid)))
+		return
+	if k == "open_home_venue":
+		if ui_root != null:
+			ui_root.open_renovation_modal("venue", String(act.get("home_id", stage_hid)))
+		return
+	if k in ["commerce_price_item", "commerce_unlist_item", "commerce_buy_item"]:
+		_execute_commerce_action(key, act)
 		return
 	if k == "open_diy":
 		if ui_root != null:
@@ -6313,6 +6447,8 @@ func _resolve_partner_world_actions(hit: Dictionary, for_cid: String = "starter_
 				"face_pos": gpos,
 				"reach_m": 0.95,
 			})
+			if gk == "ground_item" and gp.get("meta") is Dictionary and (gp["meta"] as Dictionary).has("sale"):
+				_append_outdoor_commerce_actions(actions, cid, amap, gp, gpos, gpos)
 			return actions
 	# 4. Player homes (R2-P1-1: any controlled resident can click-enter built player homes & manage their own home!)
 	if not is_away_from_main_island() and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
@@ -6343,6 +6479,7 @@ func _resolve_partner_world_actions(hit: Dictionary, for_cid: String = "starter_
 				if can_actor_manage_home(cid, ph_id) and h_stage >= 1:
 					actions.append({"kind": "open_home_storage", "actor_cid": cid, "home_id": ph_id, "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h, "reach_m": 1.35})
 					actions.append({"kind": "open_home_upgrade", "actor_cid": cid, "home_id": ph_id, "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h, "reach_m": 1.35})
+					actions.append({"kind": "open_home_venue", "actor_cid": cid, "home_id": ph_id, "label": "场所挂牌", "icon": "shop", "stand_pos": door_w, "face_pos": face_h, "reach_m": 1.35, "no_double_click": true})
 				return actions
 	# 4b. Partner Cabin counter (sell / catalog for controlled resident's own pockets & wallet) & Street Buildings.
 	var vol_p_b: Dictionary = _pick_outdoor_volume_target(ro, rd, amap, false, cell) if (has_ray and not is_away_from_main_island()) else {}
@@ -6399,29 +6536,55 @@ func _resolve_partner_world_actions(hit: Dictionary, for_cid: String = "starter_
 						pb_a = amap.cell_center_world(adj_pb.x, adj_pb.y)
 				actions.append({"kind": "plaza_bench_sit", "seat_hint": wp, "label": "坐下", "icon": "chair", "stand_pos": pb_a, "face_pos": pb_wp})
 				return actions
-	# 6. Placements: outdoor seats, DIY workbenches/stoves, trees (with axe), rocks (with shovel/axe).
-	var bp: Dictionary = amap.get_placement_at(cell.x, cell.y)
+	# 6. Placements: outdoor seats, DIY workbenches/stoves, commerce stalls/listings, trees (with axe), rocks (with shovel/axe).
+	var bp: Dictionary = {}
+	if vol_tb == "placement" and amap.placements.has(String(vol_p_b.get("pid", ""))):
+		bp = amap.placements[String(vol_p_b.get("pid", ""))] as Dictionary
+	if bp.is_empty():
+		bp = amap.get_placement_at(cell.x, cell.y)
 	if not bp.is_empty() and db != null:
 		var biid := String(bp.get("item_id", ""))
 		var bkind := String(bp.get("kind", ""))
 		var bpid := String(bp.get("id", ""))
 		var bpos := _placement_center_world(amap, bp)
-		if db.item_has_tag(biid, "seat"):
-			var adj_b := _find_adjacent_walkable_cell(cell, wp)
-			if adj_b.x >= 0:
-				actions.append({"kind": "outdoor_sit", "seat_hint": wp, "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": amap.cell_center_world(adj_b.x, adj_b.y), "face_pos": bpos})
-				return actions
-		if db.item_has_tag(biid, "workbench") or db.item_has_tag(biid, "cooking") or biid == "furn_diy_workbench":
-			var adj_w := _find_adjacent_walkable_cell(cell, from_p)
-			if adj_w.x >= 0:
-				var is_stove := db.item_has_tag(biid, "cooking")
-				actions.append({"kind": "open_diy", "actor_cid": cid, "station_mode": "stove" if is_stove else "workbench", "label": "料理台" if is_stove else "DIY工作台", "icon": "diy_card", "stand_pos": amap.cell_center_world(adj_w.x, adj_w.y), "face_pos": bpos, "reach_m": 1.35})
+		var bp_cell := Vector2i(int(bp.get("cx", cell.x)), int(bp.get("cz", cell.y)))
+		var adj_comm := _find_adjacent_walkable_cell(bp_cell, from_p)
+		var sp_comm := amap.cell_center_world(adj_comm.x, adj_comm.y) if adj_comm.x >= 0 else from_p
+		if bkind in ["furniture", "fence"]:
+			if db.item_has_tag(biid, "seat"):
+				var adj_b := _find_adjacent_walkable_cell(bp_cell, wp)
+				if adj_b.x >= 0:
+					actions.append({"kind": "outdoor_sit", "actor_cid": cid, "seat_hint": wp, "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": amap.cell_center_world(adj_b.x, adj_b.y), "face_pos": bpos})
+			elif db.item_has_tag(biid, "workbench") or db.item_has_tag(biid, "cooking") or biid == "furn_diy_workbench":
+				var adj_w := _find_adjacent_walkable_cell(bp_cell, from_p)
+				if adj_w.x >= 0:
+					var is_stove := db.item_has_tag(biid, "cooking")
+					actions.append({"kind": "open_diy", "actor_cid": cid, "station_mode": "stove" if is_stove else "workbench", "label": "料理台" if is_stove else "DIY工作台", "icon": "diy_card", "stand_pos": amap.cell_center_world(adj_w.x, adj_w.y), "face_pos": bpos, "reach_m": 1.35})
+			elif can_actor_access_shared_storage(cid) and db.item_has_tag(biid, "fridge"):
+				var adj_fr := _find_adjacent_walkable_cell(bp_cell, from_p)
+				if adj_fr.x >= 0:
+					actions.append({"kind": "open_fridge", "actor_cid": cid, "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": amap.cell_center_world(adj_fr.x, adj_fr.y), "face_pos": bpos, "reach_m": 1.35})
+			elif can_actor_access_shared_storage(cid) and _is_storage_furniture(biid):
+				var adj_st := _find_adjacent_walkable_cell(bp_cell, from_p)
+				if adj_st.x >= 0:
+					actions.append({"kind": "open_home_storage", "actor_cid": cid, "label": "打开储物", "icon": "package", "stand_pos": amap.cell_center_world(adj_st.x, adj_st.y), "face_pos": bpos, "reach_m": 1.35})
+			_append_outdoor_commerce_actions(actions, cid, amap, bp, sp_comm, bpos)
+			if not actions.is_empty():
 				return actions
 		if bkind == "rock" and pk_r != null and _find_tool_slot_by_kind_in(pk_r, "shovel", true) >= 0:
 			var adj_rk := _find_adjacent_walkable_cell(cell, from_p)
 			if adj_rk.x >= 0:
 				actions.append({"kind": "hit_rock", "actor_cid": cid, "pid": bpid, "cell": cell, "label": "敲岩石", "icon": "pickaxe", "stand_pos": amap.cell_center_world(adj_rk.x, adj_rk.y), "face_pos": bpos, "reach_m": 1.25})
 				return actions
+		# A ripe fruit tree can be shaken bare-handed by any resident. An equipped
+		# axe still targets wood, keeping a single direct action on the tree.
+		if not is_away_from_main_island() and IsleTreesScript.is_fruit_tree(bp) and int(bp.get("fruit_count", 3)) > 0 and int(bp.get("growth_stage", 4)) >= 4 and trees.can_shake_tree(bpid):
+			var held := IsleToolRingScript.get_equipped_tool_info(pk_r, db)
+			if held.get("tool_kind", "") != "axe":
+				var adj_fruit := _find_adjacent_walkable_cell(cell, from_p)
+				if adj_fruit.x >= 0:
+					actions.append({"kind": "shake_fruit", "actor_cid": cid, "pid": bpid, "cell": cell, "label": "摇树", "icon": "leaf", "stand_pos": amap.cell_center_world(adj_fruit.x, adj_fruit.y), "face_pos": bpos, "reach_m": 1.0})
+					return actions
 		if bkind in ["tree", "hardwood_tree", "cedar_tree", "palm_tree", "fruit_tree", "money_tree"] and pk_r != null and _find_tool_slot_by_kind_in(pk_r, "axe", true) >= 0:
 			var adj_tr := _find_adjacent_walkable_cell(cell, from_p)
 			if adj_tr.x >= 0:
@@ -6518,10 +6681,47 @@ func _execute_partner_world_action(cid: String, act: Dictionary) -> void:
 		if controlled_cid == exec_st and ui_root != null:
 			ui_root.open_home("storage", String(act.get("home_id", "")))
 		return
+	if k == "open_fridge":
+		var exec_fr := String(act.get("actor_cid", cid)).strip_edges().to_lower()
+		if controlled_cid == exec_fr and ui_root != null:
+			ui_root.open_home("fridge", String(act.get("home_id", "")))
+		return
 	if k == "open_home_upgrade":
 		var exec_up := String(act.get("actor_cid", cid)).strip_edges().to_lower()
 		if controlled_cid == exec_up and ui_root != null:
 			ui_root.open_renovation("structure", String(act.get("home_id", "")))
+		return
+	if k == "open_home_venue":
+		var exec_vn := String(act.get("actor_cid", cid)).strip_edges().to_lower()
+		if controlled_cid == exec_vn and ui_root != null:
+			ui_root.open_renovation_modal("venue", String(act.get("home_id", "")))
+		return
+	if k in ["commerce_buy_item", "commerce_price_item", "commerce_unlist_item", "commerce_config_stall"]:
+		var exec_cm := String(act.get("actor_cid", cid)).strip_edges().to_lower()
+		if controlled_cid == exec_cm:
+			_execute_commerce_action(exec_cm, act)
+		return
+	if k == "shake_fruit":
+		if is_away_from_main_island() or _is_resident_indoors(cid) or is_resident_swimming(cid):
+			return
+		var target: Vector2i = act.cell
+		var picked_tree := tile_map.get_placement_at(target.x, target.y)
+		var picker := get_resident_actor(cid)
+		var fruit_pos := tile_map.cell_center_world(target.x, target.y)
+		if picker == null or picker.current_anchor_pos.distance_to(fruit_pos) > 3.5 or picked_tree.get("id", "") != act.pid:
+			return
+		if not IsleTreesScript.is_fruit_tree(picked_tree) or int(picked_tree.get("fruit_count", 3)) <= 0:
+			return
+		var shaken := session.commit_op(cid, "shake_tree", func() -> Dictionary:
+			return trees.shake_tree_at(target.x, target.y, clock.get_current_day_key(), session.world_seed)
+		, "", {}, true)
+		if shaken.get("ok", false):
+			_resident_team.on_drops(self, shaken, cid)
+			play_actor_interaction(picker, "shake_tree", fruit_pos)
+			_play_world_foley("tree_rustle")
+			world_props.play_tree_shake(act.pid)
+			for fruit in shaken.get("spawned", []):
+				world_props.spawn_drop_arc(fruit_pos + Vector3.UP * 2.2, tile_map.cell_center_world(fruit.cx, fruit.cz) + Vector3.UP * 0.2, fruit.item_id)
 		return
 	if k == "pickup":
 		var exec_cid := String(act.get("actor_cid", cid)).strip_edges().to_lower()
@@ -6632,6 +6832,9 @@ func _execute_partner_world_action(cid: String, act: Dictionary) -> void:
 		var ok := autonomy.seat_resident_at_outdoor_socket(cid, p_act, pid, seat, world_props, amap)
 		if ok:
 			_ensure_resident_runtime(cid)["seat_uid"] = String(seat.get("socket_uid", ""))
+			var seat_info_p := seat.duplicate(true)
+			seat_info_p["pid"] = pid
+			_resident_team.on_leader_sit(self, cid, seat_info_p, false)
 		elif ui_root != null:
 			ui_root.show_toast("这个座位已经有人了")
 		return
@@ -6659,6 +6862,7 @@ func _execute_partner_world_action(cid: String, act: Dictionary) -> void:
 		p_act.look_at_curiosity(c_act.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
 		p_act.trigger_greet_hop()
 		p_act.show_pixel_bubble("happy", "", 2.4)
+		_notify_player_interaction("clover", "greet", cid)
 		return
 
 
@@ -6710,6 +6914,14 @@ func _water_partner_garden(cell: Vector2i) -> bool:
 	if tile_map.write_fence or session.read_only or is_away_from_main_island() or autonomy.get_owner("starter_uchi") in ["player", "agent"]:
 		return false
 	var p := tile_map.get_ground_placement_at(cell.x, cell.y)
+	if personal_life != null:
+		var ppid := String(p.get("id", ""))
+		if (
+			personal_life.is_target_claimed_by_other("water:%d,%d" % [cell.x, cell.y], "starter_uchi")
+			or (not ppid.is_empty() and personal_life.is_target_claimed_by_other("crop_water:" + ppid, "starter_uchi"))
+			or (not ppid.is_empty() and personal_life.is_target_claimed_by_other("flower_water:" + ppid, "starter_uchi"))
+		):
+			return false
 	if not autonomy.can_water(p, autonomy.garden_cells(tile_map)):
 		return false
 	var result := session.commit_op("starter_uchi", "water_garden", func() -> Dictionary:
@@ -7115,6 +7327,7 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	ui_root.passport_peer_block_toggled.connect(_on_harbor_peer_block_toggled)
 	ui_root.passport_peer_say_to_requested.connect(_on_harbor_peer_say_to_requested)
 	ui_root.wardrobe_apply_requested.connect(_on_wardrobe_apply)
+	ui_root.wardrobe_lock_toggled.connect(_on_wardrobe_lock_toggled)
 	ui_root.boutique_checkout_requested.connect(_on_boutique_checkout)
 	ui_root.design_saved.connect(_on_design_saved)
 	ui_root.design_wear_requested.connect(_on_design_wear)
@@ -8654,6 +8867,7 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 	if db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
 	var can_manage_stage_h := is_visiting_home() or (not is_ph_click) or can_actor_manage_home("clover", get_active_stage_home_id())
+	var can_shared_store_h := is_visiting_home() or (not is_ph_click) or can_actor_access_shared_storage("clover")
 	if db.gyroids_by_id.has(fiid):
 		for gp in IsleContextMenuScript.build_gyroid_pills({
 			"scope": "indoor",
@@ -8673,7 +8887,7 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
 		actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
-		if is_ph_click and can_manage_stage_h and _is_storage_furniture(fiid):
+		if is_ph_click and can_shared_store_h and _is_storage_furniture(fiid):
 			actions.append({"kind": "open_home_storage", "label": "打开储物", "icon": "package", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "vanity") or db.item_has_tag(fiid, "mirror") or fiid.find("vanity") >= 0 or fiid.find("mirror") >= 0:
 		actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
@@ -8713,11 +8927,15 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
 		actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
 	elif db.item_has_tag(fiid, "fridge"):
-		if can_manage_stage_h:
+		if can_shared_store_h:
 			actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
-	elif is_ph_click and can_manage_stage_h and _is_storage_furniture(fiid):
+	elif is_ph_click and can_shared_store_h and _is_storage_furniture(fiid):
 		actions.append({"kind": "open_home_storage", "label": "打开储物", "icon": "package", "stand_pos": stand_i, "face_pos": fpos})
-	elif actions.is_empty() and not db.item_has_tag(fiid, "seat"):
+	if is_ph_click:
+		var stage_hid_c := get_active_stage_home_id()
+		var ctl_in_c := controlled_cid.strip_edges().to_lower() if not controlled_cid.is_empty() else "clover"
+		_append_indoor_commerce_actions(actions, ctl_in_c, stage_hid_c, String(interior_stage.room_id), fent, stand_i, fpos)
+	if actions.is_empty() and not db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname, "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	if bool(interior_stage.current_spec.get("editable", false)):
 		var can_open_decor := can_manage_stage_h and ((not is_visiting_home()) or (home_visit != null and home_visit.ready and home_visit.tier == "full"))
@@ -8928,6 +9146,8 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 		var nm := db.get_item_name(String(gp.get("item_id", "")))
 		var pick_pfx := "采" if gk == "lake_forage" else "拾"
 		actions.append({"kind": "pickup", "actor_cid": "clover", "expected_pid": String(gp.get("id", "")), "cell": cell, "label": "%s·%s" % [pick_pfx, nm], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
+		if gk == "ground_item" and gp.get("meta") is Dictionary and (gp["meta"] as Dictionary).has("sale"):
+			_append_outdoor_commerce_actions(actions, "clover", amap, gp, gpos, gpos)
 	elif gk == "comm_part":
 		if _is_tool_equipped("shovel"):
 			var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -9187,6 +9407,7 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 					actions.append({"kind": "sign_design", "pid": bpid, "label": "换图案", "icon": "leaf", "immediate": true})
 				if biid == "furn_moss_stone_well":
 					actions.append({"kind": "draw_well", "pid": bpid, "label": "摇辘轳提水", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+				_append_outdoor_commerce_actions(actions, "clover", amap, bp, sp_b, bpos)
 				actions.append({"kind": "outdoor_workbench", "label": "装修工作台", "icon": "hammer", "immediate": true})
 				if not (is_home_multiplayer() and home_visit != null and home_visit.ops.is_outdoor_group_in_use_for_host(amap, bpid)):
 					actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
@@ -9657,6 +9878,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 					if can_clover_mgr and h_stage >= 1:
 						actions.append({"kind": "open_home_storage", "home_id": ph_id, "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
 						actions.append({"kind": "open_home_upgrade", "home_id": ph_id, "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+						actions.append({"kind": "open_home_venue", "actor_cid": "clover", "home_id": ph_id, "label": "场所挂牌", "icon": "shop", "stand_pos": door_w, "face_pos": face_h, "reach_m": 1.35, "no_double_click": true})
 					if h_stage >= 1 and amap.has_rooftop_surface(tc.x, tc.y):
 						var rt_h_pid := String(amap.get_rooftop_surface(tc.x, tc.y).get("pid", String(pt_pl.get("id", ""))))
 						actions.append({"kind": "rooftop_ascend", "pid": rt_h_pid, "label": "登上天台", "icon": "roof", "immediate": true})
@@ -9945,7 +10167,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		if _terraform_hover_cell.x >= 0:
 			_update_brush(hit, false)
 		return
-	if over_tf_bar or ui_root.is_harbor_overlay_hit(screen_pos):
+	if over_tf_bar or ui_root.is_resident_rail_hit(screen_pos) or ui_root.is_harbor_overlay_hit(screen_pos):
 		ui_root.set_world_hover(screen_pos, "", "")
 		return
 	if controlled_cid.is_empty():
@@ -10066,6 +10288,8 @@ func _update_voxel_brush(hit: Dictionary, pressed: bool) -> void:
 
 
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
+	if ui_root != null and ui_root.is_resident_rail_hit(screen_pos):
+		return
 	if terraforming != null and terraforming.helmet_on:
 		if ui_root == null or not (ui_root.handle_terraforming_bar_click(screen_pos) or ui_root.is_harbor_overlay_hit(screen_pos) or ui_root.is_pentatonic_bar_hit(screen_pos)):
 			_update_brush(hit, true)
@@ -10166,7 +10390,7 @@ func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		return
 	if ui_root == null:
 		return
-	if ui_root.is_harbor_overlay_hit(screen_pos):
+	if ui_root.is_resident_rail_hit(screen_pos) or ui_root.is_harbor_overlay_hit(screen_pos):
 		return
 	if controlled_cid.is_empty():
 		## Hands-off: a right-click never opens a menu that could silently dispatch to Clover.
@@ -10222,7 +10446,8 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		var in_kind_d := k_d in [
 			"indoor_furniture", "exit_interior", "switch_room", "indoor_stow_uid",
 			"open_decor_mode", "toggle_window_curtain", "open_fridge",
-			"open_home_storage", "open_home_upgrade", "open_diy", "walk", "wake_from_rest",
+			"open_home_storage", "open_home_upgrade", "open_home_venue", "open_diy", "walk", "wake_from_rest",
+			"commerce_buy_item", "commerce_price_item", "commerce_unlist_item",
 		]
 		if is_interior_active() or bool(act.get("indoor", false)):
 			if in_kind_d:
@@ -10233,11 +10458,20 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 			if ui_root != null:
 				ui_root.refresh_all_views()
 			return
+		elif k_d in ["commerce_price_item", "commerce_unlist_item", "commerce_config_stall"]:
+			_execute_commerce_action(ctl_d, act)
+			return
 		elif k_d == "remodel_street_facade":
 			if ui_root != null and not is_away_from_main_island() and not is_visiting_home():
 				ui_root.open_street_facade_remodel(String(act.get("pid", "")))
 			return
-		elif k_d in ["home_hub", "open_home_storage", "open_home_upgrade", "partner_cabin_counter", "enter_shop_t1", "enter_shop_t2", "enter_tailor_shop", "enter_cafe_shop", "visit_villager_house"]:
+		elif k_d == "plaza_bench_sit" or k_d == "outdoor_sit":
+			var amap_ds := _active_outdoor_map_for(ctl_d)
+			var res_ds := _command_partner_sit(act, amap_ds, ctl_d)
+			if not bool(res_ds.get("ok", false)) and ui_root != null:
+				ui_root.show_toast(String(res_ds.get("toast", "暂不可由%s执行" % get_resident_display_name(ctl_d))))
+			return
+		elif k_d in ["home_hub", "open_home_storage", "open_fridge", "open_diy", "open_home_upgrade", "open_home_venue", "commerce_buy_item", "partner_cabin_counter", "enter_shop_t1", "enter_shop_t2", "enter_tailor_shop", "enter_cafe_shop", "visit_villager_house"]:
 			var p_act_d := get_resident_actor(ctl_d)
 			var wp_d: Vector3 = act.get("stand_pos", p_act_d.current_anchor_pos if p_act_d != null else Vector3.ZERO) as Vector3
 			var run_d := p_act_d != null and Vector2(wp_d.x - p_act_d.current_anchor_pos.x, wp_d.z - p_act_d.current_anchor_pos.z).length() >= 9.0
@@ -10588,6 +10822,7 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
 			_partner_stroll.call("notify_rod_cast", self, cast_cid, bpos_rc)
+		_resident_team.on_cast_line(self, cast_cid, wc)
 	else:
 		player_actor.set_fishing_motion_phase("ended")
 
@@ -10971,6 +11206,15 @@ func _execute_world_action(act: Dictionary) -> void:
 	if k == "open_home_upgrade":
 		ui_root.open_renovation("structure", String(act.get("home_id", "")))
 		return
+	if k == "open_home_venue":
+		ui_root.open_renovation_modal("venue", String(act.get("home_id", "")))
+		return
+	if k in ["commerce_price_item", "commerce_unlist_item", "commerce_config_stall", "commerce_buy_item"]:
+		var act_c_cid := String(act.get("actor_cid", controlled_cid)).strip_edges().to_lower()
+		if act_c_cid.is_empty():
+			act_c_cid = "clover"
+		_execute_commerce_action(act_c_cid, act)
+		return
 	if k == "switch_room":
 		if not is_active_actor_on_stage():
 			return
@@ -11119,6 +11363,7 @@ func _bind_autonomy_callbacks() -> void:
 func _process(delta: float) -> void:
 	if not _is_booted:
 		return
+	_resident_team.tick(self, delta)
 	home_visit.tick(delta)
 	_live_time_s += delta
 	if _building_place_mode.has("footprint") and not player_controller.building_site_visible(_building_place_mode.footprint):
@@ -11134,12 +11379,14 @@ func _process(delta: float) -> void:
 	_tick_pomodoro_focus(delta)
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
-	if not is_visiting_home() and not (is_on_harbor() and get_traveler_cid() != "clover"):
+	var _hero_life_runs := not is_visiting_home() and not (is_on_harbor() and get_traveler_cid() != "clover")
+	if _hero_life_runs:
 		hero_life.tick(self, delta)
 	if not _startup_select_mode and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-		# Phase 5B: keep main-island indoor simulation & stay-behind resident bodies advancing during travel!
+		# Phase 5B: keep main-island indoor simulation & stay-behind resident bodies advancing during travel
+		# (strictly single-source: only step here when hero_life.tick is NOT running this frame!).
 		indoor_world.tick(self, delta)
-		if is_on_harbor() or is_visiting_home():
+		if is_visiting_home() or (is_on_harbor() and get_traveler_cid() != "clover"):
 			advance_non_hero_bodies(delta, false)
 		if companion_moment != null:
 			companion_moment.tick(self, delta)
@@ -11147,6 +11394,10 @@ func _process(delta: float) -> void:
 			duo_micro_events.tick(self, delta, _build_duo_env_ctx())
 		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
 			_partner_stroll.call("tick", self, delta)
+		if personal_life != null and not is_away_from_main_island():
+			personal_life.tick(self, delta)
+		if island_tourists != null:
+			island_tourists.tick(self, delta)
 	var blocked := ui_root != null and ui_root.is_input_blocked()
 	var pet_active := is_desktop_pet_active()
 	var framing_only := (not pet_active) and ui_root != null and ui_root.is_camera_framing_mode()
@@ -11426,7 +11677,7 @@ func _on_nearby_entry_selected(index: int, anchor_screen_pos: Vector2) -> void:
 		var out_allowed := not acts_out_chk.is_empty()
 		for av_o in acts_out_chk:
 			var ak_o := String((av_o as Dictionary).get("kind", "")) if av_o is Dictionary else ""
-			if ak_o not in ["home_hub", "open_home_storage", "open_home_upgrade", "wake_from_rest"]:
+			if ak_o not in ["home_hub", "open_home_storage", "open_home_upgrade", "open_home_venue", "wake_from_rest"]:
 				out_allowed = false
 				break
 		if not out_allowed:
@@ -11566,6 +11817,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 				if can_mgr_nh and h_stage_nh >= 1:
 					h_acts_nh.append({"kind": "open_home_storage", "actor_cid": prompt_cid, "home_id": ph_id_nh, "label": "仓库", "icon": "package", "stand_pos": door_w_nh, "face_pos": face_h_nh, "reach_m": 1.35})
 					h_acts_nh.append({"kind": "open_home_upgrade", "actor_cid": prompt_cid, "home_id": ph_id_nh, "label": "改建", "icon": "roof", "stand_pos": door_w_nh, "face_pos": face_h_nh, "reach_m": 1.35})
+					h_acts_nh.append({"kind": "open_home_venue", "actor_cid": prompt_cid, "home_id": ph_id_nh, "label": "场所挂牌", "icon": "shop", "stand_pos": door_w_nh, "face_pos": face_h_nh, "reach_m": 1.35, "no_double_click": true})
 				var ent_key_nh := "player_home" if is_hero_h_nh else ("player_home_" + ph_id_nh)
 				nh_entries.append(_make_nearby_entry(ent_key_nh, ent_label_nh, h_acts_nh, d_hm_nh, 18, "home", enter_lbl_nh, {"kind": "home_hub", "actor_cid": prompt_cid, "home_id": ph_id_nh, "stand_pos": door_w_nh, "face_pos": face_h_nh, "reach_m": 1.35}))
 		_push_nearby_entries(nh_entries)
@@ -11804,6 +12056,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 						if can_mgr and h_stage >= 1:
 							h_acts.append({"kind": "open_home_storage", "home_id": ph_id, "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
 							h_acts.append({"kind": "open_home_upgrade", "home_id": ph_id, "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+							h_acts.append({"kind": "open_home_venue", "actor_cid": prompt_cid, "home_id": ph_id, "label": "场所挂牌", "icon": "shop", "stand_pos": door_w, "face_pos": face_h, "reach_m": 1.35, "no_double_click": true})
 						if h_stage >= 1 and amap.has_rooftop_surface(hcx, hcz):
 							h_acts.append({"kind": "rooftop_ascend", "pid": String(amap.get_rooftop_surface(hcx, hcz).get("pid", "")), "label": "登上天台", "icon": "roof", "immediate": true})
 						if is_hero_home and h_stage >= 1:
@@ -12345,6 +12598,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 			if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
 				_partner_stroll.call("notify_rod_cast", self, cr_cid, bpos_cr)
+			var wc_team := wc_opt if wc_opt.x >= 0 else IsleTileMapScript.world_to_cell(bpos_cr.x, bpos_cr.z)
+			_resident_team.on_cast_line(self, cr_cid, wc_team)
 	elif k == "reel_fish":
 		var on_harbor_rf := is_on_harbor()
 		var rf_cid := get_traveler_cid() if (on_harbor_rf or is_visiting_home()) else "clover"
@@ -12412,6 +12667,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			return f_out
 		)
 		if bool(r_res.get("ok", false)):
+			_resident_team.on_end_cast(self, rf_cid)
 			if is_home_multiplayer():
 				home_visit.facts["钓鱼"] = true
 			_play_world_foley("reel_splash")
@@ -12568,6 +12824,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			return rocks_dig.hit_rock(rpid, amap_r, pockets, stamina, trees, wallet, db, nook_miles, Time.get_ticks_msec(), session.world_seed, -1, IsleRocksAndDigScript.PLAYER_CLICK_COMBO_GRACE_MS)
 		, "", {}, true)
 		if bool(h_res.get("ok", false)) and not bool(h_res.get("expired", false)):
+			_resident_team.on_drops(self, h_res)
 			player_actor.play_tool_action(k, amap_r.cell_center_world(cc.x, cc.y))
 			_play_world_foley("wood_tap")
 			var rock_w := amap_r.cell_center_world(cc.x, cc.y)
@@ -12696,6 +12953,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		, "", {}, true)
 		if bool(ch_res.get("ok", false)):
 			_play_world_foley("wood_tap")
+			_resident_team.on_drops(self, ch_res)
 			var tw_p := amap_ch.cell_center_world(cc.x, cc.y)
 			var felled_now := bool(ch_res.get("felled", false))
 			if felled_now:
@@ -12797,6 +13055,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			return trees.shake_tree_at(cc.x, cc.y, clock.get_current_day_key(), session.world_seed)
 		, "", {}, true)
 		if bool(res.get("ok", false)):
+			_resident_team.on_drops(self, res)
 			play_actor_interaction(player_actor, "shake_tree", tr_wp)
 			_play_world_foley("tree_rustle")
 			world_props.play_tree_shake(String(res.get("tree_id", "")))
@@ -13151,8 +13410,11 @@ func _open_profiles() -> void:
 	var choices: Array[Dictionary] = [
 		{"id": "clover", "label": "主角档案"},
 		{"id": "starter_uchi", "label": "搭档档案"},
-		{"id": "hero", "label": "主角 · 梳妆造型"},
 	]
+	for resident_id in list_resident_ids():
+		if resident_id not in ["clover", IsleVillagersScript.MANAGER_ID]:
+			choices.append({"id": resident_id, "label": get_resident_display_name(resident_id) + "的档案"})
+	choices.append({"id": "hero", "label": "主角 · 梳妆造型"})
 	if is_free_wardrobe_enabled():
 		choices.append({"id": "free_tailor", "label": "主角 · 全服饰换装"})
 	choices.append({"id": "manager", "label": "搭档 · 角色自定义"})
@@ -13161,9 +13423,9 @@ func _open_profiles() -> void:
 			open_home_wardrobe()
 		elif cid in ["hero", "manager"]:
 			_on_studio_open_requested(cid)
-		elif cid in ["clover", IsleVillagersScript.MANAGER_ID]:
+		elif is_playable_resident(cid):
 			var doc := villagers.document(cid)
-			var who := onboarding.player_name if cid == "clover" else db.get_npc_name(cid)
+			var who := get_resident_display_name(cid)
 			ui_root.profile_editor.open(who, doc.text, func(markdown: String) -> bool:
 				var saved := session.commit_op("player", "edit_document", func() -> Dictionary:
 					return villagers.write_document(cid, markdown, int(doc.revision))
@@ -13171,7 +13433,7 @@ func _open_profiles() -> void:
 				if not saved.ok:
 					ui_root.show_toast("档案已有更新，请重新打开" if saved.get("reason") == "document_changed" else "保存失败 · 最多 8192 字")
 				return saved.ok
-			)
+			, cid, self)
 			ui_root._sync_hud_modal_flags()
 	)
 
@@ -13502,6 +13764,16 @@ func _open_partner_shop_menu() -> void:
 	)
 
 
+func _notify_player_interaction(target: String, action: String, actor: String, item_id: String = "") -> void:
+	if resident_gateway == null or target == actor or not is_playable_resident(target) or is_away_from_main_island():
+		return
+	# Standby readers can see this event without stopping autonomy or pausing a live action queue.
+	var event := {"source": "player", "actor_id": actor, "action": action, "target_uid": actor + "/" + action}
+	if not item_id.is_empty():
+		event["item_id"] = item_id
+	resident_gateway.notify_resident_event(target, "player_interaction", event, "passive")
+
+
 func _open_partner_dialogue() -> void:
 	if not villagers.manager_only:
 		_open_manager_services()
@@ -13542,7 +13814,7 @@ func _open_partner_dialogue() -> void:
 	if villagers.cabin_pending:
 		intro = ManagerLines.CABIN_SITE
 	elif in_cabin and interior_stage.room_id == "upstairs":
-		intro = "这么晚还没睡呀？我正准备休息，有事尽管说～" if IsleVillagerAutonomyScript.is_partner_sleep_hours(talk_hr) else "上来啦，随便坐吧！有什么事要商量吗？"
+		intro = "这么晚还没睡呀？我正准备休息，有事尽管说～" if IsleVillagerAutonomyScript.is_partner_sleep_hours(talk_hr, villagers) else "上来啦，随便坐吧！有什么事要商量吗？"
 	elif in_cabin:
 		intro = "来啦！我平时在这儿顺手帮大家代售些家具、衣服和工具，两边房间都能随便逛逛。今天想办什么事？"
 	var sit_act := _find_partner_sit_together_action()
@@ -13590,6 +13862,7 @@ func _open_partner_dialogue() -> void:
 		choices.append({"id": "profiles", "label": "角色与档案"})
 	if choices.is_empty():
 		return
+	_notify_player_interaction(vid, "talk", "clover")
 	ui_root.open_dialogue([{
 		"speaker_id": vid,
 		"speaker_name": db.get_npc_name(vid),
@@ -13885,7 +14158,9 @@ func _talk_to_npc(npc_id: String) -> void:
 	)
 	if not bool(gr.get("ok", false)):
 		ui_root.show_toast("当前处于只读恢复模式，互动进度未写入存档" if session.read_only else "互动记录保存失败，请检查存档状态")
-	if greeting:
+	else:
+		_notify_player_interaction(npc_id, "greet" if greeting else "talk", "clover")
+	if greeting or is_playable_resident(npc_id):
 		return
 	if npc_id == "steward_mai":
 		var ev_m := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
@@ -15848,6 +16123,32 @@ func _is_resident_near_craft_station(cid: String, station_kind: String) -> bool:
 	return false
 
 
+func _resolve_craft_helper_cid(actor_cid: String) -> String:
+	if is_away_from_main_island() or (session != null and session.is_ephemeral_scene):
+		return ""
+	var a_cid := actor_cid.strip_edges().to_lower()
+	var ctl_now := controlled_cid.strip_edges().to_lower()
+	if a_cid.is_empty() or ctl_now.is_empty() or a_cid != ctl_now:
+		return ""
+	if not has_method("resident_helper_cid"):
+		return ""
+	var h_cid := String(call("resident_helper_cid")).strip_edges().to_lower()
+	if h_cid.is_empty() or h_cid == a_cid or not is_playable_resident(h_cid):
+		return ""
+	return h_cid
+
+
+func get_craft_helper_pockets(actor_cid: String) -> IslePocketsScript:
+	var h_cid := _resolve_craft_helper_cid(actor_cid)
+	if h_cid.is_empty():
+		return null
+	var pk_a := get_resident_pockets(actor_cid)
+	var pk_h := get_resident_pockets(h_cid)
+	if pk_h == null or pk_h == pk_a:
+		return null
+	return pk_h
+
+
 func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 	var ctl_now := controlled_cid.strip_edges().to_lower()
 	if ctl_now.is_empty():
@@ -15890,11 +16191,12 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		"hemisphere": clock.hemisphere if clock != null else "north",
 		"is_lake": tile_map != null and tile_map.is_lake(),
 	} if st_kind == "cooking" else {}
-	var use_home: IsleHomeScript = get_resident_home(bound_cid) if has_method("get_resident_home") else (home if get_resident_home_id(bound_cid) == IsleHomesStoreScript.HERO_HOME_ID else null)
+	var use_homes: Array = get_shared_homes_for_materials(bound_cid)
+	var helper_pk: IslePocketsScript = get_craft_helper_pockets(bound_cid)
 	var use_miles: IsleNookMilesScript = nook_miles if bound_cid == "clover" else null
 	var op_actor := "player" if bound_cid == "clover" else bound_cid
 	var res := session.commit_op(op_actor, "craft_diy", func() -> Dictionary:
-		var cr := diy.craft_on(recipe_id, pk_c, st_kind, use_miles, batch_qty, {}, cook_ctx, use_home)
+		var cr := diy.craft_on(recipe_id, pk_c, st_kind, use_miles, batch_qty, {}, cook_ctx, use_homes, helper_pk, bound_cid)
 		if bool(cr.get("ok", false)):
 			if villagers.manager_only:
 				var verb := "做了" if st_kind == "cooking" else "制作"
@@ -15944,6 +16246,8 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 				ui_root.show_toast("尚未解锁料理")
 			elif r_d == "materials_locked":
 				ui_root.show_toast("部分材料已锁定或装备中，请先在口袋解锁或卸下")
+			elif r_d == "pocket_full":
+				ui_root.show_toast("口袋已满")
 			else:
 				ui_root.show_toast("材料或空间不足")
 
@@ -16008,11 +16312,12 @@ func _handle_culinary_composer_payload(payload: Dictionary) -> void:
 		"hemisphere": clock.hemisphere if clock != null else "north",
 		"is_lake": tile_map != null and tile_map.is_lake(),
 	}
-	var use_home: IsleHomeScript = get_resident_home(bound_cid) if has_method("get_resident_home") else (home if get_resident_home_id(bound_cid) == IsleHomesStoreScript.HERO_HOME_ID else null)
+	var use_homes: Array = get_shared_homes_for_materials(bound_cid)
+	var helper_pk: IslePocketsScript = get_craft_helper_pockets(bound_cid)
 	var use_miles: IsleNookMilesScript = nook_miles if bound_cid == "clover" else null
 	var cur_dk := clock.get_current_day_key() if clock != null else 0
 	var res := session.commit_op(op_actor, "cook_freeform", func() -> Dictionary:
-		var cr := diy.cook_freeform(payload, pk_c, use_miles, 1, {}, cook_ctx, use_home, bound_cid, cur_dk)
+		var cr := diy.cook_freeform(payload, pk_c, use_miles, 1, {}, cook_ctx, use_homes, bound_cid, cur_dk, helper_pk)
 		if bool(cr.get("ok", false)):
 			if villagers != null and villagers.manager_only:
 				var d_nm := String(cr.get("dish_name", "私房料理"))
@@ -16090,24 +16395,17 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 			if ui_root != null:
 				ui_root.show_toast("蓝图写入失败")
 			return
+	var helper_pk_wc: IslePocketsScript = get_craft_helper_pockets("clover")
+	var shared_homes_wc: Array = get_shared_homes_for_materials("clover")
+	var wc_script := preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
 	var res := session.commit_op("player", "craft_custom_ugc", func() -> Dictionary:
-		var prot_excl: Dictionary = pockets.get_protected_slot_set(true)
-		var locked_short := false
-		for mat_k in cost_d.keys():
-			var need_k := int(cost_d[mat_k])
-			if pockets.count_item(String(mat_k), prot_excl) < need_k:
-				if pockets.count_item(String(mat_k)) >= need_k:
-					locked_short = true
-				else:
-					return {"ok": false, "reason": "missing_materials"}
-		if locked_short:
-			return {"ok": false, "reason": "materials_locked"}
-		if not pockets.can_replace_items(cost_d, [{"id": "furn_wooden_chair", "qty": 1}], prot_excl, true):
-			return {"ok": false, "reason": "pocket_full"}
+		var chk_wc: Dictionary = wc_script.can_craft_custom(payload, pockets, ugc_registry, true, st_mode, helper_pk_wc, db, shared_homes_wc)
+		if not bool(chk_wc.get("ok", false)):
+			return chk_wc
 		var reg_r := ugc_registry.register_validated_creation(payload, "clover", clock.get_current_day_key(), true)
 		if not bool(reg_r.get("ok", false)):
 			return reg_r
-		var c_r := pockets.consume_items(cost_d, prot_excl, true)
+		var c_r: Dictionary = wc_script.consume_custom_materials(cost_d, pockets, helper_pk_wc, db, shared_homes_wc)
 		if not bool(c_r.get("ok", false)):
 			return c_r
 		ugc_registry.publish_runtime_item(pre_iid)
@@ -16336,6 +16634,7 @@ func enter_player_home(room_id: String = "main", target_home_id: String = "") ->
 		var act_pos := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
 		var act_face := (player_controller.motor.facing_xz as Vector2) if (player_controller != null and player_controller.motor != null) else Vector2(0.0, -1.0)
 		indoor_world.register_clover_in_stage(self, hid, act_rid, act_pos, act_face, prev_out_pos)
+		_resident_team.on_leader_enter_home(self, "clover", hid, act_rid)
 		play_actor_interaction(player_actor, "interact_touch")
 		_flush_deferred_autosave_on_transition()
 		_play_world_foley("door_step")
@@ -16397,7 +16696,7 @@ func _sync_cabin_indoor_partner() -> void:
 		return
 	var hr := int(clock.get_datetime().get("hour", 10)) if clock != null else 10
 	var p_plan: Dictionary = autonomy.plans.get(vid, {}) as Dictionary
-	var target_room := IsleVillagerAutonomyScript.get_partner_target_cabin_room(hr)
+	var target_room := IsleVillagerAutonomyScript.get_partner_target_cabin_room(hr, villagers)
 	if int(p_plan.get("slot_hour", hr)) != hr and autonomy.get_owner(vid) == "autonomy":
 		if target_room.is_empty():
 			autonomy.emerge_partner_from_cabin(vid, world_props, 0.0)
@@ -16479,7 +16778,7 @@ func _tick_cabin_indoor_partner_micro_life(delta: float) -> void:
 			partner.show_pixel_bubble("music", "", 2.2)
 	else:
 		var hr_up := int(clock.get_datetime().get("hour", 22)) if clock != null else 22
-		if IsleVillagerAutonomyScript.is_partner_sleep_hours(hr_up):
+		if IsleVillagerAutonomyScript.is_partner_sleep_hours(hr_up, villagers):
 			if roll < 0.55:
 				partner.play_tool_action("doze_nod")
 				partner.show_pixel_bubble("sleep", "", 2.6)
@@ -16507,7 +16806,7 @@ func _sync_home_visiting_partner(force: bool = false) -> ValleyResidentActor:
 	var hr := int(clock.get_datetime().get("hour", 12)) if clock != null else 12
 	if autonomy != null and autonomy.is_partner_in_cabin(vid) and autonomy.get_owner(vid) == "autonomy":
 		var p_pl: Dictionary = autonomy.plans.get(vid, {}) as Dictionary
-		if int(p_pl.get("slot_hour", hr)) != hr and IsleVillagerAutonomyScript.get_partner_target_cabin_room(hr).is_empty():
+		if int(p_pl.get("slot_hour", hr)) != hr and IsleVillagerAutonomyScript.get_partner_target_cabin_room(hr, villagers).is_empty():
 			autonomy.emerge_partner_from_cabin(vid, world_props, 0.0)
 	var partner_free_outdoors := force or ((autonomy == null or not autonomy.is_partner_in_cabin(vid)) and not _is_partner_busy_outdoors_for_visit(vid))
 	var visit_hour_ok := force or ((hr >= 20 and hr < 22) or (hr >= 7 and hr < 8))
@@ -16596,7 +16895,7 @@ func _finish_partner_home_visit_departure(vid: String, cur_hr_v: int) -> void:
 	if autonomy != null:
 		_end_partner_home_visit_to_porch(vid)
 		_sync_resident_bindings_after_actor_change(true)
-		var target_room := IsleVillagerAutonomyScript.get_partner_target_cabin_room(cur_hr_v)
+		var target_room := IsleVillagerAutonomyScript.get_partner_target_cabin_room(cur_hr_v, villagers)
 		if not target_room.is_empty() and autonomy.get_owner(vid) == "autonomy" and villagers != null and not bool(villagers.get("cabin_pending")):
 			autonomy.send_to_cabin(vid, villagers, tile_map, tile_nav, world_props, clock.get_current_day_key(), cur_hr_v)
 		return
@@ -16877,6 +17176,9 @@ func switch_interior_room(target_room: String, entry: String = "front") -> Dicti
 			var act_pos := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
 			var act_face := (player_controller.motor.facing_xz as Vector2) if (player_controller != null and player_controller.motor != null) else Vector2(0.0, -1.0)
 			indoor_world.register_clover_in_stage(self, cur_hid, String(interior_stage.room_id), act_pos, act_face)
+		if is_ph:
+			var sw_leader := "clover" if clover_here else controlled_cid
+			_resident_team.on_leader_switch_room(self, sw_leader, cur_hid, String(interior_stage.room_id), entry)
 		play_actor_interaction(player_actor, "interact_touch")
 		if interior_stage.site_id == Cabin.SITE:
 			_sync_cabin_indoor_partner()
@@ -17060,6 +17362,8 @@ func exit_interior() -> Dictionary:
 	_custom_room_exit_pos = Vector3.INF
 	var res = interior_stage.exit(view_cid.is_empty(), true, custom_return_w)
 	if bool(res.get("ok", false)):
+		if is_ph and not was_harbor_cafe:
+			_resident_team.on_leader_exit_home(self, "clover", prev_hid)
 		## Phase 4B STRICT INVARIANT: keep outdoor actors hidden for EVERY resident still living indoors!
 		if not was_harbor_cafe:
 			for in_cid in indoor_world.list_all_indoor_residents():
@@ -17406,9 +17710,12 @@ func _on_interior_op(op: Dictionary) -> void:
 				var h_ign := "" if kind == "place" else pre_uid
 				if home_visit.ops.is_indoor_rect_in_use_for_host(target_rid, r_items_chk, h_iid, h_x2, h_z2, h_rot, h_ign):
 					return {"ok": false, "reason": "occupied", "label": "访客正在使用该桌面或桌游，暂时无法摆放"}
+		var pre_stow_item: Dictionary = active_home.find_room_item(target_rid, pre_uid) if (kind == "stow" and active_home != null and not pre_uid.is_empty()) else {}
 		var r_in := active_home.apply_interior_op(op_eff, pk_op, db, pc2, tile_map, nook_miles)
 		if bool(r_in.get("ok", false)) and kind == "place":
 			sync_decor_placed_peak()
+		if bool(r_in.get("ok", false)) and kind == "stow" and not pre_stow_item.is_empty():
+			IslePlayerCommerceScript.clear_pins_at_indoor_spot(tile_map, active_hid, target_rid, int(pre_stow_item.get("x2", -999)), int(pre_stow_item.get("z2", -999)))
 		if bool(r_in.get("ok", false)) and kind == "stow" and active_hid == IsleHomesStoreScript.HERO_HOME_ID and concert != null and not concert.active_indoor_song_id.is_empty():
 			if not _house_has_any_jukebox():
 				concert.set_active_indoor_song("")
@@ -18249,9 +18556,10 @@ func renovation_deposit_materials_op(item_id: String, qty: int, home_id: String 
 		return {"ok": false, "reason": "missing_pockets"}
 	var tgt_hid := h_tgt.bound_home_id if not h_tgt.bound_home_id.is_empty() else IsleHomesStoreScript.HERO_HOME_ID
 	var allow_home_src := can_actor_manage_home(eff_cid, tgt_hid)
+	var storage_homes: Variant = IsleHomesteadStorageScript.collect_player_homes(homes, h_tgt) if allow_home_src else h_tgt
 	_guard_clock_before_economic_op()
 	var res := session.commit_op(eff_actor, "renovation_deposit_materials", func() -> Dictionary:
-		return h_tgt.renovation.deposit_materials(eff_actor, item_id, qty, pk_tgt, h_tgt, db, clock, allow_home_src)
+		return h_tgt.renovation.deposit_materials(eff_actor, item_id, qty, pk_tgt, storage_homes, db, clock, allow_home_src)
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -18412,18 +18720,20 @@ func delete_woodcraft_sketch_op(sketch_id: String) -> Dictionary:
 
 
 func _on_home_deposit(pocket_slot: int) -> void:
-	var target_h := _resolve_ui_managed_home()
-	if target_h == null:
-		return
-	var tgt_hid := target_h.bound_home_id if not target_h.bound_home_id.is_empty() else IsleHomesStoreScript.HERO_HOME_ID
-	var actor_cid := _require_home_management_control(tgt_hid, "非本屋居民，无法存取他人住宅仓库")
+	var actor_cid := _require_shared_storage_control()
 	if actor_cid.is_empty():
 		return
 	var pk_use := get_resident_pockets(actor_cid)
 	if pk_use == null:
 		return
+	var pref_h := _resolve_ui_managed_home()
+	var shared_homes := get_shared_storage_homes(pref_h)
+	if shared_homes.is_empty():
+		if ui_root != null:
+			ui_root.show_toast("暂无可用储物空间")
+		return
 	var res := session.commit_op("player" if actor_cid == "clover" else actor_cid, "home_deposit", func() -> Dictionary:
-		return target_h.deposit_from_pocket(pocket_slot, pk_use, db)
+		return IsleHomesteadStorageScript.deposit_to_shared_storage(pocket_slot, pk_use, shared_homes, db, actor_cid)
 	)
 	if bool(res.get("ok", false)):
 		var act_u := get_resident_actor(actor_cid)
@@ -18439,17 +18749,21 @@ func _on_home_deposit(pocket_slot: int) -> void:
 
 
 func _on_home_withdraw(storage_idx: int) -> void:
-	var target_h := _resolve_ui_managed_home()
-	if target_h == null:
-		return
-	var tgt_hid := target_h.bound_home_id if not target_h.bound_home_id.is_empty() else IsleHomesStoreScript.HERO_HOME_ID
-	var actor_cid := _require_home_management_control(tgt_hid, "非本屋居民，无法存取他人住宅仓库")
+	var actor_cid := _require_shared_storage_control()
 	if actor_cid.is_empty():
 		return
 	var pk_use := get_resident_pockets(actor_cid)
 	if pk_use == null:
 		return
+	var shared_entry: Dictionary = {}
+	if ui_root != null and ui_root.is_modal_open("home_modal") and ui_root.home_modal != null and ui_root.home_modal.has_method("get_shared_storage_entry"):
+		shared_entry = ui_root.home_modal.call("get_shared_storage_entry", storage_idx) as Dictionary
+	var target_h := _resolve_ui_managed_home()
+	if shared_entry.is_empty() and target_h == null:
+		return
 	var res := session.commit_op("player" if actor_cid == "clover" else actor_cid, "home_withdraw", func() -> Dictionary:
+		if not shared_entry.is_empty():
+			return IsleHomesteadStorageScript.withdraw_from_shared_storage(shared_entry, 1, pk_use, db)
 		return target_h.withdraw_to_pocket(storage_idx, 1, pk_use, db)
 	)
 	if bool(res.get("ok", false)):
@@ -18463,18 +18777,20 @@ func _on_home_withdraw(storage_idx: int) -> void:
 
 
 func _on_home_fridge_deposit(pocket_slot: int) -> void:
-	var target_h := _resolve_ui_managed_home()
-	if target_h == null:
-		return
-	var tgt_hid := target_h.bound_home_id if not target_h.bound_home_id.is_empty() else IsleHomesStoreScript.HERO_HOME_ID
-	var actor_cid := _require_home_management_control(tgt_hid, "非本屋居民，无法存取他人冰箱")
+	var actor_cid := _require_shared_storage_control()
 	if actor_cid.is_empty():
 		return
 	var pk_use := get_resident_pockets(actor_cid)
 	if pk_use == null:
 		return
+	var pref_h := _resolve_ui_managed_home()
+	var shared_homes := get_shared_storage_homes(pref_h)
+	if shared_homes.is_empty():
+		if ui_root != null:
+			ui_root.show_toast("暂无可用冰箱空间")
+		return
 	var res := session.commit_op("player" if actor_cid == "clover" else actor_cid, "home_fridge_deposit", func() -> Dictionary:
-		return target_h.deposit_to_fridge(pocket_slot, pk_use, db)
+		return IsleHomesteadStorageScript.deposit_to_shared_fridge(pocket_slot, pk_use, shared_homes, db, actor_cid)
 	)
 	if bool(res.get("ok", false)):
 		var act_u := get_resident_actor(actor_cid)
@@ -18484,22 +18800,26 @@ func _on_home_fridge_deposit(pocket_slot: int) -> void:
 		ui_root.refresh_all_views()
 	else:
 		var rr := String(res.get("reason", ""))
-		if rr == "fridge_full": ui_root.show_toast("冰箱已满（最多 40 格）")
+		if rr == "fridge_full": ui_root.show_toast("共享冰箱已满")
 		elif rr == "not_food_for_fridge": ui_root.show_toast("冰箱只能存放食材与料理")
 
 
 func _on_home_fridge_withdraw(fridge_idx: int) -> void:
-	var target_h := _resolve_ui_managed_home()
-	if target_h == null:
-		return
-	var tgt_hid := target_h.bound_home_id if not target_h.bound_home_id.is_empty() else IsleHomesStoreScript.HERO_HOME_ID
-	var actor_cid := _require_home_management_control(tgt_hid, "非本屋居民，无法存取他人冰箱")
+	var actor_cid := _require_shared_storage_control()
 	if actor_cid.is_empty():
 		return
 	var pk_use := get_resident_pockets(actor_cid)
 	if pk_use == null:
 		return
+	var shared_entry: Dictionary = {}
+	if ui_root != null and ui_root.is_modal_open("home_modal") and ui_root.home_modal != null and ui_root.home_modal.has_method("get_shared_storage_entry"):
+		shared_entry = ui_root.home_modal.call("get_shared_storage_entry", fridge_idx) as Dictionary
+	var target_h := _resolve_ui_managed_home()
+	if shared_entry.is_empty() and target_h == null:
+		return
 	var res := session.commit_op("player" if actor_cid == "clover" else actor_cid, "home_fridge_withdraw", func() -> Dictionary:
+		if not shared_entry.is_empty():
+			return IsleHomesteadStorageScript.withdraw_from_shared_fridge(shared_entry, 1, pk_use, db)
 		return target_h.withdraw_from_fridge(fridge_idx, 1, pk_use, db)
 	)
 	if bool(res.get("ok", false)):
@@ -19424,6 +19744,7 @@ func _execute_fell_tree_mid_swing(tpid: String, cc: Vector2i, amap: IsleTileMapS
 	, "", {}, true)
 	if not bool(ch_res.get("ok", false)):
 		return false
+	_resident_team.on_drops(self, ch_res)
 	_play_world_foley("wood_tap")
 	var felled_now := bool(ch_res.get("felled", false))
 	if felled_now:
@@ -19470,6 +19791,7 @@ func _execute_fell_tree_final_swing(tpid: String, cc: Vector2i, amap: IsleTileMa
 		if world_props != null:
 			world_props.play_tree_fall(tpid, _compute_tree_fall_dir_xz(tw_f))
 			world_props.spawn_action_puff(tw_f + Vector3(0.0, 0.72, 0.0), "wood")
+		_resident_team.on_drops(self, fl_res)
 		_spawn_tree_drop_arcs(amap, tw_f, fl_res.get("dropped_woods", []) as Array, fl_res.get("dropped_fruits", []) as Array)
 		_sync_player_handheld_prop()
 		if world_props != null:
@@ -19644,6 +19966,8 @@ func _stand_up_if_seated(instant := true, for_cid: String = "") -> void:
 	if instant:
 		player_actor.begin_driven_control()
 	_sync_player_handheld_prop()
+	if not is_on_harbor() and not is_visiting_home():
+		_resident_team.on_leader_stand(self, active_actor_cid)
 
 
 func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
@@ -19681,6 +20005,12 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 	player_actor.sit_at_socket(seat, instant)
 	player_actor.set_activity_posture("sitting")
 	push_tabletop_world_event("world_actor_action", {"action": "sit"})
+	if not is_on_harbor() and not is_visiting_home() and _resident_team.leader == "clover":
+		var seat_team := seat.duplicate(true)
+		if indoor and _has_live_interior_stage():
+			seat_team["home_id"] = get_active_stage_home_id()
+			seat_team["room_id"] = _interior_stage.room_id
+		_resident_team.on_leader_sit(self, "clover", seat_team, indoor)
 
 
 func _indoor_seat(entry: Dictionary, hint: Vector3, slot := -1) -> Dictionary:
@@ -20137,6 +20467,7 @@ func shutdown_kernel() -> void:
 		return
 	if is_home_multiplayer():
 		home_visit.finish()
+	end_resident_help()
 	_shutdown_done = true
 	_cancel_checkin_preview()
 	_clear_startup_dock_preview_residents()
@@ -20182,6 +20513,10 @@ func shutdown_kernel() -> void:
 		_partner_stroll.call("reset_runtime", self)
 	if _partner_small_talk != null:
 		_partner_small_talk.call("reset_runtime")
+	if personal_life != null:
+		personal_life.reset_runtime()
+	if island_tourists != null:
+		island_tourists.reset_runtime(self)
 	_free_stashed_main_terrain_chunks()
 	_invalidate_live_atmos_cache()
 	if _active_midi_dialog != null and is_instance_valid(_active_midi_dialog):
@@ -20692,6 +21027,7 @@ func _on_villager_gift(vid: String, pocket_slot: int, auto_wrap: bool) -> void:
 		if (nact == null or not nact.visible) and is_interior_active() and interior_stage._indoor_npc_actors.has(lookup_vid):
 			nact = interior_stage._indoor_npc_actors[lookup_vid] as ValleyResidentActor
 		var gift_iid := String(res.get("item_id", ""))
+		_notify_player_interaction(target_vid, "gift", "clover", gift_iid)
 		var tgt_wp := nact.current_anchor_pos if nact != null else Vector3.ZERO
 		play_actor_interaction(player_actor, "present_item", tgt_wp)
 		if nact != null:
@@ -20894,6 +21230,8 @@ func depart_mystery_tour_route(route: Dictionary) -> Dictionary:
 
 
 func _prepare_clover_for_island_departure() -> void:
+	if island_tourists != null:
+		island_tourists.reset_runtime(self)
 	if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
 		_partner_stroll.call("stop", self, "island_departure", false)
 	## R4-P0-2: Unconditionally evacuate Clover from indoor_world (whether on-stage or off-stage),
@@ -23823,6 +24161,35 @@ func _import_mc_outfit_for_wardrobe(raw_skin: Image) -> Dictionary:
 	return res
 
 
+func _on_wardrobe_lock_toggled(scope: String, slot: String) -> void:
+	if session == null or closet == null:
+		return
+	var target_cl: IsleClosetScript = closet
+	if ui_root != null and ui_root._peek_modal("tailor_modal") != null and ui_root.tailor_modal.closet != null:
+		target_cl = ui_root.tailor_modal.closet
+	var res := session.commit_op("player", "wardrobe_lock", func() -> Dictionary:
+		if scope == "outfit":
+			target_cl.set_outfit_locked(not target_cl.outfit_locked)
+			return {"ok": true, "scope": "outfit", "locked": target_cl.outfit_locked}
+		if scope == "slot":
+			if not IsleClosetScript.VALID_SLOTS.has(slot):
+				return {"ok": false, "reason": "invalid_slot"}
+			var now_locked := target_cl.toggle_slot_lock(slot)
+			return {"ok": true, "scope": "slot", "slot": slot, "locked": now_locked}
+		return {"ok": false, "reason": "invalid_scope"}
+	, "", {}, false, PackedStringArray(["residents"]))
+	if bool(res.get("ok", false)):
+		if ui_root != null and ui_root._peek_modal("tailor_modal") != null:
+			var is_lk := bool(res.get("locked", false))
+			if scope == "outfit":
+				ui_root.tailor_modal.set_status("已锁定整套穿搭" if is_lk else "已解锁整套穿搭")
+			else:
+				ui_root.tailor_modal.set_status("已锁定该部位" if is_lk else "已解锁该部位")
+			ui_root.tailor_modal.queue_redraw()
+	elif ui_root != null and ui_root._peek_modal("tailor_modal") != null:
+		ui_root.tailor_modal.set_status("只读存档无法修改")
+
+
 func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> void:
 	if not _require_hero_control():
 		return
@@ -23975,7 +24342,7 @@ func _on_design_ground(design_id: String) -> void:
 		tile_map.set_path(pc.x, pc.y, 0)
 		var applied := designs.apply_to_ground(tile_map, pc.x, pc.y, design_id)
 		if applied.ok and Strokes.ROAD.has(old_path):
-			return BuildMaterials.new(pockets, home).consume_build_materials({Strokes.ROAD[old_path]: -1})
+			return BuildMaterials.new(pockets, get_shared_homes_for_materials("clover")).consume_build_materials({Strokes.ROAD[old_path]: -1})
 		return applied
 	)
 	if bool(res.get("ok", false)):
@@ -24674,7 +25041,9 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 				world_props.update_voxel_stamp_ghost(vpos.x >= 0, vpos, plan_st.get("rotated_stamp", {}) as Dictionary, ok_st)
 				if ui_root != null:
 					ui_root.sync_terraforming_bar(true, ok_st)
-					ui_root.terraforming_bar.sync_stock_dict(pockets, home, plan_st.get("cost", {}) as Dictionary, "印章")
+					var tb_cid_s := controlled_cid.strip_edges().to_lower()
+					var tb_pk_s := get_resident_pockets(tb_cid_s) if not tb_cid_s.is_empty() else pockets
+					ui_root.terraforming_bar.sync_stock_dict(tb_pk_s if tb_pk_s != null else pockets, get_shared_homes_for_materials(tb_cid_s), plan_st.get("cost", {}) as Dictionary, "印章")
 			return
 		var is_rm := bool(terraforming.voxel_remove_mode) or Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
 		_voxel_hover_removing = is_rm
@@ -24684,7 +25053,9 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 		if ui_root != null:
 			ui_root.sync_terraforming_bar(true, ok_v)
 			var v_op := "voxel_remove" if is_rm else ("voxel_place_%d" % terraforming.voxel_mat_id)
-			ui_root.terraforming_bar.sync_stock(pockets, home, v_op, 0, 0)
+			var tb_cid_v := controlled_cid.strip_edges().to_lower()
+			var tb_pk_v := get_resident_pockets(tb_cid_v) if not tb_cid_v.is_empty() else pockets
+			ui_root.terraforming_bar.sync_stock(tb_pk_v if tb_pk_v != null else pockets, get_shared_homes_for_materials(tb_cid_v), v_op, 0, 0)
 		return
 	world_props.update_voxel_ghost(false, Vector3i(-1, -1, -1), 1, 0, 0, false, false)
 	var tc := _terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir())
@@ -24707,7 +25078,9 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 		var g := tile_map.get_ground(tc.x, tc.y)
 		if op_chk == "water":
 			op_chk = "carve_freshwater" if g == IsleTileMapScript.Ground.GRASS else "reclaim_grass"
-		ui_root.terraforming_bar.sync_stock(pockets, home, op_chk, g, terraforming.selected_path_kind)
+		var tb_cid_t := controlled_cid.strip_edges().to_lower()
+		var tb_pk_t := get_resident_pockets(tb_cid_t) if not tb_cid_t.is_empty() else pockets
+		ui_root.terraforming_bar.sync_stock(tb_pk_t if tb_pk_t != null else pockets, get_shared_homes_for_materials(tb_cid_t), op_chk, g, terraforming.selected_path_kind)
 
 
 func _on_terraform_mode_selected(mode: String) -> void:
@@ -25048,6 +25421,8 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(tc.x, tc.y), 1, true)
 		if player_actor != null:
 			player_actor.show_pixel_bubble("sparkle", "", 1.5)
+		var water_leader := controlled_cid if not controlled_cid.is_empty() else "clover"
+		_resident_team.on_water_cell(self, water_leader, tc)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	return res
@@ -25074,6 +25449,8 @@ func harvest_crop_op(target_cell: Vector2i) -> Dictionary:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(target_cell.x, target_cell.y), 1, true)
 		if player_actor != null:
 			player_actor.show_pixel_bubble("sparkle", "", 1.8)
+		var harv_leader := controlled_cid if not controlled_cid.is_empty() else "clover"
+		_resident_team.on_harvest_crop(self, harv_leader, target_cell)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	elif ui_root != null:
@@ -28535,6 +28912,15 @@ func _collect_occupied_indoor_uids(room_id: String, target_home_id: String = "ho
 	for fuid_iw in indoor_world.get_occupied_uids_in_room(hid, room_id):
 		if not out.has(fuid_iw):
 			out.append(fuid_iw)
+	# 1b. Temporary dock tourists seated in (hid, room_id)
+	if island_tourists != null and island_tourists.get("_tourists") is Dictionary:
+		for tv in (island_tourists.get("_tourists") as Dictionary).values():
+			if tv is Dictionary:
+				var td := tv as Dictionary
+				var t_suid := String(td.get("indoor_seat_uid", ""))
+				if not t_suid.is_empty() and String(td.get("venue_home_id", "")) == hid and String(td.get("venue_room_id", "main")) == room_id:
+					if not out.has(t_suid):
+						out.append(t_suid)
 	# 2. Active stage Clover seating (only when stage is currently mounted on hid)
 	var stage_is_this_home := is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and IsleIndoorWorldScript.home_id_from_site_id(String(interior_stage.site_id)) == hid
 	if stage_is_this_home and _indoor_seated and _indoor_seat_room == room_id and not _indoor_seat_uid.is_empty():
@@ -30888,3 +31274,470 @@ func _on_room_draft_discard_requested(draft_id: String) -> void:
 		if ui_root != null:
 			ui_root.show_toast("已舍弃该房间布置草案")
 			ui_root.refresh_all_views()
+
+
+# =============================================================================
+# Phase 5: Unified In-World Player Commerce Actions & Tray Callbacks
+# =============================================================================
+func _append_indoor_commerce_actions(
+	actions: Array[Dictionary],
+	actor_cid: String,
+	active_hid: String,
+	active_rid: String,
+	fent: Dictionary,
+	stand_pos: Vector3,
+	face_pos: Vector3
+) -> void:
+	if is_away_from_main_island() or is_visiting_home() or not _has_live_interior_stage() or homes == null or db == null:
+		return
+	if onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
+		return
+	if not IsleIndoorWorldScript.is_player_home_site(String(_interior_stage.site_id)):
+		return
+	var f_uid := String(fent.get("uid", "")).strip_edges()
+	if f_uid.is_empty():
+		return
+	var active_h := get_home_by_id(active_hid)
+	if active_h == null or not active_h.rooms.has(active_rid):
+		return
+	var r_items: Array = (active_h.rooms[active_rid] as Dictionary).get("items", []) as Array
+	var idx := active_h._find_room_item_index(r_items, f_uid)
+	if idx < 0:
+		return
+	var item_d := r_items[idx] as Dictionary
+	var iid := String(item_d.get("id", ""))
+	var variant := String(item_d.get("variant", ""))
+	var meta: Dictionary = item_d.get("meta", {}) as Dictionary if (item_d.get("meta") is Dictionary) else {}
+	var key_cid := actor_cid.strip_edges().to_lower()
+	if key_cid.is_empty():
+		key_cid = "clover"
+	var can_mgr := can_actor_manage_home(key_cid, active_hid)
+	var sale_v: Variant = meta.get("sale", null)
+	if sale_v is Dictionary and int((sale_v as Dictionary).get("price", 0)) > 0:
+		var sale := sale_v as Dictionary
+		var price := int(sale["price"])
+		var mode := String(sale.get("mode", "consumable")).strip_edges().to_lower()
+		var seller_cid := String(sale.get("seller_cid", "clover")).strip_edges().to_lower()
+		var vn: Dictionary = homes.get_home_venue(active_hid)
+		var mgr_cid := String(vn.get("manager_cid", "")).strip_edges().to_lower()
+		var payee_cid := IslePlayerCommerceScript.resolve_payee_cid(mgr_cid, seller_cid, residents)
+		var sold_out := (mode == "sample") and (IslePlayerCommerceScript.count_shared_sellable_stock(homes, iid, variant, "", false) <= 0)
+		if key_cid != payee_cid:
+			actions.append({
+				"kind": "commerce_buy_item",
+				"actor_cid": key_cid,
+				"scope": "indoor",
+				"home_id": active_hid,
+				"room_id": active_rid,
+				"uid": f_uid,
+				"label": "已售罄" if sold_out else ("买下·%dG" % price),
+				"icon": "bag",
+				"disabled": sold_out,
+				"disabled_toast": "该样品共享库存已售罄",
+				"stand_pos": stand_pos,
+				"face_pos": face_pos,
+				"confirm_menu": true,
+				"no_double_click": true,
+			})
+		if can_mgr:
+			actions.append({
+				"kind": "commerce_price_item",
+				"actor_cid": key_cid,
+				"scope": "indoor",
+				"home_id": active_hid,
+				"room_id": active_rid,
+				"uid": f_uid,
+				"label": "改价·%dG" % price,
+				"icon": "coin",
+				"immediate": true,
+				"no_double_click": true,
+			})
+			actions.append({
+				"kind": "commerce_unlist_item",
+				"actor_cid": key_cid,
+				"scope": "indoor",
+				"home_id": active_hid,
+				"room_id": active_rid,
+				"uid": f_uid,
+				"label": "下架",
+				"icon": "undo",
+				"immediate": true,
+				"no_double_click": true,
+			})
+	elif can_mgr:
+		var has_ch := not IslePlayerCommerceScript._indoor_host_surface_children(r_items, idx, db).is_empty()
+		var is_occ := active_h.is_room_item_occupied(active_rid, item_d) or (indoor_world != null and indoor_world.is_furniture_occupied(active_hid, active_rid, f_uid))
+		var chk := IslePlayerCommerceScript.can_item_be_listed(iid, meta, db, {
+			"has_surface_children": has_ch,
+			"occupied": is_occ,
+			"ugc_registry": ugc_registry,
+			"variant": variant,
+		})
+		if bool(chk.get("ok", false)):
+			actions.append({
+				"kind": "commerce_price_item",
+				"actor_cid": key_cid,
+				"scope": "indoor",
+				"home_id": active_hid,
+				"room_id": active_rid,
+				"uid": f_uid,
+				"label": "标价上架",
+				"icon": "coin",
+				"immediate": true,
+				"no_double_click": true,
+			})
+
+
+func _append_outdoor_commerce_actions(
+	actions: Array[Dictionary],
+	actor_cid: String,
+	amap: IsleTileMapScript,
+	bp: Dictionary,
+	stand_pos: Vector3,
+	face_pos: Vector3
+) -> void:
+	if amap == null or bp.is_empty() or db == null or is_away_from_main_island() or is_visiting_home() or amap.is_harbor_bay():
+		return
+	if onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
+		return
+	var bk := String(bp.get("kind", ""))
+	if not (bk in ["furniture", "fence", "ground_item"]):
+		return
+	var bpid := String(bp.get("id", "")).strip_edges()
+	var biid := String(bp.get("item_id", bp.get("def_id", ""))).strip_edges()
+	if bpid.is_empty() or biid.is_empty():
+		return
+	var b_meta: Dictionary = bp.get("meta", {}) as Dictionary if (bp.get("meta") is Dictionary) else {}
+	var key_cid := actor_cid.strip_edges().to_lower()
+	if key_cid.is_empty():
+		key_cid = "clover"
+
+	if biid in IslePlayerCommerceScript.STALL_SIGNBOARD_ITEMS:
+		actions.append({
+			"kind": "commerce_config_stall",
+			"actor_cid": key_cid,
+			"pid": bpid,
+			"label": "摊位挂牌",
+			"icon": "shop",
+			"immediate": true,
+			"no_double_click": true,
+		})
+
+	var sale_v: Variant = b_meta.get("sale", null)
+	if sale_v is Dictionary and int((sale_v as Dictionary).get("price", 0)) > 0:
+		var sale := sale_v as Dictionary
+		var price := int(sale["price"])
+		var mode := String(sale.get("mode", "consumable")).strip_edges().to_lower()
+		var seller_cid := String(sale.get("seller_cid", "clover")).strip_edges().to_lower()
+		var stall_info := IslePlayerCommerceScript.resolve_outdoor_stall_for_placement(amap, bpid)
+		var mgr_cid := String(stall_info.get("manager_cid", "")).strip_edges().to_lower()
+		var payee_cid := IslePlayerCommerceScript.resolve_payee_cid(mgr_cid, seller_cid, residents)
+		var sold_out := (mode == "sample") and (IslePlayerCommerceScript.count_shared_sellable_stock(homes, biid, String(bp.get("variant", "")), "", false) <= 0)
+		if key_cid != payee_cid:
+			actions.append({
+				"kind": "commerce_buy_item",
+				"actor_cid": key_cid,
+				"scope": "outdoor",
+				"pid": bpid,
+				"label": "已售罄" if sold_out else ("买下·%dG" % price),
+				"icon": "bag",
+				"disabled": sold_out,
+				"disabled_toast": "该样品共享库存已售罄",
+				"stand_pos": stand_pos,
+				"face_pos": face_pos,
+				"confirm_menu": true,
+				"no_double_click": true,
+			})
+		actions.append({
+			"kind": "commerce_price_item",
+			"actor_cid": key_cid,
+			"scope": "outdoor",
+			"pid": bpid,
+			"label": "改价·%dG" % price,
+			"icon": "coin",
+			"immediate": true,
+			"no_double_click": true,
+		})
+		actions.append({
+			"kind": "commerce_unlist_item",
+			"actor_cid": key_cid,
+			"scope": "outdoor",
+			"pid": bpid,
+			"label": "下架",
+			"icon": "undo",
+			"immediate": true,
+			"no_double_click": true,
+		})
+	elif bk in ["furniture", "fence"]:
+		var has_ch := not (amap.surface_children.get(bpid, []) as Array).is_empty()
+		var is_occ := (autonomy != null and autonomy.is_furniture_occupied(bpid)) or (_outdoor_seated and player_actor != null and player_actor.occupied_socket_uid.begins_with(bpid + ":"))
+		var chk := IslePlayerCommerceScript.can_item_be_listed(biid, b_meta, db, {
+			"has_surface_children": has_ch,
+			"occupied": is_occ,
+			"ugc_registry": ugc_registry,
+			"variant": String(bp.get("variant", "")),
+		})
+		if bool(chk.get("ok", false)):
+			actions.append({
+				"kind": "commerce_price_item",
+				"actor_cid": key_cid,
+				"scope": "outdoor",
+				"pid": bpid,
+				"label": "标价摆卖",
+				"icon": "coin",
+				"immediate": true,
+				"no_double_click": true,
+			})
+
+
+func _refresh_commerce_visuals(scope: String, home_id: String = "", room_id: String = "", cell: Vector2i = Vector2i(-1, -1)) -> void:
+	if scope == "indoor":
+		if _has_live_interior_stage() and bool(_interior_stage.is_active):
+			var cur_site := String(_interior_stage.site_id)
+			if IsleIndoorWorldScript.home_id_from_site_id(cur_site) == home_id and (room_id.is_empty() or String(_interior_stage.room_id) == room_id):
+				if _interior_stage.has_method("reconcile"):
+					_interior_stage.call("reconcile", false)
+	elif scope == "outdoor":
+		if world_props != null:
+			if cell.x >= 0 and cell.y >= 0:
+				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
+			else:
+				var pc_c := get_player_cell()
+				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_c.x, pc_c.y), 1, true)
+	if world_props != null and world_props.has_method("sync_venue_and_stall_lamps_now"):
+		world_props.call("sync_venue_and_stall_lamps_now")
+	if ui_root != null:
+		ui_root.refresh_all_views()
+
+
+func _commerce_error_toast(reason: String) -> String:
+	match reason:
+		"insufficient_bells":
+			return "余额不足"
+		"pocket_full":
+			return "口袋已满"
+		"sold_out":
+			return "已售罄"
+		"cannot_buy_own_listing":
+			return "不能买下自己的商品"
+		"harbor_gift_unsellable":
+			return "海港礼物不可标价出售"
+		"item_locked":
+			return "请先解锁再上架"
+		"item_occupied", "dish_in_use":
+			return "物品正在使用中"
+		"table_has_surface_children":
+			return "请先取下桌面物品"
+		"play_only_tabletop_box":
+			return "仅限试玩的桌游不可出售复制品"
+		"payee_wallet_and_abd_full":
+			return "收款账户已满"
+		_:
+			return "暂时无法完成操作"
+
+
+func _execute_commerce_action(actor_cid: String, act: Dictionary) -> Dictionary:
+	if act.is_empty() or is_away_from_main_island() or is_visiting_home():
+		return {"ok": false, "reason": "away_from_main_island"}
+	var key_cid := actor_cid.strip_edges().to_lower()
+	if key_cid.is_empty() or not is_playable_resident(key_cid):
+		return {"ok": false, "reason": "unknown_resident"}
+	var k := String(act.get("kind", ""))
+
+	if k == "commerce_price_item":
+		var scope := String(act.get("scope", "outdoor")).strip_edges().to_lower()
+		var iid := ""
+		var variant := ""
+		var meta: Dictionary = {}
+		var hid := String(act.get("home_id", "")).strip_edges()
+		var rid := String(act.get("room_id", "main")).strip_edges()
+		var uid := String(act.get("uid", "")).strip_edges()
+		var pid := String(act.get("pid", "")).strip_edges()
+		var ocell := Vector2i(-1, -1)
+		if scope == "indoor":
+			if not can_actor_manage_home(key_cid, hid):
+				if ui_root != null:
+					ui_root.show_toast("非本屋管理居民，无法标价")
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				return {"ok": false, "reason": "forbidden"}
+			var h_obj := get_home_by_id(hid)
+			if h_obj == null:
+				return {"ok": false, "reason": "home_not_found"}
+			var it_d := h_obj.find_room_item(rid, uid)
+			if it_d.is_empty():
+				return {"ok": false, "reason": "item_not_found"}
+			iid = String(it_d.get("id", ""))
+			variant = String(it_d.get("variant", ""))
+			meta = it_d.get("meta", {}) as Dictionary if (it_d.get("meta") is Dictionary) else {}
+		else:
+			if tile_map == null or not tile_map.placements.has(pid):
+				return {"ok": false, "reason": "placement_not_found"}
+			var pd := tile_map.placements[pid] as Dictionary
+			iid = String(pd.get("item_id", pd.get("def_id", "")))
+			variant = String(pd.get("variant", ""))
+			meta = pd.get("meta", {}) as Dictionary if (pd.get("meta") is Dictionary) else {}
+			ocell = Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+		var sale_d: Dictionary = meta.get("sale", {}) as Dictionary if (meta.get("sale") is Dictionary) else {}
+		var is_listed := not sale_d.is_empty() and int(sale_d.get("price", 0)) > 0
+		var mode := String(sale_d.get("mode", IslePlayerCommerceScript.infer_sale_mode(iid, meta, db)))
+		var sug_p := clampi(IslePlayerCommerceScript.suggest_price(iid, meta, db, tile_map, variant), 10, 99999)
+		var init_p := clampi(int(sale_d.get("price", sug_p)), 10, 99999)
+		var init_pin := bool(sale_d.get("pinned", mode == "consumable"))
+		var disp_nm := db.get_slot_display_name({"id": iid, "variant": variant, "meta": meta}) if (db != null and db.has_method("get_slot_display_name")) else (db.get_item_name(iid) if db != null else iid)
+		var on_confirm := func(payload: Dictionary) -> void:
+			var p_val := int(payload.get("price", init_p))
+			var pin_val := bool(payload.get("pinned", false))
+			var m_val := String(payload.get("mode", mode))
+			var res_l: Dictionary
+			if scope == "indoor":
+				res_l = IslePlayerCommerceScript.list_indoor_item(session, homes, tile_map, db, hid, rid, uid, p_val, key_cid, pin_val, m_val, {"residents_store": residents, "ugc_registry": ugc_registry})
+			else:
+				res_l = IslePlayerCommerceScript.list_outdoor_item(session, tile_map, db, pid, p_val, key_cid, pin_val, m_val, {"residents_store": residents, "ugc_registry": ugc_registry})
+			if bool(res_l.get("ok", false)):
+				_refresh_commerce_visuals(scope, hid, rid, ocell)
+				if ui_root != null:
+					ui_root.show_toast(("已改价 · %dG" if is_listed else "已上架 · %dG") % p_val)
+			else:
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				if ui_root != null:
+					ui_root.show_toast(_commerce_error_toast(String(res_l.get("reason", ""))))
+		var on_unlist := func() -> void:
+			var res_u: Dictionary
+			if scope == "indoor":
+				res_u = IslePlayerCommerceScript.unlist_indoor_item(session, homes, hid, rid, uid, tile_map)
+			else:
+				res_u = IslePlayerCommerceScript.unlist_outdoor_item(session, tile_map, pid)
+			if bool(res_u.get("ok", false)):
+				_refresh_commerce_visuals(scope, hid, rid, ocell)
+				if ui_root != null:
+					ui_root.show_toast("已下架")
+		if ui_root != null:
+			ui_root.open_commerce_pricing_tray({
+				"item_id": iid,
+				"variant": variant,
+				"display_name": disp_nm,
+				"mode": mode,
+				"price": init_p,
+				"suggested_price": sug_p,
+				"pinned": init_pin,
+				"is_listed": is_listed,
+				"bound_cid": key_cid,
+				"bound_control_seq": control_switch_seq,
+				"on_confirm": on_confirm,
+				"on_unlist": on_unlist,
+			})
+		return {"ok": true, "opened": "pricing"}
+
+	if k == "commerce_unlist_item":
+		var scope_u := String(act.get("scope", "outdoor")).strip_edges().to_lower()
+		var hid_u := String(act.get("home_id", "")).strip_edges()
+		var rid_u := String(act.get("room_id", "main")).strip_edges()
+		var uid_u := String(act.get("uid", "")).strip_edges()
+		var pid_u := String(act.get("pid", "")).strip_edges()
+		var ocell_u := Vector2i(-1, -1)
+		var res_ul: Dictionary
+		if scope_u == "indoor":
+			if not can_actor_manage_home(key_cid, hid_u):
+				return {"ok": false, "reason": "forbidden"}
+			res_ul = IslePlayerCommerceScript.unlist_indoor_item(session, homes, hid_u, rid_u, uid_u, tile_map)
+		else:
+			if tile_map != null and tile_map.placements.has(pid_u):
+				var pdu := tile_map.placements[pid_u] as Dictionary
+				ocell_u = Vector2i(int(pdu.get("cx", -1)), int(pdu.get("cz", -1)))
+			res_ul = IslePlayerCommerceScript.unlist_outdoor_item(session, tile_map, pid_u)
+		if bool(res_ul.get("ok", false)):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			_refresh_commerce_visuals(scope_u, hid_u, rid_u, ocell_u)
+			if ui_root != null:
+				ui_root.show_toast("已下架")
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+		return res_ul
+
+	if k == "commerce_config_stall":
+		var pid_s := String(act.get("pid", "")).strip_edges()
+		if tile_map == null or not tile_map.placements.has(pid_s):
+			return {"ok": false, "reason": "placement_not_found"}
+		var pd_s := tile_map.placements[pid_s] as Dictionary
+		var iid_s := String(pd_s.get("item_id", pd_s.get("def_id", "")))
+		if not (iid_s in IslePlayerCommerceScript.STALL_SIGNBOARD_ITEMS):
+			return {"ok": false, "reason": "not_stall_signboard"}
+		var md_s: Dictionary = pd_s.get("meta", {}) as Dictionary if (pd_s.get("meta") is Dictionary) else {}
+		var st_d: Dictionary = md_s.get("stall", {}) as Dictionary if (md_s.get("stall") is Dictionary) else {}
+		var scell := Vector2i(int(pd_s.get("cx", -1)), int(pd_s.get("cz", -1)))
+		var res_opts: Array[Dictionary] = [{"cid": "", "label": "无"}]
+		for rcid in list_resident_ids():
+			res_opts.append({"cid": rcid, "label": get_resident_display_name(rcid)})
+		var on_save_st := func(payload: Dictionary) -> void:
+			var cfg_r := IslePlayerCommerceScript.configure_outdoor_stall(
+				session,
+				tile_map,
+				pid_s,
+				String(payload.get("name", "")),
+				String(payload.get("manager_cid", "")),
+				String(payload.get("sign_design_id", "")),
+				residents
+			)
+			if bool(cfg_r.get("ok", false)):
+				_refresh_commerce_visuals("outdoor", "", "", scell)
+				if ui_root != null:
+					ui_root.show_toast("已保存摊位挂牌")
+			else:
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				if ui_root != null:
+					ui_root.show_toast(_commerce_error_toast(String(cfg_r.get("reason", ""))))
+		if ui_root != null:
+			ui_root.open_stall_config_tray({
+				"pid": pid_s,
+				"item_id": iid_s,
+				"name": String(st_d.get("name", "")),
+				"sign_design_id": String(st_d.get("sign_design_id", "")),
+				"manager_cid": String(st_d.get("manager_cid", "")),
+				"designs": designs,
+				"residents": res_opts,
+				"bound_cid": key_cid,
+				"bound_control_seq": control_switch_seq,
+				"on_save": on_save_st,
+			})
+		return {"ok": true, "opened": "stall"}
+
+	if k == "commerce_buy_item":
+		var scope_b := String(act.get("scope", "outdoor")).strip_edges().to_lower()
+		var hid_b := String(act.get("home_id", "")).strip_edges()
+		var rid_b := String(act.get("room_id", "main")).strip_edges()
+		var uid_b := String(act.get("uid", "")).strip_edges()
+		var pid_b := String(act.get("pid", "")).strip_edges()
+		var ocell_b := Vector2i(-1, -1)
+		if scope_b == "outdoor" and tile_map != null and tile_map.placements.has(pid_b):
+			var pdb := tile_map.placements[pid_b] as Dictionary
+			ocell_b = Vector2i(int(pdb.get("cx", -1)), int(pdb.get("cz", -1)))
+		var buy_r := IslePlayerCommerceScript.purchase_listing({
+			"session": session,
+			"scope": scope_b,
+			"home_id": hid_b,
+			"room_id": rid_b,
+			"uid": uid_b,
+			"pid": pid_b,
+			"homes_store": homes,
+			"tile_map": tile_map,
+			"residents_store": residents,
+			"db": db,
+			"ugc_registry": ugc_registry,
+			"buyer_kind": "resident",
+			"buyer_cid": key_cid,
+		})
+		if bool(buy_r.get("ok", false)):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			_refresh_commerce_visuals(scope_b, hid_b, rid_b, ocell_b)
+			var b_act := get_resident_actor(key_cid)
+			if b_act != null and is_instance_valid(b_act) and b_act.visible:
+				b_act.show_pixel_bubble("sparkle", "", 2.4)
+			if ui_root != null:
+				ui_root.show_toast("买下了%s · %dG" % [String(buy_r.get("display_name", "")), int(buy_r.get("price", 0))])
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			if ui_root != null:
+				ui_root.show_toast(_commerce_error_toast(String(buy_r.get("reason", ""))))
+		return buy_r
+
+	return {"ok": false, "reason": "unknown_commerce_action"}

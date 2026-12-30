@@ -11,6 +11,7 @@ class_name IsleHud
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleResidentRailScript = preload("res://scripts/isle/ui/isle_resident_rail.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
@@ -108,6 +109,7 @@ var _hover_chip_layer: Control = null
 var _hover_chip_ready: bool = false
 var _hover_chip_last_hide_ms: int = -10000
 var _hover_chip_delay_tw: Tween = null
+var _resident_rail: IsleResidentRailScript = null
 var _minimap_ping_layer: Control = null
 var _last_minimap_ping_sig: int = -1
 
@@ -201,6 +203,8 @@ func setup_camera_follow(p_game: Node, p_ui_root: Node, p_actor: Node3D, p_cam_r
 	player_actor_ref = p_actor
 	camera_rig_ref = p_cam_rig
 	kernel_ref = p_kernel
+	if _resident_rail != null and is_instance_valid(_resident_rail):
+		_resident_rail.bind_refs(self, ui_root_ref, kernel_ref)
 	if camera_rig_ref != null and is_instance_valid(camera_rig_ref):
 		set_camera_following(bool(camera_rig_ref.get("follow_actor")))
 		set_overhead_view_active(bool(camera_rig_ref.get("overhead_view_active")))
@@ -389,6 +393,8 @@ func set_mouse_outside_window(outside: bool) -> void:
 		_offscreen_hovered = false
 		if _hovered_icon_btn != null:
 			_set_hovered_icon_btn(null)
+		if _resident_rail != null and is_instance_valid(_resident_rail):
+			_resident_rail.clear_hover_state()
 		if _offscreen_touch_idx < 0:
 			_offscreen_pressed = false
 	else:
@@ -495,6 +501,9 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_last_autosave_rect)
 	if _offscreen_vis_t > 0.15 and _offscreen_hit_rect.has_area():
 		out.append(_offscreen_hit_rect)
+	if _resident_rail != null and is_instance_valid(_resident_rail):
+		for rr in _resident_rail.get_obstacle_rects():
+			out.append(rr)
 	return out
 
 
@@ -772,6 +781,33 @@ func _ready() -> void:
 	_hover_chip_layer.z_index = 2
 	_hover_chip_layer.draw.connect(func() -> void: _draw_hover_label_chip(_hover_chip_layer))
 	add_child(_hover_chip_layer)
+
+	_resident_rail = IsleResidentRailScript.new()
+	add_child(_resident_rail)
+
+
+func get_resident_rail() -> IsleResidentRailScript:
+	return _resident_rail
+
+
+func is_resident_rail_hovered() -> bool:
+	return _resident_rail != null and is_instance_valid(_resident_rail) and _resident_rail.is_pointer_hovered()
+
+
+func is_resident_rail_hit(ui_pos: Vector2) -> bool:
+	return _resident_rail != null and is_instance_valid(_resident_rail) and _resident_rail.hit_test_point(ui_pos)
+
+
+func close_resident_rail_popover() -> void:
+	if _resident_rail != null and is_instance_valid(_resident_rail):
+		_resident_rail.close_popover()
+
+
+func refresh_resident_rail(invalidate_portraits: bool = false) -> void:
+	if _resident_rail != null and is_instance_valid(_resident_rail):
+		if invalidate_portraits:
+			_resident_rail.invalidate_portraits()
+		_resident_rail._sync_now(true)
 
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
@@ -1282,7 +1318,13 @@ func _layout_controls() -> void:
 				nb.tone = "mint"
 				nb.queue_redraw()
 			nb.set_key_size(Vector2(cw, n_ch))
-			nb.position = Vector2(roundf(vs.x - m - cw), cy)
+			var nb_x := roundf(vs.x - m - cw)
+			if _resident_rail != null and is_instance_valid(_resident_rail) and _resident_rail.is_rail_visible():
+				var rr_nb := _resident_rail.get_rail_rect()
+				var cand_nb := Rect2(nb_x, cy, cw, n_ch)
+				if cand_nb.intersects(rr_nb.grow(M.SP_4)):
+					nb_x = roundf(maxf(m, rr_nb.position.x - M.SP_8 - cw))
+			nb.position = Vector2(nb_x, cy)
 			nb.visible = true
 			cur_y_bot = cy - n_gap
 		else:
@@ -1492,6 +1534,8 @@ func _notification(what: int) -> void:
 		_offscreen_hovered = false
 		if _hovered_icon_btn != null:
 			_set_hovered_icon_btn(null)
+		if _resident_rail != null and is_instance_valid(_resident_rail):
+			_resident_rail.clear_hover_state()
 		if _offscreen_touch_idx < 0:
 			_offscreen_pressed = false
 	elif what == NOTIFICATION_WM_MOUSE_ENTER:
@@ -1645,6 +1689,9 @@ func _collect_offscreen_obstacles() -> Array[Rect2]:
 			for tr_v in tb_rects:
 				if tr_v is Rect2 and (tr_v as Rect2).has_area():
 					obstacles.append(tr_v as Rect2)
+	if _resident_rail != null and is_instance_valid(_resident_rail):
+		for rr_o in _resident_rail.get_obstacle_rects():
+			obstacles.append(rr_o)
 	return obstacles
 
 
@@ -2520,7 +2567,12 @@ func _draw() -> void:
 		var a_slide := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - a_ease) * -3.0)
 		var aw := roundf(M.measure_text_px(_autosave_label, 12) + 34.0)
 		var ah := 22.0 if (_is_pixel_desktop() or _is_compact) else 26.0
-		var ar := Rect2(roundf(vs.x - m - aw), roundf(m + a_slide), aw, ah)
+		var ax := roundf(vs.x - m - aw)
+		if _resident_rail != null and is_instance_valid(_resident_rail) and _resident_rail.is_rail_visible():
+			var rr_as := _resident_rail.get_rail_rect()
+			if Rect2(ax, roundf(m + a_slide), aw, ah).intersects(rr_as.grow(M.SP_4)):
+				ax = roundf(maxf(m, rr_as.position.x - M.SP_8 - aw))
+		var ar := Rect2(ax, roundf(m + a_slide), aw, ah)
 		_last_autosave_rect = ar
 		var bg_c := Color(0.96, 0.94, 0.88, 0.94 * a_ease)
 		var bd_c := Color(0.42, 0.39, 0.34, 0.88 * a_ease)

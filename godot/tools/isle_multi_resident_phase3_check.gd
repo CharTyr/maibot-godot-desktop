@@ -1805,7 +1805,7 @@ func _check_9_round1_adversarial_regressions(ctx: Dictionary) -> void:
 	k.residents.get_resident(cid3).display_name = "长名字测试居民第3号"
 	var vm8 = k.ui_root.villager_modal
 	vm8.setup(k.db, k.villagers, k.clock, k.autonomy, k.resident_gateway, k.thumb_baker, k.world_props.catalog, k.onboarding, k)
-	check(vm8._fit_font_px("长名字测试居民第3号", 30.0, 12.0, 8.0) >= 12.0, "P2-05 _fit_font_px strictly enforces >= 12px Zpix floor")
+	check(vm8.BODY_FS >= 12 and M.snap_font_size(8) >= 12, "P2-05 VillagerModal strictly enforces >= 12px pixel-font floor", [vm8.BODY_FS, M.snap_font_size(8)])
 	vm8.open_modal(cid3)
 	for vp8 in [Vector2(1320, 828), Vector2(540, 360)]:
 		vm8.set_anchors_preset(Control.PRESET_TOP_LEFT)

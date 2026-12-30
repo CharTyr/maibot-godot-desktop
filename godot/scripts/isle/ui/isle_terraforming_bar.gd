@@ -128,13 +128,30 @@ func _ready() -> void:
 	resized.connect(_on_resized)
 
 
-func sync_stock(pockets: IslePockets, home: IsleHome, op: String, ground: int, path: int) -> void:
+static func _homes_cache_sig(home_or_homes: Variant) -> Vector2i:
+	if home_or_homes == null:
+		return Vector2i(0, -1)
+	if not (home_or_homes is Array):
+		return Vector2i(home_or_homes.get_instance_id(), int(home_or_homes.storage_revision))
+	var arr := home_or_homes as Array
+	var id_sig: int = (arr.size() * 97 + 13) & 0x7FFFFFFF
+	var rev_sig: int = 17
+	for h_v in arr:
+		if h_v == null:
+			continue
+		id_sig = ((id_sig * 31) + (int(h_v.get_instance_id()) & 0x7FFFFFFF)) & 0x7FFFFFFF
+		rev_sig = ((rev_sig * 31) + int(h_v.get("storage_revision"))) & 0x7FFFFFFF
+	return Vector2i(id_sig, rev_sig)
+
+
+func sync_stock(pockets: IslePockets, home: Variant, op: String, ground: int, path: int) -> void:
 	if not is_active:
 		return
 	var selection := Vector2i(ground, path)
 	var changed := op != _stock_op or selection != _stock_ground_path
+	var h_sig := _homes_cache_sig(home)
 	var read_bag := changed or _pocket_id != pockets.get_instance_id() or _pocket_revision != pockets.stock_revision
-	var read_store := changed or _home_id != home.get_instance_id() or _storage_revision != home.storage_revision
+	var read_store := changed or _home_id != h_sig.x or _storage_revision != h_sig.y
 	if not read_bag and not read_store:
 		return
 	_stock_op = op
@@ -146,16 +163,16 @@ func sync_stock(pockets: IslePockets, home: IsleHome, op: String, ground: int, p
 		_pocket_counts = Strokes.Ledger.count_available(pockets.slots, costs, pockets.equipped_slot)
 		pocket_scans += int(not costs.is_empty())
 	if read_store:
-		_home_id = home.get_instance_id()
-		_storage_revision = home.storage_revision
-		_storage_counts = Strokes.Ledger.count_available(home.storage_items, costs)
+		_home_id = h_sig.x
+		_storage_revision = h_sig.y
+		_storage_counts = Strokes.Ledger.count_available_homes(home, costs)
 		storage_scans += int(not costs.is_empty())
 	var labels := PackedStringArray()
 	var disp_labels := PackedStringArray()
 	for id: String in costs:
 		var item_nm := pockets.db.get_item_name(id)
 		var cost_n := int(costs[id])
-		var avail_n := int(_pocket_counts[id]) + int(_storage_counts[id])
+		var avail_n := int(_pocket_counts[id]) + int(_storage_counts.get(id, 0))
 		labels.append("%s ×%d / %d" % [item_nm, cost_n, avail_n])
 		disp_labels.append("%s %d / %d" % [item_nm, avail_n, cost_n])
 	var raw_s := "口袋+仓  " + "   ".join(labels) if not labels.is_empty() else ""
@@ -163,14 +180,14 @@ func sync_stock(pockets: IslePockets, home: IsleHome, op: String, ground: int, p
 	set_stock(raw_s, disp_s)
 
 
-func sync_stock_dict(pockets: IslePockets, home: IsleHome, costs: Dictionary, prefix: String = "") -> void:
+func sync_stock_dict(pockets: IslePockets, home: Variant, costs: Dictionary, prefix: String = "") -> void:
 	if not is_active:
 		return
 	if costs.is_empty():
 		set_stock(prefix)
 		return
 	var p_cnt := Strokes.Ledger.count_available(pockets.slots, costs, pockets.equipped_slot)
-	var s_cnt := Strokes.Ledger.count_available(home.storage_items, costs)
+	var s_cnt := Strokes.Ledger.count_available_homes(home, costs)
 	var labels := PackedStringArray()
 	var disp_labels := PackedStringArray()
 	for id: String in costs:

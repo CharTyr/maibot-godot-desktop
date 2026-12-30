@@ -10,8 +10,20 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleHomesteadStorageScript = preload("res://scripts/isle/facilities/isle_homestead_storage.gd")
 
 const MAX_CUSTOM_RECIPES: int = 48
+
+const HELPER_SHAREABLE_CATEGORIES: PackedStringArray = [
+	"material",
+	"forage",
+	"fruit",
+	"shell",
+	"crop",
+	"flower",
+	"fish",
+	"sea",
+]
 
 const PROGRESSION_LOCKED_RECIPES: Array[String] = [
 	"diy_golden_watering_can",
@@ -408,67 +420,229 @@ func _collect_cooking_provenance(req: Dictionary, pockets: IslePocketsScript, ex
 	return out
 
 
-static func add_storage_counts(home, counts: Dictionary, totals: Dictionary) -> void:
-	if home == null:
+static func is_helper_slot_usable(sd: Dictionary, p_db: IsleContentDBScript = null, is_equipped: bool = false) -> bool:
+	## Strict fail-closed eligibility filter for a temporary companion's pocket slot:
+	## NEVER touches locked/protected/keepsake/equipped slots, money/tickets, tools, key items, or personal items.
+	if is_equipped or sd.is_empty():
+		return false
+	var iid := String(sd.get("id", "")).strip_edges()
+	if iid.is_empty() or int(sd.get("qty", 0)) <= 0:
+		return false
+	if bool(sd.get("locked", false)) or IslePocketsScript.is_slot_dict_locked(sd):
+		return false
+	var meta_v: Variant = sd.get("meta", {})
+	if meta_v is Dictionary:
+		var md := meta_v as Dictionary
+		if bool(md.get("locked", false)) or bool(md.get("protected", false)) or bool(md.get("keepsake", false)):
+			return false
+		if bool(md.get("personal", false)):
+			return false
+		if not String(md.get("personal_owner", "")).strip_edges().is_empty():
+			return false
+		if not String(md.get("owner_cid", "")).strip_edges().is_empty():
+			return false
+		if not String(md.get("gift_to", "")).strip_edges().is_empty():
+			return false
+		if not String(md.get("gift_from", "")).strip_edges().is_empty():
+			return false
+	if iid.begins_with("tool_") or iid.begins_with("bells_bag_") or iid.begins_with("photo_"):
+		return false
+	if iid in ["flower_lily_of_valley", "gyroid_fragment"]:
+		return false
+	if p_db != null:
+		if p_db.is_key_item(iid):
+			return false
+		var cat := p_db.get_item_category(iid)
+		if not HELPER_SHAREABLE_CATEGORIES.has(cat):
+			return false
+		if p_db.item_has_tag(iid, "tool") or p_db.item_has_tag(iid, "keepsake") \
+			or p_db.item_has_tag(iid, "unsellable") or p_db.item_has_tag(iid, "no_sell") \
+			or p_db.item_has_tag(iid, "ugc") or p_db.item_has_tag(iid, "villager_photo") \
+			or p_db.item_has_tag(iid, "photo") or p_db.item_has_tag(iid, "key_item") \
+			or p_db.item_has_tag(iid, "dish") or p_db.item_has_tag(iid, "fence"):
+			return false
+	return true
+
+
+static func add_helper_pocket_counts(
+	helper_pockets: IslePocketsScript,
+	counts: Dictionary,
+	totals: Dictionary,
+	p_db: IsleContentDBScript = null,
+	primary_pockets: IslePocketsScript = null
+) -> void:
+	if helper_pockets == null or helper_pockets == primary_pockets:
 		return
-	for stack in home.storage_items:
-		var iid := String(stack.id)
-		totals[iid] = int(totals.get(iid, 0)) + int(stack.qty)
-		if not IslePocketsScript.is_slot_dict_locked(stack) and not stack.get("locked", false):
-			counts[iid] = int(counts.get(iid, 0)) + int(stack.qty)
+	var use_db: IsleContentDBScript = p_db if p_db != null else helper_pockets.db
+	var n_slots := helper_pockets.slots.size()
+	for i in range(n_slots):
+		var sd := _read_slot_ro(helper_pockets, i)
+		if not is_helper_slot_usable(sd, use_db, i == helper_pockets.equipped_slot):
+			continue
+		var iid := String(sd.get("id", ""))
+		var q := int(sd.get("qty", 0))
+		counts[iid] = int(counts.get(iid, 0)) + q
+		totals[iid] = int(totals.get(iid, 0)) + q
+
+
+static func _capture_slot_qtys(slots_arr: Array) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(slots_arr.size())
+	for i in range(slots_arr.size()):
+		var sv: Variant = slots_arr[i]
+		out[i] = int((sv as Dictionary).get("qty", 0)) if (sv is Dictionary and not (sv as Dictionary).is_empty()) else 0
+	return out
+
+
+static func _slice_qty_changed(before_qtys: PackedInt32Array, slots_arr: Array, start_i: int, count: int) -> bool:
+	for idx in range(start_i, start_i + count):
+		var sv: Variant = slots_arr[idx]
+		var after_q := int((sv as Dictionary).get("qty", 0)) if (sv is Dictionary and not (sv as Dictionary).is_empty()) else 0
+		if after_q != before_qtys[idx]:
+			return true
+	return false
+
+
+static func _normalize_homes(home_arg: Variant) -> Array:
+	return IsleHomesteadStorageScript.normalize_homes_arg(home_arg)
+
+
+static func add_storage_counts(home, counts: Dictionary, totals: Dictionary) -> void:
+	for h in _normalize_homes(home):
+		var st_v: Variant = h.get("storage_items")
+		if not (st_v is Array):
+			continue
+		for stack in (st_v as Array):
+			if not (stack is Dictionary) or (stack as Dictionary).is_empty():
+				continue
+			var sd := stack as Dictionary
+			var iid := String(sd.get("id", ""))
+			if iid.is_empty():
+				continue
+			totals[iid] = int(totals.get(iid, 0)) + int(sd.get("qty", 0))
+			if not IslePocketsScript.is_slot_dict_locked(sd) and not bool(sd.get("locked", false)):
+				counts[iid] = int(counts.get(iid, 0)) + int(sd.get("qty", 0))
 
 
 static func add_cooking_home_counts(home, counts: Dictionary, totals: Dictionary) -> void:
-	## Stove direct-pull: aggregates unlocked culinary stock from home.fridge_items + home.storage_items!
-	if home == null:
-		return
-	if home.get("fridge_items") is Array:
-		for fstack in (home.fridge_items as Array):
-			if not (fstack is Dictionary) or (fstack as Dictionary).is_empty():
-				continue
-			var fd := fstack as Dictionary
-			var fiid := String(fd.get("id", ""))
-			if fiid.is_empty():
-				continue
-			var fq := int(fd.get("qty", 0))
-			totals[fiid] = int(totals.get(fiid, 0)) + fq
-			if not IslePocketsScript.is_slot_dict_locked(fd) and not bool(fd.get("locked", false)):
-				counts[fiid] = int(counts.get(fiid, 0)) + fq
-	add_storage_counts(home, counts, totals)
+	## Stove direct-pull: aggregates unlocked culinary stock from shared fridge_items + storage_items across all homes!
+	var homes := _normalize_homes(home)
+	for h in homes:
+		if h.get("fridge_items") is Array:
+			for fstack in (h.fridge_items as Array):
+				if not (fstack is Dictionary) or (fstack as Dictionary).is_empty():
+					continue
+				var fd := fstack as Dictionary
+				var fiid := String(fd.get("id", ""))
+				if fiid.is_empty():
+					continue
+				var fq := int(fd.get("qty", 0))
+				totals[fiid] = int(totals.get(fiid, 0)) + fq
+				if not IslePocketsScript.is_slot_dict_locked(fd) and not bool(fd.get("locked", false)):
+					counts[fiid] = int(counts.get(fiid, 0)) + fq
+	add_storage_counts(homes, counts, totals)
 
 
-func _build_cooking_linked_view(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home) -> Dictionary:
-	## consume_items walks backwards: [storage (0..ns-1), fridge (ns..ns+nf-1), pockets (ns+nf..end)]
-	## so pockets are consumed FIRST, then home fridge SECOND, then home storage THIRD!
+func _build_craft_linked_view(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home: Variant = null, helper_pockets: IslePocketsScript = null) -> Dictionary:
+	## consume_items walks backwards: [storage_last..storage_first, helper, pockets]
+	## so pockets are consumed FIRST, helper pockets SECOND, then homes[0]..homes[N-1] storage in order!
 	var view := IslePocketsScript.new()
 	view.db = db
-	var st_arr: Array = home.storage_items if (home != null and home.get("storage_items") is Array) else []
-	var fr_arr: Array = home.fridge_items if (home != null and home.get("fridge_items") is Array) else []
-	var ns := st_arr.size()
-	var nf := fr_arr.size()
-	view.slots = st_arr.duplicate()
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	var homes := _normalize_homes(home)
+	var st_spans: Array[Dictionary] = []
+	view.slots = []
+	for hi in range(homes.size() - 1, -1, -1):
+		var h_obj: Variant = homes[hi]
+		var st_arr: Array = h_obj.storage_items if (h_obj != null and h_obj.get("storage_items") is Array) else []
+		var start_i := view.slots.size()
+		var cnt := st_arr.size()
+		for i in range(cnt):
+			var st_d: Variant = st_arr[i]
+			if st_d is Dictionary and req.has(String((st_d as Dictionary).get("id", ""))):
+				view.slots.append((st_d as Dictionary).duplicate(true))
+			else:
+				view.slots.append(st_d)
+		st_spans.append({"home": h_obj, "start": start_i, "count": cnt})
+	var ns := view.slots.size()
+	var nh := eff_helper.slots.size() if eff_helper != null else 0
+	if eff_helper != null:
+		view.slots.append_array(eff_helper.slots.duplicate(true))
+	view.slots.append_array(pockets.slots.duplicate(true))
+	view.capacity = view.slots.size()
+	var skip: Dictionary = {}
 	for i in range(ns):
-		if req.has(String((view.slots[i] as Dictionary).get("id", ""))):
-			view.slots[i] = (view.slots[i] as Dictionary).duplicate(true)
-	var fr_copy := fr_arr.duplicate()
-	for j in range(nf):
-		if req.has(String((fr_copy[j] as Dictionary).get("id", ""))):
-			fr_copy[j] = (fr_copy[j] as Dictionary).duplicate(true)
-	view.slots.append_array(fr_copy)
+		var sd_i: Variant = view.slots[i]
+		if not (sd_i is Dictionary) or (sd_i as Dictionary).is_empty() or IslePocketsScript.is_slot_dict_locked(sd_i as Dictionary) or bool((sd_i as Dictionary).get("locked", false)):
+			skip[i] = true
+	if eff_helper != null:
+		for j in range(nh):
+			var sd_h := view.slots[ns + j] as Dictionary
+			if not is_helper_slot_usable(sd_h, db, j == eff_helper.equipped_slot):
+				skip[ns + j] = true
+	for k_ex in excluded.keys():
+		skip[ns + nh + int(k_ex)] = true
+	return {"view": view, "skip": skip, "ns": ns, "nh": nh, "st_spans": st_spans, "helper": eff_helper}
+
+
+func _build_cooking_linked_view(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home: Variant = null, helper_pockets: IslePocketsScript = null) -> Dictionary:
+	## consume_items walks backwards: [storage_last..storage_first, fridge_last..fridge_first, helper, pockets]
+	## so pockets are consumed FIRST, helper SECOND, shared fridges THIRD, shared storages FOURTH!
+	var view := IslePocketsScript.new()
+	view.db = db
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	var homes := _normalize_homes(home)
+	var st_spans: Array[Dictionary] = []
+	var fr_spans: Array[Dictionary] = []
+	view.slots = []
+	for hi in range(homes.size() - 1, -1, -1):
+		var h_obj: Variant = homes[hi]
+		var st_arr: Array = h_obj.storage_items if (h_obj != null and h_obj.get("storage_items") is Array) else []
+		var start_s := view.slots.size()
+		var cnt_s := st_arr.size()
+		for i in range(cnt_s):
+			var st_d: Variant = st_arr[i]
+			if st_d is Dictionary and req.has(String((st_d as Dictionary).get("id", ""))):
+				view.slots.append((st_d as Dictionary).duplicate(true))
+			else:
+				view.slots.append(st_d)
+		st_spans.append({"home": h_obj, "start": start_s, "count": cnt_s})
+	var ns := view.slots.size()
+	for hi_f in range(homes.size() - 1, -1, -1):
+		var hf_obj: Variant = homes[hi_f]
+		var fr_arr: Array = hf_obj.fridge_items if (hf_obj != null and hf_obj.get("fridge_items") is Array) else []
+		var start_f := view.slots.size()
+		var cnt_f := fr_arr.size()
+		for j in range(cnt_f):
+			var fr_d: Variant = fr_arr[j]
+			if fr_d is Dictionary and req.has(String((fr_d as Dictionary).get("id", ""))):
+				view.slots.append((fr_d as Dictionary).duplicate(true))
+			else:
+				view.slots.append(fr_d)
+		fr_spans.append({"home": hf_obj, "start": start_f, "count": cnt_f})
+	var nf := view.slots.size() - ns
+	var nh := eff_helper.slots.size() if eff_helper != null else 0
+	if eff_helper != null:
+		view.slots.append_array(eff_helper.slots.duplicate(true))
 	view.slots.append_array(pockets.slots.duplicate(true))
 	view.capacity = view.slots.size()
 	var skip: Dictionary = {}
 	for i in range(ns + nf):
-		var sd_i := view.slots[i] as Dictionary
-		if sd_i.is_empty() or IslePocketsScript.is_slot_dict_locked(sd_i) or bool(sd_i.get("locked", false)):
+		var sd_i: Variant = view.slots[i]
+		if not (sd_i is Dictionary) or (sd_i as Dictionary).is_empty() or IslePocketsScript.is_slot_dict_locked(sd_i as Dictionary) or bool((sd_i as Dictionary).get("locked", false)):
 			skip[i] = true
+	if eff_helper != null:
+		for h_i in range(nh):
+			var sd_h := view.slots[ns + nf + h_i] as Dictionary
+			if not is_helper_slot_usable(sd_h, db, h_i == eff_helper.equipped_slot):
+				skip[ns + nf + h_i] = true
 	for k_ex in excluded.keys():
-		skip[ns + nf + int(k_ex)] = true
-	return {"view": view, "skip": skip, "ns": ns, "nf": nf}
+		skip[ns + nf + nh + int(k_ex)] = true
+	return {"view": view, "skip": skip, "ns": ns, "nf": nf, "nh": nh, "st_spans": st_spans, "fr_spans": fr_spans, "helper": eff_helper}
 
 
 func _pocket_only_req_portion(req: Dictionary, pockets: IslePocketsScript, eff_excl: Dictionary) -> Dictionary:
-	## Computes the exact subset of `req` that will be deducted from `pockets` (before spilling into fridge/storage).
+	## Computes the exact subset of `req` that will be deducted from `pockets` (before spilling into helper/fridge/storage).
 	var p_req: Dictionary = {}
 	var slot_n := pockets.slots.size()
 	for k in req.keys():
@@ -492,56 +666,76 @@ func _pocket_only_req_portion(req: Dictionary, pockets: IslePocketsScript, eff_e
 	return p_req
 
 
-func _consume_cooking_linked(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home, cook_ctx: Dictionary = {}) -> Dictionary:
-	var ctx := _build_cooking_linked_view(req, pockets, excluded, home)
+func _consume_cooking_linked(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home: Variant, cook_ctx: Dictionary = {}, helper_pockets: IslePocketsScript = null) -> Dictionary:
+	var ctx := _build_cooking_linked_view(req, pockets, excluded, home, helper_pockets)
 	var view: IslePocketsScript = ctx["view"] as IslePocketsScript
 	var skip: Dictionary = ctx["skip"] as Dictionary
 	var ns := int(ctx["ns"])
 	var nf := int(ctx["nf"])
+	var nh := int(ctx["nh"])
+	var st_spans: Array = ctx.get("st_spans", []) as Array
+	var fr_spans: Array = ctx.get("fr_spans", []) as Array
+	var eff_helper: IslePocketsScript = ctx["helper"] as IslePocketsScript
+	var before_qtys := _capture_slot_qtys(view.slots)
 	var gift := _collect_harbor_gift_taint(req, view, skip)
 	var prov := _collect_cooking_provenance(req, view, skip, cook_ctx)
 	var result := view.consume_items(req, skip, true)
 	if bool(result.get("ok", false)):
-		if home != null:
-			home.edit_storage().assign(view.slots.slice(0, ns).filter(func(st): return not (st as Dictionary).is_empty()))
-			var next_fr: Array[Dictionary] = []
-			for f_el in view.slots.slice(ns, ns + nf):
-				if f_el is Dictionary and not (f_el as Dictionary).is_empty():
-					next_fr.append(f_el as Dictionary)
-			home.fridge_items = next_fr
-		pockets.edit_slots().assign(view.slots.slice(ns + nf))
+		for sp_s_v in st_spans:
+			var sp_s := sp_s_v as Dictionary
+			var h_s: Variant = sp_s["home"]
+			var s_st := int(sp_s["start"])
+			var s_cnt := int(sp_s["count"])
+			if h_s != null and s_cnt > 0 and _slice_qty_changed(before_qtys, view.slots, s_st, s_cnt):
+				h_s.edit_storage().assign(view.slots.slice(s_st, s_st + s_cnt).filter(func(st): return st is Dictionary and not (st as Dictionary).is_empty()))
+		for sp_f_v in fr_spans:
+			var sp_f := sp_f_v as Dictionary
+			var h_f: Variant = sp_f["home"]
+			var f_st := int(sp_f["start"])
+			var f_cnt := int(sp_f["count"])
+			if h_f != null and f_cnt > 0 and _slice_qty_changed(before_qtys, view.slots, f_st, f_cnt):
+				var next_fr: Array[Dictionary] = []
+				for f_el in view.slots.slice(f_st, f_st + f_cnt):
+					if f_el is Dictionary and not (f_el as Dictionary).is_empty():
+						next_fr.append(f_el as Dictionary)
+				h_f.fridge_items = next_fr
+		if eff_helper != null and nh > 0 and _slice_qty_changed(before_qtys, view.slots, ns + nf, nh):
+			eff_helper.edit_slots().assign(view.slots.slice(ns + nf, ns + nf + nh))
+		if _slice_qty_changed(before_qtys, view.slots, ns + nf + nh, pockets.slots.size()):
+			pockets.edit_slots().assign(view.slots.slice(ns + nf + nh))
 		result["gift"] = gift
 		result["prov"] = prov
 	return result
 
 
-func _consume_linked(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home) -> Dictionary:
-	# consume_items walks backwards: put storage first so pocket slots are used first.
-	var view := IslePocketsScript.new()
-	view.db = db
-	var n: int = home.storage_items.size()
-	view.slots = home.storage_items.duplicate()
-	for i in n:
-		if req.has(view.slots[i].id):
-			view.slots[i] = view.slots[i].duplicate(true)
-	view.slots.append_array(pockets.slots.duplicate(true))
-	view.capacity = view.slots.size()
-	var skip := {}
-	for i in n:
-		if view.is_slot_locked(i) or view.slots[i].get("locked", false):
-			skip[i] = true
-	for i in excluded:
-		skip[n + int(i)] = true
+func _consume_linked(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home: Variant, helper_pockets: IslePocketsScript = null) -> Dictionary:
+	var ctx := _build_craft_linked_view(req, pockets, excluded, home, helper_pockets)
+	var view: IslePocketsScript = ctx["view"] as IslePocketsScript
+	var skip: Dictionary = ctx["skip"] as Dictionary
+	var ns := int(ctx["ns"])
+	var nh := int(ctx["nh"])
+	var st_spans: Array = ctx.get("st_spans", []) as Array
+	var eff_helper: IslePocketsScript = ctx["helper"] as IslePocketsScript
+	var before_qtys := _capture_slot_qtys(view.slots)
 	var gift := _collect_harbor_gift_taint(req, view, skip)
 	var result := view.consume_items(req, skip, true)
-	if result.ok:
-		home.edit_storage().assign(view.slots.slice(0, n).filter(func(st): return not st.is_empty()))
-		pockets.edit_slots().assign(view.slots.slice(n))
+	if bool(result.get("ok", false)):
+		for sp_s_v in st_spans:
+			var sp_s := sp_s_v as Dictionary
+			var h_s: Variant = sp_s["home"]
+			var s_st := int(sp_s["start"])
+			var s_cnt := int(sp_s["count"])
+			if h_s != null and s_cnt > 0 and _slice_qty_changed(before_qtys, view.slots, s_st, s_cnt):
+				h_s.edit_storage().assign(view.slots.slice(s_st, s_st + s_cnt).filter(func(st): return st is Dictionary and not (st as Dictionary).is_empty()))
+		if eff_helper != null and nh > 0 and _slice_qty_changed(before_qtys, view.slots, ns, nh):
+			eff_helper.edit_slots().assign(view.slots.slice(ns, ns + nh))
+		if _slice_qty_changed(before_qtys, view.slots, ns + nh, pockets.slots.size()):
+			pockets.edit_slots().assign(view.slots.slice(ns + nh))
 		result["gift"] = gift
 	return result
 
 
-func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, station_kind: String, batch_qty: int, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, require_learned: bool = true) -> Dictionary:
+func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, station_kind: String, batch_qty: int, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, require_learned: bool = true, helper_pockets: IslePocketsScript = null) -> Dictionary:
 	if db == null or pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if batch_qty < 1 or batch_qty > 5:
@@ -561,6 +755,7 @@ func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, stat
 	var req := _scaled_ingredients(recipe, batch_qty)
 	if req.is_empty():
 		return {"ok": false, "reason": "invalid_ingredients"}
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
 	var eff_excl: Dictionary = pockets.get_protected_slot_set(true)
 	var has_base_excluded := excluded is Dictionary and not (excluded as Dictionary).is_empty()
 	if has_base_excluded:
@@ -584,11 +779,15 @@ func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, stat
 			all_counts[sid] = int(all_counts.get(sid, 0)) + q
 			if not (has_eff_excluded and eff_excl.has(i)):
 				counts[sid] = int(counts.get(sid, 0)) + q
-	if home != null:
+	if eff_helper != null:
+		add_helper_pocket_counts(eff_helper, counts, all_counts, db, pockets)
+	var homes_list := _normalize_homes(home)
+	var has_homes := not homes_list.is_empty()
+	if has_homes:
 		if req_station == "craft":
-			add_storage_counts(home, counts, all_counts)
+			add_storage_counts(homes_list, counts, all_counts)
 		elif req_station == "cooking":
-			add_cooking_home_counts(home, counts, all_counts)
+			add_cooking_home_counts(homes_list, counts, all_counts)
 	var locked_short := false
 	for k in req.keys():
 		var need := int(req[k])
@@ -605,17 +804,22 @@ func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, stat
 	var out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
 	var lim := maxi(1, db.get_stack_limit(out_id)) if db != null else 1
 	var needed_slots := out_qty if lim <= 1 else int(ceil(float(out_qty) / float(lim)))
-	if free_slots >= needed_slots or (home != null and req_station in ["craft", "cooking"]):
+	if free_slots >= needed_slots or (has_homes and req_station in ["craft", "cooking"]):
 		return {"ok": true, "station_kind": req_station}
 	var sim_meta: Dictionary = {}
 	var gift_taint_sim: Dictionary = {}
 	var prov_sim: Dictionary = {}
-	if req_station == "cooking" and home != null:
-		var c_ctx := _build_cooking_linked_view(req, pockets, eff_excl, home)
+	if req_station == "cooking" and (has_homes or eff_helper != null):
+		var c_ctx := _build_cooking_linked_view(req, pockets, eff_excl, homes_list, eff_helper)
 		var c_view: IslePocketsScript = c_ctx["view"] as IslePocketsScript
 		var c_skip: Dictionary = c_ctx["skip"] as Dictionary
 		gift_taint_sim = _collect_harbor_gift_taint(req, c_view, c_skip)
 		prov_sim = _collect_cooking_provenance(req, c_view, c_skip, cook_ctx)
+	elif req_station == "craft" and (has_homes or eff_helper != null):
+		var cr_ctx := _build_craft_linked_view(req, pockets, eff_excl, homes_list, eff_helper)
+		var cr_view: IslePocketsScript = cr_ctx["view"] as IslePocketsScript
+		var cr_skip: Dictionary = cr_ctx["skip"] as Dictionary
+		gift_taint_sim = _collect_harbor_gift_taint(req, cr_view, cr_skip)
 	else:
 		gift_taint_sim = _collect_harbor_gift_taint(req, pockets, eff_excl)
 		if req_station == "cooking":
@@ -640,22 +844,25 @@ func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, stat
 	elif not gift_taint_sim.is_empty():
 		sim_meta = gift_taint_sim.duplicate(true)
 	var outs := _build_outputs(recipe, batch_qty, sim_meta)
-	var pk_req := _pocket_only_req_portion(req, pockets, eff_excl) if (req_station == "cooking" and home != null) else req
+	var pk_req := _pocket_only_req_portion(req, pockets, eff_excl) if (has_homes or eff_helper != null) else req
 	if not pockets.can_replace_items(pk_req, outs, eff_excl, true):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true, "station_kind": req_station}
 
 
-func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null) -> Dictionary:
-	return _can_craft_recipe_dict(get_any_recipe(recipe_id), pockets, station_kind, batch_qty, excluded, cook_ctx, home, true)
+func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, helper_pockets: IslePocketsScript = null) -> Dictionary:
+	return _can_craft_recipe_dict(get_any_recipe(recipe_id), pockets, station_kind, batch_qty, excluded, cook_ctx, home, true, helper_pockets)
 
 
 func can_craft(recipe_id: String, pockets: IslePocketsScript, batch_qty: int = 1) -> Dictionary:
 	return can_craft_on(recipe_id, pockets, "craft", batch_qty)
 
 
-func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, station_kind: String, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, require_learned: bool = true) -> Dictionary:
-	var chk := _can_craft_recipe_dict(recipe, pockets, station_kind, batch_qty, excluded, cook_ctx, home, require_learned)
+func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, station_kind: String, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, require_learned: bool = true, helper_pockets: IslePocketsScript = null, depositor_cid: String = "") -> Dictionary:
+	var eff_helper: IslePocketsScript = helper_pockets if (helper_pockets != null and helper_pockets != pockets) else null
+	var homes_list := _normalize_homes(home)
+	var has_homes := not homes_list.is_empty()
+	var chk := _can_craft_recipe_dict(recipe, pockets, station_kind, batch_qty, excluded, cook_ctx, homes_list, require_learned, eff_helper)
 	if not bool(chk.get("ok", false)):
 		return chk
 	var recipe_id := String(recipe.get("id", "freeform_cook"))
@@ -668,17 +875,21 @@ func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, 
 	var out_id := String(recipe.get("output", ""))
 	var out_var := String(recipe.get("variant", ""))
 	var total_out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
-	var linked_craft := home != null and not is_cook
-	var linked_cook := home != null and is_cook
+	var use_linked_craft := (not is_cook) and (has_homes or eff_helper != null)
+	var use_linked_cook := is_cook and (has_homes or eff_helper != null)
+	var home_deliver_craft := has_homes and not is_cook
+	var home_deliver_cook := has_homes and is_cook
+	var pk_backup: Array = pockets.slots.duplicate(true) if (not home_deliver_craft and not home_deliver_cook) else []
+	var hl_backup: Array = eff_helper.slots.duplicate(true) if (eff_helper != null and not home_deliver_craft and not home_deliver_cook) else []
 	var gift_taint: Dictionary = {}
 	var cook_prov: Dictionary = {}
-	if linked_craft:
-		var consumed := _consume_linked(req, pockets, eff_excl, home)
-		if not consumed.ok:
+	if use_linked_craft:
+		var consumed := _consume_linked(req, pockets, eff_excl, homes_list, eff_helper)
+		if not bool(consumed.get("ok", false)):
 			return consumed
-		gift_taint = consumed.gift
-	elif linked_cook:
-		var c_consumed := _consume_cooking_linked(req, pockets, eff_excl, home, cook_ctx)
+		gift_taint = consumed.get("gift", {}) as Dictionary
+	elif use_linked_cook:
+		var c_consumed := _consume_cooking_linked(req, pockets, eff_excl, homes_list, cook_ctx, eff_helper)
 		if not bool(c_consumed.get("ok", false)):
 			return c_consumed
 		gift_taint = c_consumed.get("gift", {}) as Dictionary
@@ -709,7 +920,7 @@ func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, 
 	else:
 		out_meta = base_meta.duplicate(true)
 	var outs := _build_outputs(recipe, batch_qty, out_meta)
-	var c_res := {"ok": true} if (linked_craft or linked_cook) else pockets.consume_items(req, eff_excl, true)
+	var c_res := {"ok": true} if (use_linked_craft or use_linked_cook) else pockets.consume_items(req, eff_excl, true)
 	if not bool(c_res.get("ok", false)):
 		return c_res
 	var delivered_to := "pockets"
@@ -722,18 +933,22 @@ func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, 
 			add_meta = IsleFoodEcologyScript.make_fresh_meta(String(od["id"]), od_qty, db, base_meta)
 		elif not base_meta.is_empty():
 			add_meta = base_meta.duplicate(true)
-		if linked_craft:
-			var dest_w: String = home.deliver_workbench_item(pockets, db, String(od.id), od_qty, add_meta, od_var)
+		if home_deliver_craft:
+			var dest_w: String = IsleHomesteadStorageScript.deliver_workbench_item_shared(pockets, homes_list, db, String(od.id), od_qty, add_meta, od_var, depositor_cid)
 			if dest_w != "pockets":
 				delivered_to = dest_w
 			continue
-		if linked_cook and home.has_method("deliver_cooked_item"):
-			var dest_c: String = home.deliver_cooked_item(pockets, db, String(od["id"]), od_qty, od_var, add_meta)
+		if home_deliver_cook:
+			var dest_c: String = IsleHomesteadStorageScript.deliver_cooked_item_shared(pockets, homes_list, db, String(od["id"]), od_qty, od_var, add_meta, depositor_cid)
 			if dest_c != "pockets":
 				delivered_to = dest_c
 			continue
 		var a_res := pockets.add_item(String(od["id"]), od_qty, int(od.get("durability", -1)), od_var, add_meta)
 		if not bool(a_res.get("ok", false)):
+			if not pk_backup.is_empty():
+				pockets.edit_slots().assign(pk_backup)
+			if eff_helper != null and not hl_backup.is_empty():
+				eff_helper.edit_slots().assign(hl_backup)
 			return {"ok": false, "reason": "unexpected_add_failed"}
 	crafted_count += batch_qty
 	if is_cook:
@@ -770,8 +985,8 @@ func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, 
 	return res_out
 
 
-func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null) -> Dictionary:
-	return _execute_craft_recipe_dict(get_any_recipe(recipe_id), pockets, station_kind, nook_miles, batch_qty, excluded, cook_ctx, home, true)
+func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, helper_pockets: IslePocketsScript = null, depositor_cid: String = "") -> Dictionary:
+	return _execute_craft_recipe_dict(get_any_recipe(recipe_id), pockets, station_kind, nook_miles, batch_qty, excluded, cook_ctx, home, true, helper_pockets, depositor_cid)
 
 
 func build_freeform_recipe_dict(spec: Dictionary, author: String = "player") -> Dictionary:
@@ -798,14 +1013,20 @@ func build_freeform_recipe_dict(spec: Dictionary, author: String = "player") -> 
 	}
 
 
-func can_cook_freeform(spec: Dictionary, pockets: IslePocketsScript, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null) -> Dictionary:
+func can_cook_freeform(spec: Dictionary, pockets: IslePocketsScript, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, helper_pockets: IslePocketsScript = null) -> Dictionary:
 	var rec := build_freeform_recipe_dict(spec)
 	if rec.is_empty():
 		return {"ok": false, "reason": "invalid_ingredients"}
-	return _can_craft_recipe_dict(rec, pockets, "cooking", batch_qty, excluded, cook_ctx, home, false)
+	return _can_craft_recipe_dict(rec, pockets, "cooking", batch_qty, excluded, cook_ctx, home, false, helper_pockets)
 
 
-func cook_freeform(spec: Dictionary, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, author: String = "player", day_key: int = 0) -> Dictionary:
+func cook_freeform(spec: Dictionary, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null, author: String = "player", day_key: int = 0, helper_pockets: IslePocketsScript = null) -> Dictionary:
+	var rec := build_freeform_recipe_dict(spec, author)
+	if rec.is_empty():
+		return {"ok": false, "reason": "invalid_ingredients"}
+	var pre_chk := _can_craft_recipe_dict(rec, pockets, "cooking", batch_qty, excluded, cook_ctx, home, false, helper_pockets)
+	if not bool(pre_chk.get("ok", false)):
+		return pre_chk
 	var save_rec := bool(spec.get("save_recipe", false))
 	var saved_rid := ""
 	if save_rec:
@@ -813,12 +1034,10 @@ func cook_freeform(spec: Dictionary, pockets: IslePocketsScript, nook_miles: Isl
 		if not bool(sr_chk.get("ok", false)):
 			return sr_chk
 		saved_rid = String(sr_chk.get("recipe_id", ""))
-	var rec := build_freeform_recipe_dict(spec, author)
-	if rec.is_empty():
-		return {"ok": false, "reason": "invalid_ingredients"}
 	if not saved_rid.is_empty():
 		rec["id"] = saved_rid
-	var res := _execute_craft_recipe_dict(rec, pockets, "cooking", nook_miles, batch_qty, excluded, cook_ctx, home, false)
+	var dep_cid := "" if author == "player" else author
+	var res := _execute_craft_recipe_dict(rec, pockets, "cooking", nook_miles, batch_qty, excluded, cook_ctx, home, false, helper_pockets, dep_cid)
 	if bool(res.get("ok", false)) and not saved_rid.is_empty():
 		res["saved_recipe_id"] = saved_rid
 	return res

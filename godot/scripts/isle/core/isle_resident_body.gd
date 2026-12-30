@@ -4,6 +4,7 @@ class_name IsleResidentBody
 ## Separated from IsleDailyLife so each resident owns independent physical state
 ## while sharing one island-wide factual journal.
 
+const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 const SLEEP_RATE := 1.5
 const HUNGRY := 36.0
 const TIRED := 28.0
@@ -141,8 +142,6 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else maxf(0.0, seconds)
 		sleep_at = maxi(sleep_at, now)
 		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
-		if fullness < 85.0:
-			fullness = minf(85.0, fullness + elapsed * 0.25)
 		if energy >= 100.0:
 			mode = "awake"
 			sleep_at = 0
@@ -156,8 +155,6 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 	if loading:
 		if dt > 0.0:
 			energy = minf(100.0, energy + dt * 0.25)
-			if fullness < 75.0:
-				fullness = minf(75.0, fullness + dt * 0.15)
 		return {"ok": true, "mode": mode}
 	if dt <= 0.0:
 		return {"ok": true, "mode": mode}
@@ -185,12 +182,10 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		var clk: Variant = _main_clock(k)
 		if clk != null and clk.has_method("get_datetime"):
 			var hr := posmod(int((clk.call("get_datetime") as Dictionary).get("hour", 10)), 24)
-			is_sleep_hour = (hr >= 23 or hr < 7)
+			is_sleep_hour = Quirks.is_night(Quirks.settings(k.get("villagers"), actor_cid), hr, 23)
 
 	if mode == "rest":
 		energy = minf(100.0, energy + dt * (0.75 if home_rest else 0.50))
-		if fullness < 80.0:
-			fullness = minf(80.0, fullness + dt * 0.20)
 		if energy >= 88.0:
 			mode = "awake"
 			home_rest = false
@@ -199,8 +194,9 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 				k.indoor_world.stand_up_for(k, actor_cid, true)
 			_clear_non_hero_rest_visuals(k, actor_cid)
 	else:
-		if is_moving:
+		if not is_sleep_hour or is_moving:
 			fullness = maxf(0.0, fullness - dt / 540.0)
+		if is_moving:
 			energy = maxf(0.0, energy - dt / 480.0)
 			if energy <= TIRED and not is_swimming and not is_player_controlled:
 				mode = "rest"
@@ -208,12 +204,8 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 				bed = {}
 		elif in_cabin or is_sleep_hour or is_seated:
 			energy = minf(100.0, energy + dt * 0.50)
-			if fullness < 90.0:
-				fullness = minf(90.0, fullness + dt * 0.25)
 		else:
 			energy = minf(100.0, energy + dt * 0.25)
-			if fullness < 80.0:
-				fullness = minf(80.0, fullness + dt * 0.12)
 	return {"ok": true, "mode": mode}
 
 

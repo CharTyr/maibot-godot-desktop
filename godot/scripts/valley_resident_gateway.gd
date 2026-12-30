@@ -1975,6 +1975,14 @@ func _check_optional_request_id(cid_l: String, method: String, params: Dictionar
 	return {"has_id": true, "ok": true, "req_id": req_id, "epoch": req_epoch, "fingerprint": fp}
 
 
+func _resident_event_page(cid: String, cursor: int, limit: int) -> Dictionary:
+	var page: Dictionary = resident_events.read_since(cid, cursor, limit)
+	var ws = _get_ws()
+	if ws != null and ws.get("world_id") is String:
+		page["stream_id"] = (String(ws.world_id) + "|" + String(page.get("stream_id", ""))).sha256_text()
+	return page
+
+
 func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms: int = -1) -> Dictionary:
 	var t_ms := now_ms if now_ms >= 0 else Time.get_ticks_msec()
 	tick_leases(t_ms)
@@ -2003,7 +2011,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 	if not bool(cross_chk.get("ok", false)):
 		return cross_chk
 
-	var observation := method in ["self.observe", "perceive", "self.activity", "events.read", "events.poll", "chat.history", "chat.list", "journal.personal", "journal.list"]
+	var observation := method in ["self.observe", "perceive", "observe", "world.observe", "state.observe", "self.activity", "events.read", "events.poll", "chat.history", "chat.list", "journal.personal", "journal.list"]
 	var companion := String(cd.get("client_kind", "")) == "maibot_companion" or cred_scope == "companion"
 	if companion and (observation or method == "self.look") and not is_companion_observe_allowed(bound_cid):
 		return {"ok": false, "reason": "companion_observe_not_authorized"}
@@ -2023,6 +2031,13 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 			var obs_res := _handle_observe(bound_cid)
 			if bool(obs_res.get("ok", false)):
 				_mark_control_gen_observed(cd, bound_cid, int(obs_res.get("control_gen", -1)))
+				if params.get("context_only") == true and obs_res.has("resident_context"):
+					# Keep identity, epoch and ownership checks identical to a full observation.
+					return {
+						"ok": true, "char_id": bound_cid, "world_epoch": obs_res.world_epoch,
+						"control_gen": obs_res.control_gen, "control_owner": obs_res.resident_context.get("control_owner", ""),
+						"resident_context": obs_res.resident_context,
+					}
 			return obs_res
 		"self.look":
 			var lease := _validate_active_lease(cd, bound_cid, params, t_ms, true)
@@ -2044,11 +2059,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 				return _param_error("limit", "int")
 			var req_cur := _opt_int(params, "cursor", 0)
 			var req_lim := _opt_int(params, "limit", 64)
-			var page: Dictionary = resident_events.read_since(bound_cid, req_cur, req_lim)
-			var ws = _get_ws()
-			if ws != null and ws.get("world_id") is String:
-				page["stream_id"] = (String(ws.world_id) + "|" + String(page.get("stream_id", ""))).sha256_text()
-			return page
+			return _resident_event_page(bound_cid, req_cur, req_lim)
 		"events.ack":
 			if not params.has("cursor") or not _is_int_like(params["cursor"]):
 				return _param_error("cursor", "int")

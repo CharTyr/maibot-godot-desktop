@@ -35,6 +35,7 @@ const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleVenueSemanticsScript = preload("res://scripts/isle/facilities/isle_venue_semantics.gd")
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
@@ -144,7 +145,24 @@ var _cleared_flora_by_acre: Dictionary = {}
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _residents_ref: Variant = null
 var _homes_ref: Variant = null
+var _indoor_world_ref: Variant = null
 var _guest_hero_home_ref: Variant = null
+var _venue_building_nodes: Dictionary = {} # placement_id -> {home_id, bldg, last_lit, last_damp_q}
+var _stall_lamp_nodes: Dictionary = {} # placement_id -> {node, lamp, manager_cid, last_lit, last_damp_q}
+var _venue_lamp_sync_acc: float = 0.0
+var _venue_sign_tex_cache: Dictionary = {} # "design_id|rev" -> ImageTexture
+
+const STALL_LAMP_ITEM_IDS: Array[String] = [
+	"furn_open_market_stall",
+	"furn_wood_signpost",
+	"furn_cafe_chalkboard_stand",
+]
+const STALL_LAMP_RADIUS_M: float = 5.0
+const STALL_LAMP_MAX_DY_M: float = 2.4
+
+
+func set_indoor_world_ref(iw: Variant) -> void:
+	_indoor_world_ref = iw
 
 
 func set_guest_hero_home(h: Variant) -> void:
@@ -433,6 +451,10 @@ func _exit_tree() -> void:
 	_animated_habitat_props.clear()
 	_animated_creel_props.clear()
 	_billboard_props.clear()
+	_venue_building_nodes.clear()
+	_stall_lamp_nodes.clear()
+	_venue_sign_tex_cache.clear()
+	_venue_lamp_sync_acc = 0.0
 	_billboard_bugs.clear()
 	_rock_pool_nodes.clear()
 	_rock_pool_cells.clear()
@@ -3666,6 +3688,10 @@ func clear_dynamic_props() -> void:
 	_animated_habitat_props.clear()
 	_animated_creel_props.clear()
 	_billboard_props.clear()
+	_venue_building_nodes.clear()
+	_stall_lamp_nodes.clear()
+	_venue_sign_tex_cache.clear()
+	_venue_lamp_sync_acc = 0.0
 	_clear_low_tide_rock_pools()
 	_lily_pivots.clear()
 	hidden_edit_pid = ""
@@ -4585,11 +4611,24 @@ func _sync_one_prop(pid: String) -> void:
 	if pk_now == "player_house":
 		var hinfo_s := _resolve_home_for_placement(p)
 		var h_obj_s: Variant = hinfo_s.get("home", null)
+		var hid_s := String(hinfo_s.get("home_id", "")).strip_edges()
 		if h_obj_s != null:
 			var ren_s: Variant = h_obj_s.get("renovation")
 			if ren_s != null:
 				bp_rev_now = maxi(bp_rev_now, int(ren_s.get("blueprint_rev")))
 			home_bp_sig = str(_resolve_player_house_blueprint(p).hash())
+		if _homes_ref != null and not hid_s.is_empty() and _homes_ref.has_method("get_home_venue"):
+			var vd_s: Dictionary = _homes_ref.call("get_home_venue", hid_s) as Dictionary
+			var sm_s := String(vd_s.get("sign_mount", "none")).strip_edges()
+			var sdid_s := String(vd_s.get("sign_design_id", "")).strip_edges()
+			var d_rev_s := 0
+			var d_hash_s := 0
+			if not sdid_s.is_empty() and _designs_ref != null and _designs_ref.has_method("get_slot_by_id"):
+				var dsl_s: Dictionary = _designs_ref.call("get_slot_by_id", sdid_s) as Dictionary
+				if not dsl_s.is_empty():
+					d_rev_s = int(dsl_s.get("rev", 1))
+					d_hash_s = String(dsl_s.get("px", "")).hash()
+			home_bp_sig += "|v:%s:%s:%d:%d" % [sm_s, sdid_s, d_rev_s, d_hash_s]
 	elif IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(pk_now):
 		home_bp_sig = JSON.stringify(IsleHouseBlueprintScript.get_street_facade_config(tile_map, p))
 	var uc_now := 1 if bool(p.get("under_construction", false)) else 0
@@ -4734,6 +4773,29 @@ func _register_prop_hotlists(pid: String, node: Node3D) -> void:
 		var crec: Variant = node.get_meta("_outdoor_creel_anim")
 		if crec is Dictionary:
 			_animated_creel_props[pid] = crec
+	if node.has_meta("_venue_bldg_rec"):
+		var vrec_v: Variant = node.get_meta("_venue_bldg_rec")
+		if vrec_v is Dictionary:
+			var vrec := vrec_v as Dictionary
+			_venue_building_nodes[pid] = {
+				"home_id": String(vrec.get("home_id", "")),
+				"bldg": vrec.get("bldg", null),
+				"last_lit": -1,
+				"last_damp_q": -1,
+			}
+			sync_venue_and_stall_lamps_now()
+	if node.has_meta("_stall_lamp_rec"):
+		var srec_v: Variant = node.get_meta("_stall_lamp_rec")
+		if srec_v is Dictionary:
+			var srec := srec_v as Dictionary
+			_stall_lamp_nodes[pid] = {
+				"node": node,
+				"lamp": srec.get("lamp", null),
+				"manager_cid": String(srec.get("manager_cid", "")).strip_edges(),
+				"last_lit": -1,
+				"last_damp_q": -1,
+			}
+			sync_venue_and_stall_lamps_now()
 
 
 func _unregister_prop_hotlists(pid: String) -> void:
@@ -4742,6 +4804,8 @@ func _unregister_prop_hotlists(pid: String) -> void:
 	_animated_bug_props.erase(pid)
 	_animated_habitat_props.erase(pid)
 	_animated_creel_props.erase(pid)
+	_venue_building_nodes.erase(pid)
+	_stall_lamp_nodes.erase(pid)
 
 
 func set_cleared_ambient_flora(cleared_map: Dictionary, _rev: int) -> void:
@@ -5852,6 +5916,11 @@ func _process(delta: float) -> void:
 	if _desktop_pet_paused or not is_visible_in_tree():
 		return
 	_time_acc += delta
+	if not _venue_building_nodes.is_empty() or not _stall_lamp_nodes.is_empty():
+		_venue_lamp_sync_acc += delta
+		if _venue_lamp_sync_acc >= 0.25:
+			_venue_lamp_sync_acc = 0.0
+			sync_venue_and_stall_lamps_now()
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
 		_voxel_blocks.set_tracked_actors(hero, _npc_actors)
 	if _seaplane_node != null and is_instance_valid(_seaplane_node):
@@ -6481,12 +6550,29 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		# Unified Procedural Blueprint Outdoor House Builder (resolves each placement's own IsleHome + rowhouse adjacency!)
 		var hinfo_h := _resolve_home_for_placement(p)
 		var h_obj: Variant = hinfo_h["home"]
+		var hid_h := String(hinfo_h.get("home_id", "")).strip_edges()
 		var bp := _resolve_player_house_blueprint(p)
 		var under_c := bool(p.get("under_construction", false))
 		if h_obj != null and h_obj.get("renovation") != null and h_obj.get("renovation").has_method("is_under_construction"):
 			under_c = bool(h_obj.get("renovation").call("is_under_construction"))
 		var adj := _compute_prop_building_adjacency(p)
-		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp, adj)
+		var venue_sign_mount := "none"
+		var venue_ctx := {}
+		if _homes_ref != null and not hid_h.is_empty() and _homes_ref.has_method("get_home_venue"):
+			var vd_h: Dictionary = _homes_ref.call("get_home_venue", hid_h) as Dictionary
+			venue_sign_mount = String(vd_h.get("sign_mount", "none")).strip_edges()
+			if venue_sign_mount != "none":
+				var v_did := String(vd_h.get("sign_design_id", "")).strip_edges()
+				var v_tex := _resolve_design_sign_texture(v_did)
+				var v_lit := IsleVenueSemanticsScript.is_venue_lamp_lit(
+					hid_h, _homes_ref, _resolve_indoor_world_ref(), tile_map, Callable(self, "_resolve_actor_outdoor_pos")
+				)
+				venue_ctx = {
+					"sign_mount": venue_sign_mount,
+					"sign_tex": v_tex,
+					"lamp_lit": v_lit,
+				}
+		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp, adj, venue_ctx)
 		if catalog != null and not bool(plan.get("is_tent", false)):
 			var has_plinth := bool(adj.get("has_shared_plinth", false))
 			if has_plinth:
@@ -6501,6 +6587,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			var h_spec: Dictionary = plan["b_spec"] as Dictionary
 			var h_bldg := OutdoorBuildingBuilder.build_building_node(h_spec, catalog)
 			hpiv.add_child(h_bldg)
+			if venue_sign_mount != "none":
+				root.set_meta("_venue_bldg_rec", {"home_id": hid_h, "bldg": h_bldg})
 			_register_building_roof_group(h_bldg, false)
 			var h_crown_target := _get_crown_mount_target(hpiv, h_bldg)
 			var fz := float(plan.get("front_z", 2.0))
@@ -7563,6 +7651,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			sculpt.build(iid, true)
 			root.add_child(sculpt)
 			Landscape.sign_face(sculpt, iid, p_meta, _designs_ref, db.get_item(iid))
+			_maybe_attach_stall_manager_lamp(root, iid, p_meta)
 			return root
 		if iid == "furn_island_flagpole":
 			_build_island_flag_rig(root, Vector3.ZERO, _town_hall_ref)
@@ -7637,6 +7726,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			if model.has_meta("critter_2d_billboard"):
 				root.set_meta("critter_2d_billboard", true)
 				CritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
+		_maybe_attach_stall_manager_lamp(root, iid, p_meta)
 		return root
 
 	return root
@@ -10334,10 +10424,10 @@ func _register_subtree_outdoor_lights(subtree: Node, pid: String) -> void:
 		var ol := lv as OmniLight3D
 		if ol == null or not is_instance_valid(ol) or ol.has_meta("_mv_light_reg"):
 			continue
-		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light") or ol.has_meta("harbor_cafe_occ_light") or ol.has_meta("harbor_clock_board_light"):
+		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light") or ol.has_meta("harbor_cafe_occ_light") or ol.has_meta("harbor_clock_board_light") or ol.has_meta("venue_presence_light"):
 			continue
 		var pname: String = ol.get_parent().name if ol.get_parent() != null else ""
-		if "Campfire" in pname or "campfire" in pname or "Meteor" in pname:
+		if "Campfire" in pname or "campfire" in pname or "Meteor" in pname or pname == OutdoorBuildingBuilder.VENUE_LAMP_NODE_NAME or pname == "StallManagerLamp":
 			continue
 		var base_e := maxf(ol.light_energy, 0.1)
 		ol.set_meta("_mv_base_energy", base_e)
@@ -10409,7 +10499,7 @@ func sync_outdoor_light_budget(focus_pos: Vector3, dusk_w: float, night_w: float
 static func _compute_extra_prop_meta_sig(m_d: Dictionary) -> String:
 	if m_d.is_empty():
 		return ""
-	var has_extra := m_d.has("photo_file") or m_d.has("habitat_kind") or m_d.has("occupants") or m_d.has("scape") or m_d.has("activity_pct") or m_d.has("cleanliness_pct") or m_d.has("picnic_dishes") or m_d.has("creel_state")
+	var has_extra := m_d.has("photo_file") or m_d.has("habitat_kind") or m_d.has("occupants") or m_d.has("scape") or m_d.has("activity_pct") or m_d.has("cleanliness_pct") or m_d.has("picnic_dishes") or m_d.has("creel_state") or m_d.has("stall")
 	if not has_extra:
 		return ""
 	var parts := PackedStringArray()
@@ -10445,7 +10535,327 @@ static func _compute_extra_prop_meta_sig(m_d: Dictionary) -> String:
 		parts.append("pd:%s" % ",".join(pd_parts))
 	if m_d.has("creel_state"):
 		parts.append("cr:%s" % String(m_d.get("creel_state", "")))
+	if m_d.has("stall"):
+		var st_v: Variant = m_d.get("stall", null)
+		if st_v is Dictionary:
+			var st_d := st_v as Dictionary
+			parts.append("st:%d:%s:%s:%s:%d" % [
+				1 if not st_d.is_empty() else 0,
+				String(st_d.get("name", "")),
+				String(st_d.get("sign_design_id", "")),
+				String(st_d.get("manager_cid", "")),
+				1 if bool(st_d.get("enabled", false)) else 0,
+			])
 	return ";".join(parts)
+
+
+static func sanitize_design_image(img: Image) -> Image:
+	## Lifts any opaque pure-black pixel (0,0,0) to #141012 (M1 pure-black floor compliance).
+	if img == null or img.is_empty():
+		return null
+	var out := img.duplicate() as Image
+	if out.get_format() != Image.FORMAT_RGBA8:
+		out.convert(Image.FORMAT_RGBA8)
+	var lift := Color("#141012")
+	var w := out.get_width()
+	var h := out.get_height()
+	for y in range(h):
+		for x in range(w):
+			var c := out.get_pixel(x, y)
+			if c.a8 > 0 and c.r8 == 0 and c.g8 == 0 and c.b8 == 0:
+				out.set_pixel(x, y, Color(lift.r, lift.g, lift.b, c.a))
+	return out
+
+
+static func build_safe_design_sign_texture(designs: Variant, design_id: String) -> ImageTexture:
+	var clean_id := design_id.strip_edges()
+	if clean_id.is_empty() or designs == null or not (designs is Object):
+		return null
+	var d_obj := designs as Object
+	if not d_obj.has_method("build_texture_image"):
+		return null
+	var img_v: Variant = d_obj.call("build_texture_image", clean_id)
+	if not (img_v is Image):
+		return null
+	var safe_img := sanitize_design_image(img_v as Image)
+	if safe_img == null or safe_img.is_empty():
+		return null
+	return ImageTexture.create_from_image(safe_img)
+
+
+func _resolve_design_sign_texture(design_id: String) -> Texture2D:
+	var clean_id := design_id.strip_edges()
+	if clean_id.is_empty() or _designs_ref == null or not (_designs_ref is Object):
+		return null
+	var d_obj := _designs_ref as Object
+	var rev := 1
+	var px_h := 0
+	if d_obj.has_method("get_slot_by_id"):
+		var sl_v: Variant = d_obj.call("get_slot_by_id", clean_id)
+		if not (sl_v is Dictionary) or (sl_v as Dictionary).is_empty():
+			return null
+		var sl := sl_v as Dictionary
+		rev = int(sl.get("rev", 1))
+		px_h = String(sl.get("px", "")).hash()
+	var ckey := "%s|%d|%d" % [clean_id, rev, px_h]
+	if _venue_sign_tex_cache.has(ckey):
+		return _venue_sign_tex_cache[ckey] as Texture2D
+	var tex := build_safe_design_sign_texture(_designs_ref, clean_id)
+	if tex != null:
+		if _venue_sign_tex_cache.size() >= 64:
+			_venue_sign_tex_cache.clear()
+		_venue_sign_tex_cache[ckey] = tex
+	return tex
+
+
+func _resolve_indoor_world_ref() -> Variant:
+	if _indoor_world_ref != null:
+		if not (_indoor_world_ref is Node) or is_instance_valid(_indoor_world_ref):
+			return _indoor_world_ref
+		_indoor_world_ref = null
+	var cur: Node = get_parent()
+	var depth := 0
+	while cur != null and is_instance_valid(cur) and depth < 8:
+		var iw_v: Variant = cur.get("indoor_world")
+		if iw_v != null:
+			return iw_v
+		var ik_v: Variant = cur.get("isle_kernel")
+		if ik_v is Node and is_instance_valid(ik_v):
+			var iw2: Variant = (ik_v as Node).get("indoor_world")
+			if iw2 != null:
+				return iw2
+		cur = cur.get_parent()
+		depth += 1
+	return null
+
+
+func _resolve_actor_outdoor_pos(cid: String) -> Variant:
+	var clean_cid := cid.strip_edges().to_lower()
+	if clean_cid.is_empty():
+		return null
+	var act: Node3D = null
+	if clean_cid == "clover":
+		if hero != null and is_instance_valid(hero):
+			act = hero
+		else:
+			var cur: Node = get_parent()
+			var depth := 0
+			while cur != null and is_instance_valid(cur) and depth < 8:
+				var pa_v: Variant = cur.get("player_actor")
+				if pa_v is Node3D and is_instance_valid(pa_v):
+					act = pa_v as Node3D
+					break
+				var ik_v: Variant = cur.get("isle_kernel")
+				if ik_v is Node and is_instance_valid(ik_v):
+					var pa2: Variant = (ik_v as Node).get("player_actor")
+					if pa2 is Node3D and is_instance_valid(pa2):
+						act = pa2 as Node3D
+						break
+				cur = cur.get_parent()
+				depth += 1
+	else:
+		var npc_v: Variant = _npc_actors.get(clean_cid, _npc_actors.get(cid, null))
+		if npc_v is Node3D and is_instance_valid(npc_v):
+			act = npc_v as Node3D
+	if act == null:
+		return null
+	if act.is_inside_tree():
+		return act.global_position
+	var anc_v: Variant = act.get("current_anchor_pos")
+	if anc_v is Vector3:
+		return anc_v as Vector3
+	return act.position
+
+
+func _maybe_attach_stall_manager_lamp(root: Node3D, iid: String, p_meta: Dictionary) -> void:
+	if root == null or not (iid in STALL_LAMP_ITEM_IDS):
+		return
+	var stall_v: Variant = p_meta.get("stall", null)
+	if not (stall_v is Dictionary) or (stall_v as Dictionary).is_empty():
+		return
+	var stall_d := stall_v as Dictionary
+	var lamp_pos := Vector3(1.56, 2.38, 0.04) if iid == "furn_open_market_stall" else Vector3(0.0, 1.92, 0.16)
+	var lamp := _build_stall_manager_lamp(lamp_pos)
+	root.add_child(lamp)
+	root.set_meta("_stall_lamp_rec", {
+		"lamp": lamp,
+		"manager_cid": String(stall_d.get("manager_cid", "")).strip_edges(),
+	})
+
+
+func _build_stall_manager_lamp(lamp_pos: Vector3) -> Node3D:
+	var lamp := Node3D.new()
+	lamp.name = "StallManagerLamp"
+	lamp.position = lamp_pos
+	lamp.set_meta("stall_lamp_lit", false)
+
+	var iron_mat := StandardMaterial3D.new()
+	iron_mat.albedo_color = Color("#4D4540")
+	iron_mat.roughness = 0.85
+	iron_mat.metallic = 0.0
+	var brass_mat := StandardMaterial3D.new()
+	brass_mat.albedo_color = Color("#C49B55")
+	brass_mat.roughness = 0.72
+	brass_mat.metallic = 0.0
+
+	var hood := MeshInstance3D.new()
+	hood.name = "LampHousing"
+	var hbm := BoxMesh.new()
+	hbm.size = Vector3(0.22, 0.05, 0.22)
+	hood.mesh = hbm
+	hood.position = Vector3(0.0, 0.08, 0.0)
+	hood.material_override = iron_mat
+	hood.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lamp.add_child(hood)
+
+	var cap := MeshInstance3D.new()
+	cap.name = "LampCap"
+	var cbm := BoxMesh.new()
+	cbm.size = Vector3(0.07, 0.07, 0.07)
+	cap.mesh = cbm
+	cap.position = Vector3(0.0, 0.13, 0.0)
+	cap.material_override = brass_mat
+	cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lamp.add_child(cap)
+
+	var base_ring := MeshInstance3D.new()
+	base_ring.name = "LampBase"
+	var bbm := BoxMesh.new()
+	bbm.size = Vector3(0.15, 0.03, 0.15)
+	base_ring.mesh = bbm
+	base_ring.position = Vector3(0.0, -0.09, 0.0)
+	base_ring.material_override = brass_mat
+	base_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lamp.add_child(base_ring)
+
+	var bulb := MeshInstance3D.new()
+	bulb.name = "LampBulb"
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.11, 0.13, 0.11)
+	bulb.mesh = bm
+	bulb.position = Vector3(0.0, -0.01, 0.0)
+	bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var bmat := StandardMaterial3D.new()
+	bmat.albedo_color = Color("#D6CBB8")
+	bmat.roughness = 0.72
+	bmat.metallic = 0.0
+	bmat.emission_enabled = false
+	bmat.emission = Color("#FFB85C")
+	bmat.emission_energy_multiplier = 0.0
+	bulb.material_override = bmat
+	lamp.add_child(bulb)
+
+	var omni := OmniLight3D.new()
+	omni.name = "LampOmni"
+	omni.position = Vector3(0.0, -0.04, 0.06)
+	omni.light_color = Color("#FFB85C")
+	omni.light_energy = 0.0
+	omni.omni_range = 2.4
+	omni.omni_attenuation = 1.6
+	omni.shadow_enabled = false
+	omni.visible = false
+	omni.set_meta("venue_presence_light", true)
+	lamp.add_child(omni)
+
+	return lamp
+
+
+static func set_stall_lamp_lit(lamp: Node3D, lit: bool, day_damp: float = 1.0) -> void:
+	if lamp == null or not is_instance_valid(lamp):
+		return
+	lamp.set_meta("stall_lamp_lit", lit)
+	var omni := lamp.get_node_or_null("LampOmni") as OmniLight3D
+	if omni != null:
+		omni.shadow_enabled = false
+		if lit:
+			omni.light_color = Color("#FFB85C")
+			omni.omni_range = 2.4
+			omni.light_energy = 0.72 * clampf(day_damp, 0.25, 1.0)
+			omni.visible = true
+		else:
+			omni.light_energy = 0.0
+			omni.visible = false
+	var bulb := lamp.get_node_or_null("LampBulb") as MeshInstance3D
+	if bulb != null:
+		var mat := bulb.material_override as StandardMaterial3D
+		if mat == null:
+			mat = StandardMaterial3D.new()
+			bulb.material_override = mat
+		if lit:
+			mat.albedo_color = Color("#FFE3A3")
+			mat.roughness = 0.45
+			mat.emission_enabled = true
+			mat.emission = Color("#FFB85C")
+			mat.emission_energy_multiplier = 1.60 * clampf(day_damp, 0.35, 1.0)
+		else:
+			mat.albedo_color = Color("#D6CBB8")
+			mat.roughness = 0.72
+			mat.emission_enabled = false
+			mat.emission_energy_multiplier = 0.0
+
+
+func sync_venue_and_stall_lamps_now() -> void:
+	var day_damp := clampf(0.35 + 0.65 * _outdoor_glow_fac, 0.35, 1.0)
+	var damp_q := int(roundf(day_damp * 20.0))
+	var iw: Variant = _resolve_indoor_world_ref()
+	var actor_fn := Callable(self, "_resolve_actor_outdoor_pos")
+
+	if not _venue_building_nodes.is_empty():
+		var dead_v: Array[String] = []
+		for pid_k in _venue_building_nodes.keys():
+			var pid := String(pid_k)
+			var rec: Dictionary = _venue_building_nodes[pid] as Dictionary
+			var bldg_v: Variant = rec.get("bldg", null)
+			if not (bldg_v is Node3D) or not is_instance_valid(bldg_v):
+				dead_v.append(pid)
+				continue
+			var hid := String(rec.get("home_id", "")).strip_edges()
+			var lit := IsleVenueSemanticsScript.is_venue_lamp_lit(hid, _homes_ref, iw, tile_map, actor_fn)
+			var lit_i := 1 if lit else 0
+			if int(rec.get("last_lit", -1)) != lit_i or int(rec.get("last_damp_q", -1)) != damp_q:
+				OutdoorBuildingBuilder.set_venue_lamp_lit(bldg_v as Node3D, lit, day_damp)
+				rec["last_lit"] = lit_i
+				rec["last_damp_q"] = damp_q
+		for dp in dead_v:
+			_venue_building_nodes.erase(dp)
+
+	if not _stall_lamp_nodes.is_empty():
+		var dead_s: Array[String] = []
+		for pid_k in _stall_lamp_nodes.keys():
+			var pid := String(pid_k)
+			var rec: Dictionary = _stall_lamp_nodes[pid] as Dictionary
+			var sn_v: Variant = rec.get("node", null)
+			var lamp_v: Variant = rec.get("lamp", null)
+			if not (sn_v is Node3D) or not is_instance_valid(sn_v) or not (lamp_v is Node3D) or not is_instance_valid(lamp_v):
+				dead_s.append(pid)
+				continue
+			var mgr_cid := String(rec.get("manager_cid", "")).strip_edges()
+			if tile_map != null and tile_map.placements.has(pid):
+				var pd: Dictionary = tile_map.placements[pid] as Dictionary
+				var md: Dictionary = pd.get("meta", {}) as Dictionary if (pd.get("meta") is Dictionary) else {}
+				var sd: Dictionary = md.get("stall", {}) as Dictionary if (md.get("stall") is Dictionary) else {}
+				mgr_cid = String(sd.get("manager_cid", "")).strip_edges()
+				rec["manager_cid"] = mgr_cid
+			var lit_s := false
+			if not mgr_cid.is_empty():
+				var mgr_indoors := (iw != null and iw is Object and (iw as Object).has_method("is_indoors") and bool((iw as Object).call("is_indoors", mgr_cid)))
+				if not mgr_indoors:
+					var ap_v: Variant = _resolve_actor_outdoor_pos(mgr_cid)
+					if ap_v is Vector3:
+						var ap := ap_v as Vector3
+						var sn := sn_v as Node3D
+						var sp := sn.global_position if sn.is_inside_tree() else sn.position
+						if is_finite(ap.x) and is_finite(ap.y) and is_finite(ap.z):
+							var xz_d := Vector2(ap.x - sp.x, ap.z - sp.z).length()
+							if xz_d <= STALL_LAMP_RADIUS_M and absf(ap.y - sp.y) <= STALL_LAMP_MAX_DY_M:
+								lit_s = true
+			var lit_si := 1 if lit_s else 0
+			if int(rec.get("last_lit", -1)) != lit_si or int(rec.get("last_damp_q", -1)) != damp_q:
+				set_stall_lamp_lit(lamp_v as Node3D, lit_s, day_damp)
+				rec["last_lit"] = lit_si
+				rec["last_damp_q"] = damp_q
+		for dp in dead_s:
+			_stall_lamp_nodes.erase(dp)
 
 
 static func _make_outdoor_std_box(sz: Vector3, pos: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, alpha_glass: bool = false, rough: float = 0.78) -> MeshInstance3D:

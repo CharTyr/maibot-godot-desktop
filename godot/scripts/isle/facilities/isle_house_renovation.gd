@@ -1250,27 +1250,35 @@ func deposit_materials(
 			pulled += take_p
 			from_pockets += take_p
 
-	# 3. Unprotected personal home storage (only when resident/player draws from home sources)
+	# 3. Unprotected personal/shared home storage (only when resident/player draws from home sources)
 	if allow_home_sources and home != null and pulled < want:
-		var st_items: Array = home.get("storage_items") as Array
-		var si := 0
-		while si < st_items.size() and pulled < want:
-			var st := st_items[si] as Dictionary
-			if String(st.get("id", "")) != item_id or _is_protected_item_entry(st):
-				si += 1
+		var home_list: Array = (home as Array) if (home is Array) else [home]
+		for h_el in home_list:
+			if h_el == null or pulled >= want:
 				continue
-			var sq := maxi(1, int(st.get("qty", 1)))
-			var take_s := mini(want - pulled, sq)
-			if take_s >= sq:
-				st_items.remove_at(si)
-			else:
-				st["qty"] = sq - take_s
-				st_items[si] = st
-				si += 1
-			pulled += take_s
-			from_storage += take_s
-		if from_storage > 0:
-			home.set("storage_items", st_items)
+			if not (h_el.get("storage_items") is Array):
+				continue
+			var st_items: Array = h_el.get("storage_items") as Array
+			var si := 0
+			var pulled_this_home := 0
+			while si < st_items.size() and pulled < want:
+				var st := st_items[si] as Dictionary
+				if String(st.get("id", "")) != item_id or _is_protected_item_entry(st) or bool(st.get("locked", false)):
+					si += 1
+					continue
+				var sq := maxi(1, int(st.get("qty", 1)))
+				var take_s := mini(want - pulled, sq)
+				if take_s >= sq:
+					st_items.remove_at(si)
+				else:
+					st["qty"] = sq - take_s
+					st_items[si] = st
+					si += 1
+				pulled += take_s
+				from_storage += take_s
+				pulled_this_home += take_s
+			if pulled_this_home > 0:
+				h_el.set("storage_items", st_items)
 
 	if pulled <= 0:
 		return {"ok": false, "reason": "insufficient_unprotected_materials"}

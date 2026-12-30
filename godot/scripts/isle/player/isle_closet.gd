@@ -60,6 +60,8 @@ var owned: Dictionary = {} # garment_id -> Array[int] (sorted unique dye indices
 var equipped: Dictionary = {} # slot -> garment_id ("" for empty except outfit uses "base_daily")
 var equipped_variant: Dictionary = {} # slot -> int (0..8 dye index)
 var worn_design: Dictionary = {} # slot -> design_id ("" if none)
+var outfit_locked: bool = false # Locks entire outfit against autonomous wardrobe changes
+var locked_slots: Dictionary = {} # slot (strictly in VALID_SLOTS) -> true
 var bootstrapped: bool = false
 var _import_errors: Array[String] = []
 
@@ -73,8 +75,38 @@ func reset_fresh(_seed: int = 0) -> void:
 	equipped = {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": "", "back": ""}
 	equipped_variant = {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0, "back": 0}
 	worn_design.clear()
+	outfit_locked = false
+	locked_slots.clear()
 	bootstrapped = false
 	_import_errors.clear()
+
+
+func is_slot_locked_for_autonomy(slot: String) -> bool:
+	return outfit_locked or bool(locked_slots.get(slot, false))
+
+
+func set_outfit_locked(locked: bool) -> void:
+	outfit_locked = locked
+
+
+func toggle_slot_lock(slot: String) -> bool:
+	if not VALID_SLOTS.has(slot):
+		return false
+	if bool(locked_slots.get(slot, false)):
+		locked_slots.erase(slot)
+		return false
+	locked_slots[slot] = true
+	return true
+
+
+func set_slot_locked(slot: String, locked: bool) -> bool:
+	if not VALID_SLOTS.has(slot):
+		return false
+	if locked:
+		locked_slots[slot] = true
+	else:
+		locked_slots.erase(slot)
+	return true
 
 
 func grant_equipped_from_recipe(recipe: Dictionary) -> void:
@@ -776,6 +808,17 @@ func validate_state() -> Array[String]:
 			errs.append("bad_worn_design_slot_%s" % wk)
 		elif String(equipped.get(wk, "")).is_empty():
 			errs.append("dangling_worn_design_empty_slot_%s" % wk)
+	for lk_k in locked_slots.keys():
+		if not (lk_k is String):
+			errs.append("invalid_locked_slot_key_type")
+			continue
+		var lk := String(lk_k)
+		if not VALID_SLOTS.has(lk):
+			errs.append("unknown_locked_slot_%s" % lk)
+			continue
+		var lv: Variant = locked_slots[lk_k]
+		if not (lv is bool):
+			errs.append("invalid_locked_slot_val_%s" % lk)
 	return errs
 
 
@@ -783,13 +826,25 @@ func to_dict() -> Dictionary:
 	var own_out: Dictionary = {}
 	for k in owned.keys():
 		own_out[String(k)] = (owned[k] as Array).duplicate()
-	return {
+	var out: Dictionary = {
 		"owned": own_out,
 		"equipped": equipped.duplicate(true),
 		"equipped_variant": equipped_variant.duplicate(true),
 		"worn_design": worn_design.duplicate(true),
 		"bootstrapped": bootstrapped,
 	}
+	if outfit_locked:
+		out["outfit_locked"] = true
+	if not locked_slots.is_empty():
+		var locked_list: Array[String] = []
+		for lk_k in locked_slots.keys():
+			var lk := String(lk_k)
+			if VALID_SLOTS.has(lk) and bool(locked_slots[lk_k]) and not locked_list.has(lk):
+				locked_list.append(lk)
+		locked_list.sort()
+		if not locked_list.is_empty():
+			out["locked_slots"] = locked_list
+	return out
 
 
 func from_dict(d: Dictionary) -> void:
@@ -862,6 +917,46 @@ func from_dict(d: Dictionary) -> void:
 					_import_errors.append("bad_worn_design_slot_%s" % sk)
 					continue
 				worn_design[sk] = ds
+	if d.has("outfit_locked"):
+		var ol_v: Variant = d["outfit_locked"]
+		if ol_v is bool:
+			outfit_locked = bool(ol_v)
+		else:
+			_import_errors.append("invalid_outfit_locked_type")
+	if d.has("locked_slots"):
+		var ls_raw: Variant = d["locked_slots"]
+		if ls_raw is Array:
+			var seen_ls: Dictionary = {}
+			for el in (ls_raw as Array):
+				if not (el is String):
+					_import_errors.append("invalid_locked_slot_entry_type")
+					continue
+				var sl_s := String(el)
+				if not VALID_SLOTS.has(sl_s):
+					_import_errors.append("unknown_locked_slot_%s" % sl_s)
+					continue
+				if seen_ls.has(sl_s):
+					_import_errors.append("duplicate_locked_slot_%s" % sl_s)
+					continue
+				seen_ls[sl_s] = true
+				locked_slots[sl_s] = true
+		elif ls_raw is Dictionary:
+			for lk_v in (ls_raw as Dictionary).keys():
+				if not (lk_v is String):
+					_import_errors.append("invalid_locked_slot_key_type")
+					continue
+				var sl_k := String(lk_v)
+				if not VALID_SLOTS.has(sl_k):
+					_import_errors.append("unknown_locked_slot_%s" % sl_k)
+					continue
+				var lv_v: Variant = (ls_raw as Dictionary)[lk_v]
+				if not (lv_v is bool):
+					_import_errors.append("invalid_locked_slot_val_%s" % sl_k)
+					continue
+				if bool(lv_v):
+					locked_slots[sl_k] = true
+		else:
+			_import_errors.append("invalid_locked_slots_type")
 	if d.has("bootstrapped"):
 		var bs_v: Variant = d["bootstrapped"]
 		if bs_v is bool:

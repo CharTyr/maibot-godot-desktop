@@ -1,104 +1,64 @@
 extends RefCounted
 class_name IslePersonalityQuirks
-## Read-Only Tomodachi-Life ("人森") Temperament & Quirk Derivation from Resident Markdown Profiles.
-##
-## STRICT INVARIANT:
-##   - Reads `villagers.document(cid).text` as read-only input ONLY.
-##   - NEVER mutates or writes to `villagers.documents`.
-##   - Maps player-authored OC descriptions (or deterministic resident defaults when empty)
-##     onto 4 Nintendo life-sim temperament archetypes:
-##       * "lively"  (元气开朗型: bouncy dances, double-hand screen waves, rug rolling)
-##       * "dreamy"  (温柔悠闲型: camera-shy cheek blush, floor sitting, rug rolling, rich sleep dreams)
-##       * "thinker" (文艺沉思型: chin-thinking -> Eureka hop, window gazing, books & instruments)
-##       * "cool"    (酷飒可靠型: confident screen wave, RPS challenges, humming & porch tea)
+## Local behavior uses the player's explicit choices. Prose stays for roleplay.
 
 const ARCHETYPES: Array[String] = ["lively", "dreamy", "thinker", "cool"]
-
-const KEYWORDS: Dictionary = {
-	"lively": [
-		"元气", "活泼", "开朗", "热闹", "热情", "冒险", "运动", "阳光", "欢快", "蹦跳",
-		"爱笑", "话痨", "偶像", "跳舞", "energetic", "lively", "outgoing", "cheerful", "playful",
-	],
-	"dreamy": [
-		"温柔", "悠闲", "慢热", "发呆", "害羞", "腼腆", "柔软", "治愈", "嗜睡", "爱睡",
-		"喝茶", "品茶", "甜点", "赏花", "看花", "云朵", "做梦", "猫咪", "宅家", "安静",
-		"cozy", "gentle", "shy", "dreamy", "soft",
-	],
-	"thinker": [
-		"读书", "思考", "沉思", "研究", "好奇", "观察", "学者", "文艺", "写诗", "画画", "音乐",
-		"哲学", "理性", "独立", "灵感", "笔记", "think", "book", "curious", "artist", "scholar",
-	],
-	"cool": [
-		"可靠", "自信", "酷飒", "帅酷", "干练", "稳重", "守护", "直率", "潇洒", "敏锐", "傲娇",
-		"店长", "领航", "cool", "confident", "calm", "reliable", "sharp",
-	],
+const INTERESTS := {
+	"钓鱼": ["fish", "fish_bank"], "捕虫": ["stroll", "water_garden"],
+	"潜水": ["fish_bank", "view"], "园艺": ["water", "water_garden", "plant"],
+	"种植": ["plant", "harvest_crop", "water_garden"], "采集": ["harvest", "gather", "hit_rock"],
+	"烹饪": ["cook"], "木工": ["workbench", "diy_tinker", "chop_tree"],
+	"建造": ["workbench", "diy_tinker", "hit_rock"], "绘画": ["easel", "window_peek"],
+	"阅读": ["read", "bookshelf_browse", "bulletin_read"], "音乐": ["music", "jukebox", "instrument", "music_listen", "hum_tune"],
+	"游戏": ["guest_chat", "partner_visit"], "穿搭": ["mirror", "wardrobe", "shop"],
+	"装修": ["workbench", "diy_tinker", "tidy"], "购物": ["shop"],
+	"摄影": ["view", "window_peek", "gaze_sky"], "散步": ["stroll", "stroll_plaza"],
+	"观景": ["view", "window_peek", "fish_bank", "gaze_sky"], "美食": ["cook", "sip_tea"],
 }
 
 
-static func _extract_personality_section(raw_text: String) -> String:
-	var marker := "## 性格与喜好"
-	var idx := raw_text.find(marker)
-	if idx >= 0:
-		var rest := raw_text.substr(idx + marker.length())
-		var next_h := rest.find("\n## ")
-		if next_h >= 0:
-			rest = rest.substr(0, next_h)
-		return rest.strip_edges().to_lower()
-	# If other section headings exist without "## 性格与喜好", do not scrape transient status/relation sections.
-	if raw_text.find("## ") >= 0:
-		return ""
-	return raw_text.strip_edges().to_lower()
+static func settings(villagers: Variant, cid: String) -> Variant:
+	var store: Variant = villagers.get("_residents_store") if villagers != null else null
+	return store.get_resident(cid) if store != null else null
 
 
-static func _has_positive_keyword(body: String, kw: String) -> bool:
-	var pos := body.find(kw)
-	while pos >= 0:
-		var lookback_start := maxi(0, pos - 4)
-		var ctx := body.substr(lookback_start, pos - lookback_start)
-		var negated := ("不" in ctx) or ("没" in ctx) or ("非" in ctx) or ("讨厌" in ctx) or ("not " in ctx) or ("no " in ctx)
-		if not negated:
-			return true
-		pos = body.find(kw, pos + kw.length())
+static func enjoys(state: Variant, kind: String) -> bool:
+	if state != null and "hobbies" in state:
+		for hobby in state.hobbies:
+			if kind in INTERESTS.get(hobby, []):
+				return true
 	return false
+
+
+static func traits_of(state: Variant) -> Array:
+	return state.traits if state != null and "traits" in state else []
+
+
+static func bedtime(state: Variant, default_hour: int = 22) -> int:
+	if state != null and "chronotype" in state:
+		match state.chronotype:
+			"早起": return 21
+			"夜猫子": return 0
+	return default_hour
+
+
+static func is_night(state: Variant, hour: int, default_hour: int = 22) -> bool:
+	return posmod(hour - bedtime(state, default_hour), 24) < 8
 
 
 static func resolve_temperament(villagers: Variant, cid: String) -> String:
 	var clean_id := cid.strip_edges().to_lower()
-	var raw_text := ""
-	var preset := ""
-	if villagers != null:
-		var rs_q: Variant = villagers.get("_residents_store")
-		var is_res_q: bool = clean_id in ["clover", "starter_uchi"] or (rs_q != null and rs_q.has_method("has_resident") and bool(rs_q.call("has_resident", clean_id)))
-		if villagers.has_method("document") and is_res_q:
-			var doc_v: Variant = villagers.call("document", clean_id)
-			if doc_v is Dictionary:
-				raw_text = String((doc_v as Dictionary).get("text", ""))
-		if rs_q != null and rs_q.has_method("get_resident"):
-			var st_q: Variant = rs_q.call("get_resident", clean_id)
-			if st_q != null and String(st_q.get("role")) == "resident":
-				preset = String(st_q.get("preset")).strip_edges().to_lower()
-		if preset.is_empty():
-			var p_v: Variant = villagers.get("partner_preset")
-			if p_v is String:
-				preset = String(p_v).strip_edges().to_lower()
-
-	# Scope strictly to "## 性格与喜好" so "## 近况" / "## 关系与打算" never pollute temperament.
-	var body := _extract_personality_section(raw_text)
-	if not body.is_empty():
-		var best_arch := ""
-		var best_score := 0
-		for arch in ARCHETYPES:
-			var sc := 0
-			for kw_v in KEYWORDS[arch]:
-				var kw := String(kw_v)
-				if _has_positive_keyword(body, kw):
-					sc += 2 if kw.length() >= 2 else 1
-			if sc > best_score:
-				best_score = sc
-				best_arch = arch
-		if best_score > 0 and not best_arch.is_empty():
-			return best_arch
-
+	var state: Variant = settings(villagers, clean_id)
+	var traits := traits_of(state)
+	if "活泼" in traits or "外向" in traits or "爱玩" in traits:
+		return "lively"
+	if "好奇" in traits or "专注" in traits or "细心" in traits:
+		return "thinker"
+	if "内向" in traits or "悠闲" in traits or "慵懒" in traits or "恋家" in traits:
+		return "dreamy"
+	if "勤快" in traits or "规律" in traits:
+		return "cool"
+	var preset := String(villagers.get("partner_preset")) if villagers != null else ""
 	if clean_id == "clover":
 		return "dreamy"
 	if clean_id == "starter_uchi":

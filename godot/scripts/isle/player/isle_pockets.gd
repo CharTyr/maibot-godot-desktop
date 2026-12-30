@@ -106,6 +106,31 @@ static func harbor_gift_metas_stack_compatible(meta_a: Variant, meta_b: Variant)
 		and String(da.get("gift_from_home", "")) == String(db_m.get("gift_from_home", ""))
 
 
+static func is_valid_depositor_cid(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw).strip_edges().to_lower()
+	if s.is_empty() or s.length() > 64:
+		return false
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var is_lower := cp >= 0x61 and cp <= 0x7A
+		var is_digit := cp >= 0x30 and cp <= 0x39
+		if not (is_lower or is_digit or cp == 0x5F or cp == 0x2D):
+			return false
+	return true
+
+
+static func strip_depositor_meta(meta: Dictionary) -> Dictionary:
+	if meta.is_empty():
+		return {}
+	if not meta.has("deposited_by"):
+		return meta.duplicate(true)
+	var clean := meta.duplicate(true)
+	clean.erase("deposited_by")
+	return clean
+
+
 static func normalize_item_meta(item_id: String, meta: Dictionary) -> Dictionary:
 	if meta.is_empty():
 		return {}
@@ -113,6 +138,13 @@ static func normalize_item_meta(item_id: String, meta: Dictionary) -> Dictionary
 	# Legacy ground weeds carried map-only growth "stage" metadata that prevented stacking.
 	if item_id == "weed_clump":
 		clean.erase("stage")
+	if clean.has("deposited_by"):
+		var raw_dep: Variant = clean["deposited_by"]
+		var dep_s := String(raw_dep).strip_edges().to_lower() if (raw_dep is String) else ""
+		if is_valid_depositor_cid(dep_s):
+			clean["deposited_by"] = dep_s
+		else:
+			clean.erase("deposited_by")
 	return clean
 
 

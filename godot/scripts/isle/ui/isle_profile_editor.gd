@@ -4,8 +4,12 @@ extends Control
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const Key = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleResidentTraitsScript = preload("res://scripts/isle/core/isle_resident_traits.gd")
+const IsleResidentTraitsEditorScript = preload("res://scripts/isle/ui/isle_resident_traits_editor.gd")
 
 const DOCUMENT_LIMIT: int = 8192
+const TAB_TEXT := "text"
+const TAB_TRAITS := "traits"
 
 var editor := TextEdit.new()
 var close_btn := Key.new("close", "关闭", "normal", Vector2(28, 26), true)
@@ -22,6 +26,14 @@ var _initial_text: String = ""
 var _ui_tier: int = M.TIER_DESKTOP
 var _header_h: float = 40.0
 var _editor_bezel: Rect2 = Rect2()
+var _active_tab: String = TAB_TEXT
+var _bound_cid: String = ""
+var _bound_kernel: Variant = null
+var _bound_state: IsleResidentState = null
+var _traits_editor: IsleResidentTraitsEditorScript = IsleResidentTraitsEditorScript.new()
+var _kstate: M.KeycapState = M.KeycapState.new()
+var _tab_text_rect: Rect2 = Rect2()
+var _tab_traits_rect: Rect2 = Rect2()
 
 
 func _init() -> void:
@@ -53,6 +65,38 @@ func _ready() -> void:
 	_layout()
 
 
+func _has_traits_dirty() -> bool:
+	return _bound_state != null and _traits_editor.is_dirty()
+
+
+func set_active_tab(tab_id: String) -> void:
+	if tab_id == TAB_TRAITS and _bound_state == null:
+		return
+	if tab_id != TAB_TEXT and tab_id != TAB_TRAITS:
+		return
+	_active_tab = tab_id
+	editor.visible = (_active_tab == TAB_TEXT)
+	if _active_tab == TAB_TRAITS:
+		if editor.has_focus():
+			editor.release_focus()
+	elif is_open and visible:
+		editor.grab_focus()
+	_layout()
+
+
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {}
+	if _tab_text_rect.has_area():
+		hits["tab_text"] = _tab_text_rect
+	if _tab_traits_rect.has_area():
+		hits["tab_traits"] = _tab_traits_rect
+	if _active_tab == TAB_TRAITS and _bound_state != null:
+		var te_hits := _traits_editor.get_hit_rects()
+		for tk in te_hits.keys():
+			hits[String(tk)] = te_hits[tk]
+	return hits
+
+
 func _on_text_changed() -> void:
 	_discard_armed = false
 	_save_err_hint = ""
@@ -68,16 +112,78 @@ func _try_save() -> void:
 	if editor.text.length() > DOCUMENT_LIMIT:
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
-	if on_save.is_valid() and bool(on_save.call(editor.text)):
+	var text_dirty := (editor.text != _initial_text)
+	var traits_dirty := _has_traits_dirty()
+	if not traits_dirty:
+		if on_save.is_valid() and bool(on_save.call(editor.text)):
+			ValleyPocketUiTheme.play_sfx("success", self)
+			_initial_text = editor.text
+			_discard_armed = false
+			_save_err_hint = ""
+			close_immediate()
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			_save_err_hint = "保存未完成，档案可能已更新，请重新打开"
+			queue_redraw()
+		return
+
+	var sess: IsleSession = _bound_kernel.session if is_instance_valid(_bound_kernel) else null
+	if not text_dirty:
+		var tr_res := IsleResidentTraitsScript.commit_resident_profile_tags(
+			sess,
+			_bound_state,
+			_traits_editor.draft_traits,
+			_traits_editor.draft_hobbies,
+			_traits_editor.draft_chronotype,
+			"player",
+			_traits_editor.draft_duties
+		)
+		if bool(tr_res.get("ok", false)):
+			ValleyPocketUiTheme.play_sfx("success", self)
+			_traits_editor.mark_saved()
+			_discard_armed = false
+			_save_err_hint = ""
+			close_immediate()
+		else:
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			var r_s := String(tr_res.get("reason", ""))
+			_save_err_hint = "只读存档无法保存" if r_s in ["read_only_session", "ephemeral_scene_read_only", "commit_unknown_write_locked"] else "特质保存未完成"
+			queue_redraw()
+		return
+
+	if sess == null:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		_save_err_hint = "保存未完成"
+		queue_redraw()
+		return
+	var clean_t := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_traits)
+	var clean_h := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_hobbies)
+	var clean_d := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_duties)
+	var clean_c := _traits_editor.draft_chronotype
+	var save_both := func() -> Dictionary:
+		if not on_save.is_valid() or not bool(on_save.call(editor.text)):
+			return {"ok": false, "reason": "document_save_failed"}
+		return _bound_state.set_personality_profile(clean_t, clean_h, clean_c, clean_d)
+	var both_res := sess.commit_op("player", "edit_profile_and_traits", save_both)
+	if bool(both_res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_initial_text = editor.text
+		_traits_editor.mark_saved()
 		_discard_armed = false
 		_save_err_hint = ""
 		close_immediate()
 	else:
 		ValleyPocketUiTheme.play_sfx("deny", self)
-		_save_err_hint = "保存未完成，档案可能已更新，请重新打开"
+		var r_b := String(both_res.get("reason", ""))
+		if r_b in ["read_only_session", "ephemeral_scene_read_only", "commit_unknown_write_locked"]:
+			_save_err_hint = "只读存档无法保存"
+		else:
+			_save_err_hint = "保存未完成，档案可能已更新，请重新打开"
 		queue_redraw()
+
+
+func close_editor() -> void:
+	_request_close()
 
 
 func close_immediate() -> void:
@@ -86,6 +192,15 @@ func close_immediate() -> void:
 	_discard_armed = false
 	_save_err_hint = ""
 	on_save = Callable()
+	_active_tab = TAB_TEXT
+	_bound_cid = ""
+	_bound_kernel = null
+	_bound_state = null
+	_tab_text_rect = Rect2()
+	_tab_traits_rect = Rect2()
+	_traits_editor.clear_layout()
+	_kstate.reset(self)
+	editor.visible = true
 	if editor.has_focus():
 		editor.release_focus()
 	IsleMotionScript.cancel_motion(self, true, false)
@@ -95,7 +210,7 @@ func close_immediate() -> void:
 func _request_close() -> void:
 	if not is_open or _closing:
 		return
-	if editor.text != _initial_text and not _discard_armed:
+	if (editor.text != _initial_text or _has_traits_dirty()) and not _discard_armed:
 		_discard_armed = true
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		queue_redraw()
@@ -105,6 +220,15 @@ func _request_close() -> void:
 	_discard_armed = false
 	_save_err_hint = ""
 	on_save = Callable()
+	_active_tab = TAB_TEXT
+	_bound_cid = ""
+	_bound_kernel = null
+	_bound_state = null
+	_tab_text_rect = Rect2()
+	_tab_traits_rect = Rect2()
+	_traits_editor.clear_layout()
+	_kstate.reset(self)
+	editor.visible = true
 	if editor.has_focus():
 		editor.release_focus()
 	ValleyPocketUiTheme.play_sfx("close", self)
@@ -141,10 +265,17 @@ func _layout() -> void:
 	var btn_w := 86.0 if is_desk else 78.0
 	apply.set_key_size(Vector2(btn_w + 8.0, footer_h))
 	apply.position = Vector2(roundf(card.end.x - pad - apply.size.x), footer_y)
+	if _bound_state != null:
+		var tab_w := 48.0 if is_desk else 44.0
+		_tab_text_rect = Rect2(roundf(card.position.x + pad), footer_y, tab_w, footer_h)
+		_tab_traits_rect = Rect2(roundf(_tab_text_rect.end.x + 4.0), footer_y, tab_w, footer_h)
+	else:
+		_tab_text_rect = Rect2()
+		_tab_traits_rect = Rect2()
 	queue_redraw()
 
 
-func open(name_text: String, markdown: String, save: Callable) -> void:
+func open(name_text: String, markdown: String, save: Callable, p_cid: String = "", p_kernel: Variant = null) -> void:
 	title = name_text + "的档案"
 	on_save = save
 	is_open = true
@@ -152,6 +283,17 @@ func open(name_text: String, markdown: String, save: Callable) -> void:
 	_discard_armed = false
 	_save_err_hint = ""
 	_initial_text = markdown
+	_bound_kernel = p_kernel
+	_bound_cid = p_cid.strip_edges().to_lower()
+	_bound_state = p_kernel.get_resident_state(_bound_cid) if is_instance_valid(p_kernel) and not _bound_cid.is_empty() else null
+	_active_tab = TAB_TEXT
+	if _bound_state != null:
+		_traits_editor.load_from_state(_bound_state)
+	else:
+		_traits_editor.clear_layout()
+		_traits_editor.load_values([], [], IsleResidentTraitsScript.DEFAULT_CHRONOTYPE)
+	_kstate.reset(self)
+	editor.visible = true
 	editor.text = markdown
 	editor.clear_undo_history()
 	apply.disabled = markdown.length() > DOCUMENT_LIMIT
@@ -165,11 +307,37 @@ func open(name_text: String, markdown: String, save: Callable) -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open or _closing or not visible:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT or (mb.button_index == MOUSE_BUTTON_LEFT and not card.has_point(mb.position)):
 			_request_close()
 			accept_event()
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		var mp := mb.position
+		if _tab_text_rect.has_area() and _tab_text_rect.has_point(mp):
+			if _active_tab != TAB_TEXT:
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				set_active_tab(TAB_TEXT)
+			accept_event()
+			return
+		if _tab_traits_rect.has_area() and _tab_traits_rect.has_point(mp):
+			if _active_tab != TAB_TRAITS:
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				set_active_tab(TAB_TRAITS)
+			accept_event()
+			return
+		if _active_tab == TAB_TRAITS and _bound_state != null:
+			var hres := _traits_editor.handle_click(mp, self)
+			if bool(hres.get("handled", false)):
+				if bool(hres.get("changed", false)):
+					_discard_armed = false
+					_save_err_hint = ""
+				queue_redraw()
+				accept_event()
+				return
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -203,23 +371,25 @@ func _draw() -> void:
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
 	var pad := 14.0 if is_desk else 10.0
 
-	# Header badges right of title: character counter pill + optional modified pill
+	# Header badges right of title: character counter pill (text tab) + optional modified pill
 	var char_cnt := editor.text.length()
 	var over_lim := char_cnt > DOCUMENT_LIMIT
 	var near_lim := char_cnt >= 7600
-	var cnt_txt := "%d / %d" % [char_cnt, DOCUMENT_LIMIT]
-	var cnt_w := roundf(M.measure_text_px(cnt_txt, 12) + 22.0)
 	var pill_h := 22.0 if is_desk else 20.0
 	var pill_y := roundf(card.position.y + (_header_h - pill_h) * 0.5)
-	var cnt_r := Rect2(roundf(close_btn.position.x - 8.0 - cnt_w), pill_y, cnt_w, pill_h)
-	var cnt_bg := Color("#FDEBE6") if over_lim else (Color("#FAF3DF") if near_lim else Color("#F3EFE2"))
-	var cnt_bd := M.COL_DANGER if over_lim else (M.COL_GOLD if near_lim else M.COL_RULE)
-	var cnt_fg := M.COL_DANGER if over_lim else (Color("#7A591E") if near_lim else M.COL_SCREEN_DIM)
-	M._draw_round_box(self, cnt_r, cnt_bg, cnt_bd, 1, 9)
-	M.draw_text(self, f, Vector2(cnt_r.position.x, M.text_baseline_y(cnt_r.position.y, pill_h, 12)), cnt_txt, HORIZONTAL_ALIGNMENT_CENTER, cnt_w, 12, cnt_fg)
+	var right_lim := close_btn.position.x - 8.0
+	if _active_tab == TAB_TEXT:
+		var cnt_txt := "%d / %d" % [char_cnt, DOCUMENT_LIMIT]
+		var cnt_w := roundf(M.measure_text_px(cnt_txt, 12) + 22.0)
+		var cnt_r := Rect2(roundf(right_lim - cnt_w), pill_y, cnt_w, pill_h)
+		var cnt_bg := Color("#FDEBE6") if over_lim else (Color("#FAF3DF") if near_lim else Color("#F3EFE2"))
+		var cnt_bd := M.COL_DANGER if over_lim else (M.COL_GOLD if near_lim else M.COL_RULE)
+		var cnt_fg := M.COL_DANGER if over_lim else (Color("#7A591E") if near_lim else M.COL_SCREEN_DIM)
+		M._draw_round_box(self, cnt_r, cnt_bg, cnt_bd, 1, 9)
+		M.draw_text(self, f, Vector2(cnt_r.position.x, M.text_baseline_y(cnt_r.position.y, pill_h, 12)), cnt_txt, HORIZONTAL_ALIGNMENT_CENTER, cnt_w, 12, cnt_fg)
+		right_lim = cnt_r.position.x - 6.0
 
-	var right_lim := cnt_r.position.x - 6.0
-	var is_dirty := editor.text != _initial_text
+	var is_dirty := (editor.text != _initial_text) or _has_traits_dirty()
 	if is_dirty:
 		var mod_w := 56.0
 		var mod_r := Rect2(roundf(right_lim - mod_w), pill_y, mod_w, pill_h)
@@ -241,12 +411,26 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(card.position.y, _header_h, 12)), M.fit_text_px(title, maxf(48.0, right_lim - hx - 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_engraved_groove(self, card.position.x + 10.0, roundf(card.position.y + _header_h), card.size.x - 20.0)
 
-	# Recessed hardware LCD surround behind TextEdit
+	# Recessed hardware LCD surround behind TextEdit or Traits Editor
 	M.draw_lcd_screen(self, _editor_bezel, false, false)
+	if _active_tab == TAB_TRAITS and _bound_state != null:
+		var inset := 8.0 if is_desk else 6.0
+		var tr_bounds := Rect2(_editor_bezel.position + Vector2(inset, inset), _editor_bezel.size - Vector2(inset * 2.0, inset * 2.0))
+		_traits_editor.draw_into(self, f, tr_bounds, is_desk, _kstate)
 
-	# Left/center footer state warning (only drawn when actionable warning/error exists)
-	var mid_x0 := card.position.x + pad
-	var mid_w := apply.position.x - 10.0 - mid_x0
+	# Footer left tabs (文本 | 特质) when bound to a resident state
+	if _tab_text_rect.has_area():
+		var is_t := (_active_tab == TAB_TEXT)
+		var f_t := M.draw_keycap(self, _tab_text_rect, "mint" if is_t else "normal", _kstate.is_pressed("tab_text"), _kstate.is_hovered("tab_text") or is_t)
+		M.draw_text(self, f, Vector2(f_t.position.x, M.text_baseline_y(f_t.position.y, f_t.size.y, 12)), "文本", HORIZONTAL_ALIGNMENT_CENTER, f_t.size.x, 12, M.COL_ON_INK if is_t else M.COL_INK_DEEP)
+	if _tab_traits_rect.has_area():
+		var is_tr := (_active_tab == TAB_TRAITS)
+		var f_tr := M.draw_keycap(self, _tab_traits_rect, "mint" if is_tr else "normal", _kstate.is_pressed("tab_traits"), _kstate.is_hovered("tab_traits") or is_tr)
+		M.draw_text(self, f, Vector2(f_tr.position.x, M.text_baseline_y(f_tr.position.y, f_tr.size.y, 12)), "特质", HORIZONTAL_ALIGNMENT_CENTER, f_tr.size.x, 12, M.COL_ON_INK if is_tr else M.COL_INK_DEEP)
+
+	# Center footer state warning (only drawn when actionable warning/error exists)
+	var mid_x0 := (_tab_traits_rect.end.x + 8.0) if _tab_traits_rect.has_area() else (card.position.x + pad)
+	var mid_w := apply.position.x - 8.0 - mid_x0
 	if mid_w >= 88.0:
 		var hint := "字数已超出上限，请精简后再保存" if over_lim else (_save_err_hint if not _save_err_hint.is_empty() else ("有未保存修改 · 再点一次放弃" if _discard_armed else ""))
 		if not hint.is_empty():

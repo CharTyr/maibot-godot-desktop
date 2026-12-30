@@ -16,6 +16,7 @@ const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleHomesteadStorageScript = preload("res://scripts/isle/facilities/isle_homestead_storage.gd")
 
 signal upgrade_home_requested()
 signal upgrade_storage_requested()
@@ -70,16 +71,23 @@ var onboarding: IsleOnboardingScript
 var thumb_baker: Variant = null
 var tile_map: Variant = null
 var clock: Variant = null
+var kernel: Variant = null
+var homes_store: Variant = null
+var residents_store: Variant = null
+var bound_actor_cid: String = "clover"
 
 var is_open: bool = false
 var _tab: String = "storage"
 var _fs_anim_t: float = 1.0
 var _storage_filter: String = "all"
+var _depositor_filter: String = "all"
 var _storage_page: int = 0
 var _pocket_page: int = 0
 var _storage_total_pages: int = 1
 var _pocket_total_pages: int = 1
 var _selected_storage_idx: int = -1
+var _selected_group_key: String = ""
+var _selected_snapshot: Dictionary = {}
 var _selected_pocket_idx: int = -1
 var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
@@ -95,6 +103,8 @@ var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _filter_rects: Array[Rect2] = []
+var _depositor_filter_rect: Rect2 = Rect2()
+var _all_storage_entries: Array[Dictionary] = []
 var _storage_cards: Array[Dictionary] = []
 var _pocket_cards: Array[Dictionary] = []
 var _storage_pag: Dictionary = {}
@@ -143,6 +153,275 @@ func set_world_context(p_tile_map: Variant = null, p_clock: Variant = null) -> v
 		clock = p_clock
 
 
+func set_shared_context(p_kernel: Variant, p_homes_store: Variant = null, p_residents_store: Variant = null, p_actor_cid: String = "") -> void:
+	kernel = p_kernel
+	if p_homes_store != null:
+		homes_store = p_homes_store
+	elif p_kernel != null and p_kernel.get("homes") != null:
+		homes_store = p_kernel.get("homes")
+	if p_residents_store != null:
+		residents_store = p_residents_store
+	elif p_kernel != null and p_kernel.get("residents") != null:
+		residents_store = p_kernel.get("residents")
+	var clean_cid := p_actor_cid.strip_edges().to_lower()
+	bound_actor_cid = clean_cid if not clean_cid.is_empty() else "clover"
+	_layout_dirty = true
+
+
+func _resolve_shared_homes() -> Array:
+	var store_ref: Variant = homes_store
+	if store_ref == null and kernel != null and kernel.get("homes") != null:
+		store_ref = kernel.get("homes")
+	return IsleHomesteadStorageScript.collect_player_homes(store_ref, home)
+
+
+func _can_manage_bound_home() -> bool:
+	if kernel != null and kernel.has_method("can_actor_manage_home"):
+		var thid := home.bound_home_id if (home != null and not home.bound_home_id.is_empty()) else "home_clover"
+		return bool(kernel.call("can_actor_manage_home", bound_actor_cid, thid))
+	return true
+
+
+func _show_toast(msg: String) -> void:
+	if kernel != null and kernel.get("ui_root") != null and kernel.ui_root.has_method("show_toast"):
+		kernel.ui_root.call("show_toast", msg)
+
+
+func _resident_label_for_cid(cid: String) -> String:
+	var key := cid.strip_edges().to_lower()
+	if kernel != null and kernel.has_method("get_resident_display_name"):
+		var knm := String(kernel.call("get_resident_display_name", key)).strip_edges()
+		if not knm.is_empty():
+			return knm
+	if key == "clover":
+		if onboarding != null and not String(onboarding.player_name).strip_edges().is_empty():
+			return String(onboarding.player_name).strip_edges()
+		return "麦麦"
+	if key == "starter_uchi":
+		if db != null and db.has_method("get_npc_name"):
+			var pnm := String(db.call("get_npc_name", key)).strip_edges()
+			if not pnm.is_empty():
+				return pnm
+		return "搭档"
+	var rs_ref: Variant = residents_store
+	if rs_ref == null and kernel != null and kernel.get("residents") != null:
+		rs_ref = kernel.get("residents")
+	if rs_ref != null and rs_ref.has_method("get_resident"):
+		var st_r: Variant = rs_ref.call("get_resident", key)
+		if st_r != null:
+			var rnm := String(st_r.get("display_name")).strip_edges()
+			if not rnm.is_empty():
+				return rnm
+	return key
+
+
+func _get_depositor_filter_options() -> Array[Dictionary]:
+	var opts: Array[Dictionary] = [{"id": "all", "label": "全部"}]
+	var seen: Dictionary = {"all": true, "untagged": true}
+	var rs_ref: Variant = residents_store
+	if rs_ref == null and kernel != null and kernel.get("residents") != null:
+		rs_ref = kernel.get("residents")
+	if rs_ref != null and rs_ref.has_method("list_resident_ids"):
+		for cid_v in (rs_ref.call("list_resident_ids") as Array):
+			var cid := String(cid_v).strip_edges().to_lower()
+			if not cid.is_empty() and not seen.has(cid):
+				seen[cid] = true
+				opts.append({"id": cid, "label": _resident_label_for_cid(cid)})
+	else:
+		for dep_cid in IsleHomesteadStorageScript.collect_present_depositors(_resolve_shared_homes()):
+			if not dep_cid.is_empty() and not seen.has(dep_cid):
+				seen[dep_cid] = true
+				opts.append({"id": dep_cid, "label": _resident_label_for_cid(dep_cid)})
+	opts.append({"id": "untagged", "label": "未标记"})
+	return opts
+
+
+func _depositor_filter_label() -> String:
+	var opts := _get_depositor_filter_options()
+	for opt in opts:
+		if String(opt["id"]) == _depositor_filter:
+			if _depositor_filter == "all":
+				return "来源:全部"
+			return String(opt["label"])
+	return "来源:全部"
+
+
+func set_depositor_filter(filter_id: String) -> void:
+	var clean := filter_id.strip_edges().to_lower()
+	if clean.is_empty():
+		clean = "all"
+	_depositor_filter = clean
+	_storage_page = 0
+	_set_selected_storage(-1)
+	_layout_dirty = true
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func cycle_depositor_filter() -> String:
+	var opts := _get_depositor_filter_options()
+	var cur_i := 0
+	for i in range(opts.size()):
+		if String(opts[i]["id"]) == _depositor_filter:
+			cur_i = i
+			break
+	var next_i := (cur_i + 1) % maxi(1, opts.size())
+	var next_id := String(opts[next_i]["id"])
+	set_depositor_filter(next_id)
+	return next_id
+
+
+func get_depositor_filter() -> String:
+	return _depositor_filter
+
+
+func _build_entry_expected_snapshot(entry: Dictionary) -> Dictionary:
+	var slot_d: Dictionary = entry.get("slot", {}) as Dictionary if (entry.get("slot") is Dictionary) else {}
+	var iid := String(entry.get("id", slot_d.get("id", "")))
+	var var_s := String(entry.get("variant", slot_d.get("variant", "")))
+	var is_locked := bool(entry.get("locked", IsleHomesteadStorageScript._is_entry_locked(slot_d)))
+	var is_gift := bool(entry.get("harbor_gift", IslePocketsScript.is_harbor_gift_slot(slot_d)))
+	var dna_s := String(entry.get("dish_dna", IsleHomesteadStorageScript.extract_slot_dish_dna(slot_d)))
+	var deps: Array = entry.get("depositors", []) as Array if (entry.get("depositors") is Array) else []
+	var dep_single := String(deps[0]) if (deps.size() == 1 and not bool(entry.get("has_untagged", false))) else ""
+	var fp := String(entry.get("fingerprint", IsleHomesteadStorageScript.slot_identity_fingerprint(slot_d, db)))
+	return {
+		"id": iid,
+		"variant": var_s,
+		"locked": is_locked,
+		"harbor_gift": is_gift,
+		"dish_dna": dna_s,
+		"deposited_by": dep_single,
+		"filter_depositor": _depositor_filter,
+		"fingerprint": fp,
+	}
+
+
+func _set_selected_storage(idx: int) -> void:
+	if idx < 0 or idx >= _all_storage_entries.size():
+		_selected_storage_idx = -1
+		_selected_group_key = ""
+		_selected_snapshot = {}
+		return
+	_selected_storage_idx = idx
+	var ent := _all_storage_entries[idx]
+	_selected_group_key = String(ent.get("key", ""))
+	_selected_snapshot = _build_entry_expected_snapshot(ent)
+
+
+func _set_selected_storage_from_entry(idx: int, entry: Dictionary) -> void:
+	if entry.is_empty():
+		_set_selected_storage(idx)
+		return
+	_selected_storage_idx = idx
+	_selected_group_key = String(entry.get("key", ""))
+	_selected_snapshot = _build_entry_expected_snapshot(entry)
+
+
+func _entry_matches_selection(ent: Dictionary, gkey: String, snap: Dictionary) -> bool:
+	if ent.is_empty():
+		return false
+	if not gkey.is_empty() and String(ent.get("key", "")) == gkey:
+		return true
+	if snap.is_empty():
+		return false
+	var slot_d: Dictionary = ent.get("slot", {}) as Dictionary if (ent.get("slot") is Dictionary) else {}
+	if String(ent.get("id", slot_d.get("id", ""))) != String(snap.get("id", "")):
+		return false
+	if String(ent.get("variant", slot_d.get("variant", ""))) != String(snap.get("variant", "")):
+		return false
+	if bool(ent.get("locked", IsleHomesteadStorageScript._is_entry_locked(slot_d))) != bool(snap.get("locked", false)):
+		return false
+	if bool(ent.get("harbor_gift", IslePocketsScript.is_harbor_gift_slot(slot_d))) != bool(snap.get("harbor_gift", false)):
+		return false
+	if String(ent.get("dish_dna", IsleHomesteadStorageScript.extract_slot_dish_dna(slot_d))) != String(snap.get("dish_dna", "")):
+		return false
+	var snap_fp := String(snap.get("fingerprint", ""))
+	if not snap_fp.is_empty():
+		var ent_fp := String(ent.get("fingerprint", IsleHomesteadStorageScript.slot_identity_fingerprint(slot_d, db)))
+		if ent_fp != snap_fp:
+			return false
+	return true
+
+
+func _find_matching_entry_idx(gkey: String, snap: Dictionary) -> int:
+	if gkey.is_empty() and snap.is_empty():
+		return -1
+	if not gkey.is_empty():
+		for i in range(_all_storage_entries.size()):
+			if String(_all_storage_entries[i].get("key", "")) == gkey:
+				return i
+	for i in range(_all_storage_entries.size()):
+		if _entry_matches_selection(_all_storage_entries[i], gkey, snap):
+			return i
+	return -1
+
+
+func _enrich_shared_entry(raw_entry: Dictionary, shared_homes: Array, expected_override: Dictionary = {}) -> Dictionary:
+	var out := raw_entry.duplicate(false)
+	out["homes"] = shared_homes
+	var exp := expected_override.duplicate(true) if not expected_override.is_empty() else _build_entry_expected_snapshot(raw_entry)
+	exp["filter_depositor"] = _depositor_filter
+	out["expected"] = exp
+	return out
+
+
+func _try_emit_withdraw(is_fr: bool, target_idx: int) -> bool:
+	var prev_key := _selected_group_key
+	var prev_snap := _selected_snapshot.duplicate(true)
+	if _cached_sig != _data_signature():
+		_compute_layout()
+	if not prev_key.is_empty() or not prev_snap.is_empty():
+		var matched_idx := -1
+		if _selected_storage_idx >= 0 and _selected_storage_idx < _all_storage_entries.size() and _entry_matches_selection(_all_storage_entries[_selected_storage_idx], prev_key, prev_snap):
+			matched_idx = _selected_storage_idx
+		else:
+			matched_idx = _find_matching_entry_idx(prev_key, prev_snap)
+		if matched_idx < 0:
+			_set_selected_storage(-1)
+			_layout_dirty = true
+			_compute_layout()
+			queue_redraw()
+			_show_toast("库存已变动")
+			return false
+		_set_selected_storage(matched_idx)
+		target_idx = matched_idx
+	var ent := get_shared_storage_entry(target_idx)
+	if ent.is_empty():
+		return false
+	if is_fr:
+		withdraw_fridge_requested.emit(target_idx)
+	else:
+		withdraw_storage_requested.emit(target_idx)
+	_set_selected_storage(-1)
+	return true
+
+
+func get_shared_storage_entry(entry_idx: int) -> Dictionary:
+	var shared_homes := _resolve_shared_homes()
+	var has_sel := (not _selected_group_key.is_empty()) or (not _selected_snapshot.is_empty())
+	if has_sel:
+		if entry_idx >= 0 and entry_idx < _all_storage_entries.size() and _entry_matches_selection(_all_storage_entries[entry_idx], _selected_group_key, _selected_snapshot):
+			return _enrich_shared_entry(_all_storage_entries[entry_idx], shared_homes, _selected_snapshot)
+		var matched_idx := _find_matching_entry_idx(_selected_group_key, _selected_snapshot)
+		if matched_idx >= 0:
+			return _enrich_shared_entry(_all_storage_entries[matched_idx], shared_homes, _selected_snapshot)
+		_set_selected_storage(-1)
+		_layout_dirty = true
+		_compute_layout()
+		queue_redraw()
+		_show_toast("库存已变动")
+		return {}
+	if entry_idx < 0 or entry_idx >= _all_storage_entries.size():
+		return {}
+	return _enrich_shared_entry(_all_storage_entries[entry_idx], shared_homes)
+
+
+func get_visible_storage_entries() -> Array[Dictionary]:
+	return _all_storage_entries.duplicate()
+
+
 func _peek_slot(idx: int) -> Dictionary:
 	if pockets == null:
 		return {}
@@ -170,13 +449,29 @@ static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictio
 
 
 func _data_signature() -> String:
-	var s_sz := home.storage_items.size() if home != null else 0
-	var f_sz := home.fridge_items.size() if home != null else 0
+	var shared_homes := _resolve_shared_homes()
+	var s_sz := IsleHomesteadStorageScript.get_total_storage_used(shared_homes)
+	var s_cap := IsleHomesteadStorageScript.get_total_storage_capacity(shared_homes)
+	var f_sz := IsleHomesteadStorageScript.get_total_fridge_used(shared_homes)
+	var f_cap := IsleHomesteadStorageScript.get_total_fridge_capacity(shared_homes)
+	var s_rev := 0
+	var f_qty := 0
+	for h_v in shared_homes:
+		var h := h_v as IsleHomeScript
+		if h != null:
+			s_rev += h.storage_revision
+			for st in h.storage_items:
+				s_rev += int(st.get("qty", 0)) + (String(st.get("id", "")).hash() & 0xFFFF)
+			for ft in h.fridge_items:
+				f_qty += int(ft.get("qty", 0)) + (String(ft.get("id", "")).hash() & 0xFFFF)
 	var st_n := home.stage if home != null else 0
-	var st_cap := home.get_storage_capacity() if home != null else 0
 	var p_used := pockets.count_used_slots() if pockets != null else 0
+	var p_rev := pockets.stock_revision if pockets != null else 0
 	var rev_n := home.renovation.blueprint_rev if (home != null and home.renovation != null) else 0
-	return "%s|%s|%d|%d|%d|%d|%d|%d|%d|%d" % [_tab, _storage_filter, _storage_page, _pocket_page, s_sz, f_sz, p_used, st_n, st_cap, rev_n]
+	return "%s|%s|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d" % [
+		_tab, _storage_filter, _depositor_filter, _storage_page, _pocket_page,
+		s_sz, s_cap, f_sz, f_cap, s_rev, f_qty, p_used, p_rev, st_n, rev_n
+	]
 
 
 func setup_m6(_p_home_eval: Variant = null) -> void:
@@ -187,8 +482,9 @@ func open_modal(initial_tab: String = "storage") -> void:
 	_tab = initial_tab if initial_tab in ["storage", "fridge", "upgrade"] else "storage"
 	is_open = true
 	visible = true
+	_depositor_filter = "all"
 	_kstate.reset(self)
-	_selected_storage_idx = -1
+	_set_selected_storage(-1)
 	_selected_pocket_idx = -1
 	_storage_page = 0
 	_pocket_page = 0
@@ -203,10 +499,13 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_set_selected_storage(-1)
+	_all_storage_entries.clear()
 	_storage_cards.clear()
 	_pocket_cards.clear()
 	_storage_pag.clear()
 	_pocket_pag.clear()
+	_depositor_filter_rect = Rect2()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -243,6 +542,8 @@ func _collect_hit_rects() -> Dictionary:
 		for fi in range(_filter_rects.size()):
 			hits["filt_%d" % fi] = _filter_rects[fi]
 	if _tab == "storage" or _tab == "fridge":
+		if _depositor_filter_rect.has_area():
+			hits["dep_filter"] = _depositor_filter_rect
 		for si in range(_storage_cards.size()):
 			hits["sc_%d" % si] = _storage_cards[si]["rect"] as Rect2
 		for pi in range(_pocket_cards.size()):
@@ -308,46 +609,71 @@ func _compute_layout() -> void:
 
 	var body_y := ty + th + (6.0 if not is_large else 8.0)
 	var body_h := foot_y - body_y - (6.0 if not is_large else 8.0)
+	_all_storage_entries.clear()
 	_storage_cards.clear()
 	_pocket_cards.clear()
 	_storage_pag.clear()
 	_pocket_pag.clear()
+	_depositor_filter_rect = Rect2()
 	_storage_total_pages = 1
 	_pocket_total_pages = 1
 	_roof_rects.clear()
 	_cached_bp = home.get_effective_blueprint() if home != null else {}
 	_cached_bp_area = int(roundf(IsleHouseBlueprintScript.compute_total_indoor_area_m2(_cached_bp))) if not _cached_bp.is_empty() else 0
 
-	if (_tab == "storage" or _tab == "fridge") and home != null and pockets != null:
+	if (_tab == "storage" or _tab == "fridge") and pockets != null:
 		var is_fridge_tab := (_tab == "fridge")
+		var shared_homes := _resolve_shared_homes()
 		var split_gap := 8.0 if not is_large else 14.0
 		var half_w := floorf((pw - pad * 2.0 - split_gap) * 0.5)
+		var hdr_strip := 26.0 if not is_large else 28.0
+		var dep_lbl := _depositor_filter_label()
+		var dep_h := 20.0 if not is_large else 22.0
+		var left_title_reserve := 58.0 if _is_compact else 68.0
+		var max_dep_w := maxf(60.0, half_w - left_title_reserve - 6.0)
+		var dep_w := clampf(M.measure_text_px(dep_lbl, 12) + 30.0, 60.0, max_dep_w)
+		_depositor_filter_rect = Rect2(roundf(px + pad + half_w - 6.0 - dep_w), roundf(body_y + 3.0), dep_w, dep_h)
+
 		var cols := 4 if _is_compact else 5
 		var gap := 4.0 if not is_large else 6.0
 		var cw := floorf((half_w - 16.0 - gap * float(cols - 1)) / float(cols))
 		var ch := 44.0 if not is_large else 54.0
 		var pag_h := 20.0 if not is_large else 24.0
 		var pag_reserve := pag_h + 6.0
-		var max_r := maxi(1, int(floor((body_h - 24.0 - pag_reserve) / (ch + gap))))
+		var max_r := maxi(1, int(floor((body_h - hdr_strip - pag_reserve) / (ch + gap))))
 		var per_page := cols * max_r
 
-		var s_list: Array[Dictionary] = []
-		var src_arr: Array[Dictionary] = home.fridge_items if is_fridge_tab else home.storage_items
-		for i in range(src_arr.size()):
-			var st := src_arr[i]
-			var st_iid := String(st.get("id", ""))
-			if is_fridge_tab or _item_matches_filter(st_iid):
-				s_list.append({"idx": i, "id": st_iid, "qty": int(st.get("qty", 1)), "variant": String(st.get("variant", "")), "slot": st})
-		_storage_total_pages = maxi(1, int(ceil(float(s_list.size()) / float(per_page))))
+		if is_fridge_tab:
+			_all_storage_entries = IsleHomesteadStorageScript.build_fridge_entries(shared_homes, db, _depositor_filter)
+		else:
+			_all_storage_entries = IsleHomesteadStorageScript.build_storage_entries(shared_homes, db, _storage_filter, _depositor_filter)
+		for ei_e in range(_all_storage_entries.size()):
+			_all_storage_entries[ei_e] = _enrich_shared_entry(_all_storage_entries[ei_e], shared_homes)
+		if _selected_storage_idx >= 0 or not _selected_group_key.is_empty() or not _selected_snapshot.is_empty():
+			if _selected_storage_idx >= 0 and _selected_storage_idx < _all_storage_entries.size() and _entry_matches_selection(_all_storage_entries[_selected_storage_idx], _selected_group_key, _selected_snapshot):
+				_set_selected_storage(_selected_storage_idx)
+			else:
+				var rematched_i := _find_matching_entry_idx(_selected_group_key, _selected_snapshot)
+				_set_selected_storage(rematched_i)
+
+		_storage_total_pages = maxi(1, int(ceil(float(_all_storage_entries.size()) / float(per_page))))
 		_storage_page = clampi(_storage_page, 0, _storage_total_pages - 1)
 		var s0 := _storage_page * per_page
 		var grid_w := float(cols) * cw + float(cols - 1) * gap
 		var sx0 := roundf(px + pad + (half_w - grid_w) * 0.5)
-		for k in range(mini(per_page, s_list.size() - s0)):
+		for k in range(mini(per_page, _all_storage_entries.size() - s0)):
 			var r_i := k / cols; var c_i := k % cols
-			var item := s_list[s0 + k]
-			item["rect"] = Rect2(sx0 + float(c_i) * (cw + gap), body_y + 22.0 + float(r_i) * (ch + gap), cw, ch)
-			_storage_cards.append(item)
+			var ent_i := s0 + k
+			var entry := _all_storage_entries[ent_i]
+			_storage_cards.append({
+				"idx": ent_i,
+				"id": String(entry.get("id", "")),
+				"qty": int(entry.get("qty", 1)),
+				"variant": String(entry.get("variant", "")),
+				"slot": entry.get("slot", {}) as Dictionary,
+				"entry": entry,
+				"rect": Rect2(sx0 + float(c_i) * (cw + gap), body_y + hdr_strip + float(r_i) * (ch + gap), cw, ch),
+			})
 
 		var right_w := pw - pad * 2.0 - half_w - split_gap
 		var rx0 := roundf(px + pad + half_w + split_gap + (right_w - grid_w) * 0.5)
@@ -368,7 +694,7 @@ func _compute_layout() -> void:
 		for k in range(mini(per_page, p_list.size() - p0)):
 			var r_i := k / cols; var c_i := k % cols
 			var item := p_list[p0 + k]
-			item["rect"] = Rect2(rx0 + float(c_i) * (cw + gap), body_y + 22.0 + float(r_i) * (ch + gap), cw, ch)
+			item["rect"] = Rect2(rx0 + float(c_i) * (cw + gap), body_y + hdr_strip + float(r_i) * (ch + gap), cw, ch)
 			_pocket_cards.append(item)
 		var lr_pag := Rect2(px + pad + 8.0, body_y + body_h - pag_h - 4.0, half_w - 16.0, pag_h)
 		var rr_pag := Rect2(px + pad + half_w + split_gap + 8.0, body_y + body_h - pag_h - 4.0, right_w - 16.0, pag_h)
@@ -427,9 +753,13 @@ func _gui_input(event: InputEvent) -> void:
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
 				var next_tab := String(TABS[ti]["id"])
+				if next_tab == "upgrade" and not _can_manage_bound_home():
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					_show_toast("非本屋居民，无法改建他人住宅")
+					accept_event(); return
 				if next_tab != _tab:
 					_tab = next_tab
-					_selected_storage_idx = -1
+					_set_selected_storage(-1)
 					_selected_pocket_idx = -1
 					_storage_page = 0
 					_pocket_page = 0
@@ -444,18 +774,26 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 				accept_event(); return
 		if _enter_3d_rect.has_point(mp):
+			if not _can_manage_bound_home():
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				_show_toast("非本屋居民，无法布置他人住宅")
+				accept_event(); return
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			close_modal()
 			enter_interior_decor_requested.emit()
 			accept_event(); return
 		if _tab == "storage" or _tab == "fridge":
 			var is_fr := (_tab == "fridge")
+			if _depositor_filter_rect.has_area() and _depositor_filter_rect.has_point(mp):
+				cycle_depositor_filter()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				accept_event(); return
 			if not is_fr:
 				for fi in range(_filter_rects.size()):
 					if _filter_rects[fi].has_point(mp):
 						_storage_filter = String(STORAGE_FILTERS[fi]["id"])
 						_storage_page = 0; _pocket_page = 0
-						_selected_storage_idx = -1; _selected_pocket_idx = -1
+						_set_selected_storage(-1); _selected_pocket_idx = -1
 						_layout_dirty = true
 						_compute_layout()
 						ValleyPocketUiTheme.play_sfx("tab", self)
@@ -495,16 +833,16 @@ func _gui_input(event: InputEvent) -> void:
 			for sc in _storage_cards:
 				if (sc["rect"] as Rect2).has_point(mp):
 					var idx := int(sc["idx"])
+					var sc_entry: Dictionary = sc.get("entry", {}) as Dictionary if (sc.get("entry") is Dictionary) else {}
 					if mb.double_click or _selected_storage_idx == idx:
-						if is_fr:
-							withdraw_fridge_requested.emit(idx)
-						else:
-							withdraw_storage_requested.emit(idx)
-						_selected_storage_idx = -1
+						if _selected_storage_idx != idx or _selected_group_key.is_empty():
+							_set_selected_storage_from_entry(idx, sc_entry)
+						var ok_wd := _try_emit_withdraw(is_fr, idx)
+						ValleyPocketUiTheme.play_sfx("press" if ok_wd else "deny", self)
 					else:
-						_selected_storage_idx = idx
+						_set_selected_storage_from_entry(idx, sc_entry)
 						_selected_pocket_idx = -1
-					ValleyPocketUiTheme.play_sfx("press", self)
+						ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			for pc in _pocket_cards:
 				if (pc["rect"] as Rect2).has_point(mp):
@@ -517,17 +855,14 @@ func _gui_input(event: InputEvent) -> void:
 						_selected_pocket_idx = -1
 					else:
 						_selected_pocket_idx = sidx
-						_selected_storage_idx = -1
+						_set_selected_storage(-1)
 					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
 				if _selected_storage_idx >= 0:
-					if is_fr:
-						withdraw_fridge_requested.emit(_selected_storage_idx)
-					else:
-						withdraw_storage_requested.emit(_selected_storage_idx)
-					_selected_storage_idx = -1
-					ValleyPocketUiTheme.play_sfx("confirm", self)
+					var ok_cta := _try_emit_withdraw(is_fr, _selected_storage_idx)
+					ValleyPocketUiTheme.play_sfx("confirm" if ok_cta else "deny", self)
+					queue_redraw()
 				elif _selected_pocket_idx >= 0:
 					if is_fr:
 						deposit_fridge_requested.emit(_selected_pocket_idx)
@@ -575,21 +910,31 @@ func _draw() -> void:
 	var py := pr.position.y
 	var pw := pr.size.x
 
-	# Clean Header: Rainbow emblem + dynamic blueprint title + storage capacity pill + pure [close] icon!
+	# Clean Header: Rainbow emblem + dynamic blueprint title + shared capacity pill + pure [close] icon!
+	var shared_homes_draw := _resolve_shared_homes()
+	var can_manage_h := _can_manage_bound_home()
 	var cur_bp := _cached_bp
 	var st_name := "露营帐篷" if bool(cur_bp.get("is_tent", home.stage <= 0)) else ("%d×%d · %d层住宅" % [int(cur_bp.get("footprint_w", 3)), int(cur_bp.get("footprint_h", 3)), int(cur_bp.get("floors", 1))])
-	var cap_s := ("%d/%d" % [home.get_fridge_used_count(), IsleHomeScript.FRIDGE_CAPACITY]) if _tab == "fridge" else ("%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()])
-	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 46.0, 82.0, 132.0)
+	var tot_fr_used := IsleHomesteadStorageScript.get_total_fridge_used(shared_homes_draw)
+	var tot_fr_cap := IsleHomesteadStorageScript.get_total_fridge_capacity(shared_homes_draw)
+	var tot_st_used := IsleHomesteadStorageScript.get_total_storage_used(shared_homes_draw)
+	var tot_st_cap := IsleHomesteadStorageScript.get_total_storage_capacity(shared_homes_draw)
+	var cap_s := ("%d/%d" % [tot_fr_used, tot_fr_cap]) if _tab == "fridge" else ("%d/%d" % [tot_st_used, tot_st_cap])
+	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 46.0, 82.0, 140.0)
 	var cap_r := Rect2(close_r.position.x - cap_w - 8.0, close_r.position.y + 1.0, cap_w, close_r.size.y - 2.0)
-	M.draw_module_header(self, pr, "我的家 · %s" % st_name, f, not is_large, cap_r.position.x - 8.0, true, is_large)
+	var hdr_title := ("家园共享 · 冰箱" if _tab == "fridge" else "家园共享 · 仓库") if (shared_homes_draw.size() > 1 or not can_manage_h) else ("我的家 · %s" % st_name)
+	M.draw_module_header(self, pr, hdr_title, f, not is_large, cap_r.position.x - 8.0, true, is_large)
 	M.draw_badge_pill(self, cap_r, "cooking_pot" if _tab == "fridge" else "package", cap_s, Color("#F6F1E2"), M.COL_RULE, M.COL_INK_DEEP)
 	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	for ti in range(TABS.size()):
-		var act := (String(TABS[ti]["id"]) == _tab)
+		var tid := String(TABS[ti]["id"])
+		var act := (tid == _tab)
+		var locked_tab := (tid == "upgrade" and not can_manage_h)
 		var tk := "tab_%d" % ti
 		var tlbl := String(TABS[ti]["short"]) if _is_compact else String(TABS[ti]["label"])
-		M.draw_icon_keycap(self, _tab_rects[ti], String(TABS[ti]["icon"]), tlbl, "mint" if act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
+		var t_tone := "locked" if locked_tab else ("mint" if act else "normal")
+		M.draw_icon_keycap(self, _tab_rects[ti], String(TABS[ti]["icon"]), tlbl, t_tone, (not locked_tab) and _kstate.is_pressed(tk), (not locked_tab) and _kstate.is_hovered(tk))
 
 	if _tab == "storage":
 		for fi in range(_filter_rects.size()):
@@ -598,8 +943,8 @@ func _draw() -> void:
 			var flbl := "" if _is_compact else String(STORAGE_FILTERS[fi]["label"])
 			M.draw_icon_keycap(self, _filter_rects[fi], String(STORAGE_FILTERS[fi]["icon"]), flbl, "mint" if fact else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
 
-	# Bottom-Left Direct 3D Decorate Mode Entry
-	M.draw_icon_keycap(self, enter_3d_r, "sofa", "布置" if _is_compact else "布置房间", "mint", _kstate.is_pressed("enter_3d"), _kstate.is_hovered("enter_3d"))
+	# Bottom-Left Direct 3D Decorate Mode Entry (locked for non-residents of another house)
+	M.draw_icon_keycap(self, enter_3d_r, "sofa", "布置" if _is_compact else "布置房间", "mint" if can_manage_h else "locked", can_manage_h and _kstate.is_pressed("enter_3d"), can_manage_h and _kstate.is_hovered("enter_3d"))
 
 	var body_y := _tab_rects[0].end.y + (6.0 if not is_large else 8.0)
 	var body_h := cta_r.position.y - body_y - (6.0 if not is_large else 8.0)
@@ -612,13 +957,20 @@ func _draw() -> void:
 		var rr := Rect2(px + pad + half_w + split_gap, body_y, pw - pad * 2.0 - half_w - split_gap, body_h)
 		M.draw_lcd_screen(self, lr, false, true)
 		M.draw_lcd_screen(self, rr, false, true)
-		var fridge_on := is_fr_draw and home.has_placed_fridge(db, tile_map)
-		var left_hdr := ("保鲜储藏" if fridge_on else "常温储藏") if is_fr_draw else "家中储藏"
-		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 16.0), M.fit_text_px(left_hdr, lr.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 16.0), "随身食材" if is_fr_draw else "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var fridge_on := is_fr_draw and IsleHomesteadStorageScript.has_any_placed_fridge(shared_homes_draw, db, tile_map)
+		var left_hdr := ("共享保鲜" if fridge_on else "共享常温") if is_fr_draw else ("共享仓" if _is_compact else "共享仓库")
+		var hdr_row_h := 20.0 if not is_large else 22.0
+		var hdr_base_y := M.text_baseline_y(lr.position.y + 3.0, hdr_row_h, 12)
+		var left_hdr_max_w := maxf(32.0, (_depositor_filter_rect.position.x - lr.position.x - 12.0) if _depositor_filter_rect.has_area() else (lr.size.x - 20.0))
+		M.draw_text(self, f, Vector2(lr.position.x + 8.0, hdr_base_y), M.fit_text_px(left_hdr, left_hdr_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, left_hdr_max_w, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
+		if _depositor_filter_rect.has_area():
+			var dep_active := (_depositor_filter != "all")
+			M.draw_icon_keycap(self, _depositor_filter_rect, "users", _depositor_filter_label(), "mint" if dep_active else "normal", _kstate.is_pressed("dep_filter"), _kstate.is_hovered("dep_filter"))
+		M.draw_text(self, f, Vector2(rr.position.x + 8.0, hdr_base_y), "随身食材" if is_fr_draw else "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		if _storage_cards.is_empty():
-			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 20.0, lr.size.x, lr.size.y - 24.0), "cooking_pot" if is_fr_draw else "package", "冰箱空空的" if is_fr_draw else "仓库空空的", "")
+			var empty_ttl := ("此筛选暂无" if _depositor_filter != "all" else ("冰箱空空的" if is_fr_draw else "仓库空空的"))
+			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 24.0, lr.size.x, lr.size.y - 28.0), "cooking_pot" if is_fr_draw else "package", empty_ttl, "")
 		for si in range(_storage_cards.size()):
 			var sc := _storage_cards[si]
 			var r := sc["rect"] as Rect2
@@ -634,7 +986,7 @@ func _draw() -> void:
 			if int(sc["qty"]) > 1:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		if _pocket_cards.is_empty():
-			M.draw_empty_state(self, Rect2(rr.position.x, rr.position.y + 20.0, rr.size.x, rr.size.y - 24.0), "bag", "口袋空空的")
+			M.draw_empty_state(self, Rect2(rr.position.x, rr.position.y + 24.0, rr.size.x, rr.size.y - 28.0), "bag", "口袋空空的")
 		for pi in range(_pocket_cards.size()):
 			var pc := _pocket_cards[pi]
 			var r := pc["rect"] as Rect2
@@ -651,14 +1003,15 @@ func _draw() -> void:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
 		var pag_h := 20.0 if not is_large else 24.0
-		var src_cnt_arr: Array[Dictionary] = home.fridge_items if is_fr_draw else home.storage_items
 		M.draw_pagination_bar(self, Rect2(lr.position.x + 8.0, lr.end.y - pag_h - 4.0, lr.size.x - 16.0, pag_h), _storage_page, _storage_total_pages, _is_compact)
 		M.draw_pagination_bar(self, Rect2(rr.position.x + 8.0, rr.end.y - pag_h - 4.0, rr.size.x - 16.0, pag_h), _pocket_page, _pocket_total_pages, _is_compact)
 
 		var sel_desc := ""
 		var sel_slot_d: Dictionary = {}
-		if _selected_storage_idx >= 0 and _selected_storage_idx < src_cnt_arr.size():
-			sel_slot_d = src_cnt_arr[_selected_storage_idx]
+		var sel_entry_d: Dictionary = {}
+		if _selected_storage_idx >= 0 and _selected_storage_idx < _all_storage_entries.size():
+			sel_entry_d = _all_storage_entries[_selected_storage_idx]
+			sel_slot_d = sel_entry_d.get("slot", {}) as Dictionary
 		elif _selected_pocket_idx >= 0 and pockets != null:
 			sel_slot_d = _peek_slot(_selected_pocket_idx)
 		if not sel_slot_d.is_empty():
@@ -666,12 +1019,19 @@ func _draw() -> void:
 			var fi := IsleFoodEcologyScript.get_slot_freshness_info(sel_slot_d, db)
 			if bool(fi.get("perishable", false)):
 				sel_desc += " · %s %d%%" % [String(fi.get("state_zh", "新鲜")), int(fi.get("min_pct", 100))]
+			if not sel_entry_d.is_empty():
+				var deps_e: Array = sel_entry_d.get("depositors", []) as Array
+				var has_ut_e := bool(sel_entry_d.get("has_untagged", false))
+				if deps_e.size() == 1 and not has_ut_e:
+					sel_desc += " · %s存" % _resident_label_for_cid(String(deps_e[0]))
+				elif deps_e.is_empty() and has_ut_e:
+					sel_desc += " · 未标记"
 		if not sel_desc.is_empty():
 			var mid_w := cta_r.position.x - enter_3d_r.end.x - 12.0
 			if mid_w >= 68.0:
 				M.draw_text(self, f, Vector2(enter_3d_r.end.x + 6.0, M.text_baseline_y(cta_r.position.y, cta_r.size.y, 12)), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK_DEEP)
 
-		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and (is_fr_draw or home.get_storage_capacity() > 0))
+		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and (is_fr_draw or tot_st_cap > 0))
 		var b_ic := "withdraw" if _selected_storage_idx >= 0 else ("deposit" if _selected_pocket_idx >= 0 else "package")
 		var blbl := ("取出" if _selected_storage_idx >= 0 else ("冷藏" if is_fr_draw else "存入")) if can_act else "存取"
 		M.draw_icon_keycap(self, cta_r, b_ic, blbl, "coral" if can_act else "locked", can_act and _kstate.is_pressed("cta"), can_act and _kstate.is_hovered("cta"))

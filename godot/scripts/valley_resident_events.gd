@@ -274,7 +274,8 @@ func read_since(cid: String, cursor: int = 0, limit: int = 64) -> Dictionary:
 	var max_items := maxi(1, limit) if limit > 0 else cap
 	var matched: Array[Dictionary] = []
 	var has_more := false
-	for ev_v in evs:
+	# A standby poll at the latest cursor has no unseen events.
+	for ev_v in evs if cursor < latest else []:
 		if not (ev_v is Dictionary):
 			continue
 		var ev: Dictionary = ev_v

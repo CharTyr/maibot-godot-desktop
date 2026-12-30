@@ -44,7 +44,9 @@ static func raycast_los(
 	exclude_rids: Array[RID] = []
 ) -> Dictionary:
 	if world_3d == null:
-		return {"clear": true, "distance_m": from_pos.distance_to(to_pos)}
+		return {"clear": true, "distance_m": from_pos.distance_to(to_pos) if (from_pos.is_finite() and to_pos.is_finite()) else 0.0}
+	if not (from_pos.is_finite() and to_pos.is_finite()):
+		return {"clear": false, "distance_m": 0.0, "blocked_by_kind": "invalid_coords", "blocked_by_uid": ""}
 	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state
 	var mask: int = MASK_LOS_DEFAULT if include_dynamic_occluders else LAYER_WORLD_SOLID
 	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from_pos, to_pos, mask)
@@ -104,7 +106,7 @@ static func query_sphere_entities(
 	max_results: int = 32
 ) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	if world_3d == null or max_results <= 0:
+	if world_3d == null or max_results <= 0 or not center.is_finite() or not is_finite(radius_m):
 		return out
 	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state
 	var sph: SphereShape3D = SphereShape3D.new()
@@ -177,6 +179,8 @@ static func query_walkable_height(
 ) -> Dictionary:
 	if world_3d == null:
 		return {"valid": true, "y": 0.0, "is_water": false}
+	if not (is_finite(wx) and is_finite(wz) and is_finite(ref_y) and is_finite(max_climb) and is_finite(max_drop)):
+		return {"valid": false, "y": 0.0, "is_water": false, "surface": "invalid_coords"}
 	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state
 	var excluded: Array[RID] = []
 	var cur_top: float = ref_y + max_climb
@@ -372,6 +376,10 @@ static func sweep_actor_step_move(
 	max_drop_down: float = 0.96,
 	planned_y: float = INF
 ) -> Dictionary:
+	if not from_pos.is_finite():
+		return {"pos": Vector3.ZERO, "blocked": true, "stepped_up": false}
+	if not (is_finite(delta_xz.x) and is_finite(delta_xz.y)):
+		return {"pos": from_pos, "blocked": true, "stepped_up": false}
 	if world_3d == null or delta_xz.length_squared() < 0.000001:
 		return {"pos": from_pos, "blocked": false, "stepped_up": false}
 	var space: PhysicsDirectSpaceState3D = world_3d.direct_space_state

@@ -31,7 +31,8 @@ var stroke_pulse: float = 0.0
 
 func reset(initial_facing: Vector2 = Vector2(0.0, 1.0)) -> void:
 	vel_xz = Vector2.ZERO
-	facing_xz = initial_facing.normalized() if initial_facing.length_squared() > 0.001 else Vector2(0.0, 1.0)
+	var fl_sq := initial_facing.length_squared() if initial_facing.is_finite() else 0.0
+	facing_xz = (initial_facing / sqrt(fl_sq)) if (fl_sq > 0.001 and is_finite(fl_sq)) else Vector2(0.0, 1.0)
 	bob_phase = 0.0
 	is_fast_stroke = false
 	stroke_pulse = 0.0
@@ -42,19 +43,31 @@ func trigger_stroke_pulse() -> void:
 
 
 func step_swim(actor: ValleyResidentActor, sea_field: IsleSeaFieldScript, swim_state: IsleSwimStateScript, move_dir_xz: Vector2, fast: bool, delta: float) -> void:
-	if actor == null or sea_field == null or swim_state == null or not is_instance_valid(actor) or delta <= 0.0:
+	if actor == null or sea_field == null or swim_state == null or not is_instance_valid(actor) or not is_finite(delta) or delta <= 0.0:
 		return
 	delta = minf(delta, MAX_STEP_DELTA_S)
+	if not (is_finite(vel_xz.x) and is_finite(vel_xz.y)):
+		vel_xz = Vector2.ZERO
+	if not (is_finite(facing_xz.x) and is_finite(facing_xz.y)) or facing_xz.length_squared() < 0.0001:
+		facing_xz = Vector2(0.0, 1.0)
+	if not actor.current_anchor_pos.is_finite():
+		return
+	var safe_dir := move_dir_xz if (is_finite(move_dir_xz.x) and is_finite(move_dir_xz.y)) else Vector2.ZERO
+	var safe_len_sq := safe_dir.length_squared()
+	if not is_finite(safe_len_sq):
+		safe_dir = Vector2(clampf(safe_dir.x, -1.0, 1.0), clampf(safe_dir.y, -1.0, 1.0))
+		safe_len_sq = safe_dir.length_squared()
 	bob_phase += delta * 2.2
 	stroke_pulse = maxf(0.0, stroke_pulse - delta)
-	is_fast_stroke = fast and move_dir_xz.length_squared() > 0.01 and not swim_state.is_diving()
+	is_fast_stroke = fast and safe_len_sq > 0.01 and not swim_state.is_diving()
 
 	var spd_max := DIVE_SWIM_SPEED if swim_state.is_diving() else (FAST_SWIM_SPEED if fast else SLOW_SWIM_SPEED)
 	if stroke_pulse > 0.0 and not swim_state.is_diving():
 		spd_max *= 1.12
-	var want_dir := Vector2.ZERO if swim_state.is_input_locked() else move_dir_xz
-	if want_dir.length_squared() > 0.001:
-		var nd := want_dir.normalized()
+	var want_dir := Vector2.ZERO if swim_state.is_input_locked() else safe_dir
+	var want_len_sq := want_dir.length_squared()
+	if want_len_sq > 0.001 and is_finite(want_len_sq):
+		var nd := want_dir / sqrt(want_len_sq)
 		facing_xz = nd
 		vel_xz = vel_xz.move_toward(nd * spd_max, ACCEL_RATE * delta)
 	else:

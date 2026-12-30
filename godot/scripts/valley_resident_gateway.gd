@@ -1412,15 +1412,26 @@ func _poll_ws_relay(deadline_usec: int, line_limit: int) -> int:
 					},
 				}))
 				continue
+			if pkt.find(0) >= 0:
+				_queue_ws_text(JSON.stringify({
+					"jsonrpc": "2.0",
+					"id": null,
+					"error": {"code": -32700, "message": "Parse error: NUL byte in frame", "data": {"reason": "invalid_params"}},
+				}))
+				continue
 			var txt := pkt.get_string_from_utf8().strip_edges()
 			if txt.is_empty():
 				continue
-			var parsed: Variant = JSON.parse_string(txt)
+			var parsed: Variant = _parse_json_quiet(txt)
 			if parsed is Dictionary and (parsed as Dictionary).has("_ws_mux"):
 				var mux := parsed as Dictionary
-				var op := String(mux.get("_ws_mux", ""))
-				var sid := String(mux.get("stream_id", "")).strip_edges()
-				if sid.is_empty():
+				var raw_op: Variant = mux.get("_ws_mux", null)
+				var raw_sid: Variant = mux.get("stream_id", null)
+				if typeof(raw_op) != TYPE_STRING or typeof(raw_sid) != TYPE_STRING:
+					continue
+				var op := String(raw_op)
+				var sid := String(raw_sid).strip_edges()
+				if sid.is_empty() or sid.length() > 128:
 					continue
 				if op == "open":
 					_ensure_ws_client(sid)
@@ -1602,10 +1613,20 @@ func _poll_tcp_client(cd: Dictionary, now_ms: int, deadline_usec: int, line_limi
 	while lines < line_limit and Time.get_ticks_usec() < deadline_usec:
 		var nl := buf.find(10, scan_from)
 		if nl >= 0:
-			var line := buf.slice(offset, nl).get_string_from_utf8().strip_edges()
+			var line_bytes := buf.slice(offset, nl)
 			offset = nl + 1
 			scan_from = offset
 			lines += 1
+			if line_bytes.find(0) >= 0:
+				_send_json_to_client(cd, {
+					"jsonrpc": "2.0",
+					"id": null,
+					"error": {"code": -32700, "message": "Parse error: NUL byte in frame", "data": {"reason": "invalid_params"}},
+				})
+				if not _clients_by_id.has(cd["id"]):
+					return lines
+				continue
+			var line := line_bytes.get_string_from_utf8().strip_edges()
 			if not line.is_empty():
 				_handle_client_json_line(cd, line)
 				if not _clients_by_id.has(cd["id"]):
@@ -1673,7 +1694,7 @@ func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:
 
 
 func _handle_client_json_line(cd: Dictionary, line_str: String) -> void:
-	var parsed: Variant = JSON.parse_string(line_str)
+	var parsed: Variant = _parse_json_quiet(line_str)
 	if parsed is Dictionary:
 		var resp := _dispatch_single_rpc(cd, parsed as Dictionary)
 		if not resp.is_empty():
@@ -1749,6 +1770,82 @@ static func _is_int_like(v: Variant) -> bool:
 		var fv := float(v)
 		return is_finite(fv) and floorf(fv) == fv
 	return false
+
+
+static func _parse_json_quiet(raw: String) -> Variant:
+	## Parses untrusted JSON without spamming engine stderr errors on malformed or NUL-laden frames.
+	if raw.is_empty():
+		return null
+	if raw.to_utf8_buffer().find(0) >= 0 or raw.findn("\\u0000") >= 0:
+		return null
+	var j := JSON.new()
+	if j.parse(raw) != OK:
+		return null
+	return j.data
+
+
+static func _has_nonfinite_number(v: Variant, depth: int = 0) -> bool:
+	if depth > 16:
+		return true
+	if v is float:
+		return not is_finite(float(v))
+	if v is Vector2:
+		return not (v as Vector2).is_finite()
+	if v is Vector3:
+		return not (v as Vector3).is_finite()
+	if v is Array:
+		for item in (v as Array):
+			if _has_nonfinite_number(item, depth + 1):
+				return true
+	elif v is Dictionary:
+		for k in (v as Dictionary).keys():
+			if _has_nonfinite_number((v as Dictionary)[k], depth + 1):
+				return true
+	return false
+
+
+static func _opt_bool(d: Dictionary, key: String, default_val: bool) -> bool:
+	if not d.has(key) or d[key] == null:
+		return default_val
+	var v: Variant = d[key]
+	if v is bool:
+		return bool(v)
+	return default_val
+
+
+static func _opt_int(d: Dictionary, key: String, default_val: int) -> int:
+	if not d.has(key) or d[key] == null:
+		return default_val
+	var v: Variant = d[key]
+	if v is bool:
+		return default_val
+	if v is int:
+		return int(v)
+	if v is float and is_finite(float(v)):
+		return int(v)
+	return default_val
+
+
+static func _opt_float(d: Dictionary, key: String, default_val: float) -> float:
+	if not d.has(key) or d[key] == null:
+		return default_val
+	var v: Variant = d[key]
+	if v is bool:
+		return default_val
+	if v is int or v is float:
+		var fv := float(v)
+		if is_finite(fv):
+			return fv
+	return default_val
+
+
+static func _opt_str(d: Dictionary, key: String, default_val: String) -> String:
+	if not d.has(key) or d[key] == null:
+		return default_val
+	var v: Variant = d[key]
+	if typeof(v) == TYPE_STRING:
+		return String(v)
+	return default_val
 
 
 func _check_cross_resident_param(bound_cid: String, params: Dictionary) -> Dictionary:
@@ -1911,9 +2008,9 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 	if companion and (observation or method == "self.look") and not is_companion_observe_allowed(bound_cid):
 		return {"ok": false, "reason": "companion_observe_not_authorized"}
 	if bool(cd.get("read_only_session", false)):
-		if not observation or (method in ["chat.history", "chat.list"] and bool(params.get("mark_read", false))):
+		if not observation or (method in ["chat.history", "chat.list"] and _opt_bool(params, "mark_read", false)):
 			return {"ok": false, "reason": "read_only_session"}
-	var companion_mutating := method in ["action.submit", "action.cancel", "action.resume", "chat.send", "offer.respond", "events.ack", "self.look", "session.heartbeat"] or (method in ["chat.history", "chat.list"] and bool(params.get("mark_read", false)))
+	var companion_mutating := method in ["action.submit", "action.cancel", "action.resume", "chat.send", "offer.respond", "events.ack", "self.look", "session.heartbeat"] or (method in ["chat.history", "chat.list"] and _opt_bool(params, "mark_read", false))
 	if companion and companion_mutating and not is_companion_action_allowed(bound_cid):
 		return {"ok": false, "reason": "companion_action_not_authorized"}
 
@@ -1945,8 +2042,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 				return _param_error("cursor", "int")
 			if params.has("limit") and params["limit"] != null and not _is_int_like(params["limit"]):
 				return _param_error("limit", "int")
-			var req_cur := int(params.get("cursor", 0))
-			var req_lim := int(params.get("limit", 64))
+			var req_cur := _opt_int(params, "cursor", 0)
+			var req_lim := _opt_int(params, "limit", 64)
 			var page: Dictionary = resident_events.read_since(bound_cid, req_cur, req_lim)
 			var ws = _get_ws()
 			if ws != null and ws.get("world_id") is String:
@@ -1964,9 +2061,9 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 				return _param_error("limit", "int")
 			if params.has("mark_read") and params["mark_read"] != null and not (params["mark_read"] is bool):
 				return _param_error("mark_read", "bool")
-			var hist_lim := int(params.get("limit", 50))
+			var hist_lim := _opt_int(params, "limit", 50)
 			var msgs := private_chat.get_history(bound_cid, hist_lim)
-			if bool(params.get("mark_read", false)):
+			if _opt_bool(params, "mark_read", false):
 				private_chat.mark_read(bound_cid, "resident")
 			var u_res := private_chat.get_unread_count(bound_cid, "resident")
 			var u_pl := private_chat.get_unread_count(bound_cid, "player")
@@ -2015,7 +2112,7 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 		if not claimed.is_empty() and claimed != bound_cid:
 			return {"ok": false, "reason": "identity_mismatch"}
 
-	var acquire_lease := bool(params.get("acquire_lease", true))
+	var acquire_lease := _opt_bool(params, "acquire_lease", true)
 	var raw_ck := ""
 	if params.has("client_kind") and params["client_kind"] != null:
 		raw_ck = String(params["client_kind"]).strip_edges().to_lower()
@@ -2059,7 +2156,7 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 			"cursor": resident_events.get_latest_cursor(bound_cid),
 		}
 
-	var takeover := bool(params.get("takeover", false))
+	var takeover := _opt_bool(params, "takeover", false)
 	var conn_id := int(cd.get("id", 0))
 	if _leases.has(bound_cid):
 		var cur_lease: Dictionary = _leases[bound_cid]
@@ -2097,7 +2194,7 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 
 	var max_ttl := MAX_COMPANION_LEASE_TTL_MS if client_kind == "maibot_companion" else MAX_LEASE_TTL_MS
 	var def_ttl := mini(default_lease_ttl_ms, max_ttl)
-	var ttl_ms := clampi(int(params.get("lease_ttl_ms", def_ttl)), MIN_LEASE_TTL_MS, max_ttl)
+	var ttl_ms := clampi(_opt_int(params, "lease_ttl_ms", def_ttl), MIN_LEASE_TTL_MS, max_ttl)
 	var offline_summary := _build_offline_summary(bound_cid)
 	cur_gen = int(_companion_credential_gen.get(bound_cid, 1)) if cred_scope == "companion" else int(_credential_gen.get(bound_cid, 1))
 	_lease_seq += 1
@@ -2169,7 +2266,7 @@ func _handle_release(cd: Dictionary, bound_cid: String, params: Dictionary, now_
 	var chk := _validate_active_lease(cd, bound_cid, params, now_ms, true)
 	if not bool(chk.get("ok", false)):
 		return chk
-	var reason := String(params.get("reason", "graceful_release")).strip_edges()
+	var reason := _opt_str(params, "reason", "graceful_release").strip_edges()
 	if reason.is_empty():
 		reason = "graceful_release"
 	var kept_act := _drop_lease(bound_cid, reason)
@@ -2597,6 +2694,8 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 	var queue_mode := String(params.get("queue_mode", "replace")).strip_edges().to_lower()
 	if not (queue_mode in ["replace", "append"]):
 		return _param_error("queue_mode", "replace|append")
+	if _has_nonfinite_number(args):
+		return _param_error("args", "finite_json")
 
 	# Per-resident isolated deduplication strictly per (char_id, epoch, request_id)
 	var fingerprint := JSON.stringify(["action.submit", verb, args, queue_mode], "", true, true).sha256_text()
@@ -2693,14 +2792,14 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 					bound_cid,
 					req_iid,
 					"agent",
-					bool(args.get("instant", false))
+					_opt_bool(args, "instant", false)
 				)
 				return r_res
 			return {"ok": false, "reason": "reading_unavailable"}
 
 		"stop", "stop_activity", "idle":
 			if autonomy_director != null and autonomy_director.has_method("interrupt_resident_activity"):
-				autonomy_director.interrupt_resident_activity(bound_cid, String(args.get("reason", "agent_stop")))
+				autonomy_director.interrupt_resident_activity(bound_cid, _opt_str(args, "reason", "agent_stop"))
 				return {"ok": true, "stopped": true}
 			return {"ok": true, "stopped": false}
 
@@ -2720,7 +2819,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if autonomy_director != null:
 				autonomy_director.interrupt_resident_activity(bound_cid, "agent_move")
 				autonomy_director.notify_external_override(bound_cid, 12.0)
-			act.walk_to_world_pos(tp, clampf(float(args.get("speed_m_s", 1.75)), 0.5, 4.0))
+			act.walk_to_world_pos(tp, clampf(_opt_float(args, "speed_m_s", 1.75), 0.5, 4.0))
 			return {"ok": true, "target_pos": [snappedf(tp.x, 0.01), snappedf(tp.y, 0.01), snappedf(tp.z, 0.01)]}
 
 		"sit":
@@ -2731,26 +2830,26 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return {"ok": false, "reason": "no_open_seat"}
 			if autonomy_director != null:
 				autonomy_director.notify_external_override(bound_cid, 12.0)
-			act.sit_at_socket(seat_info, bool(args.get("instant", false)))
+			act.sit_at_socket(seat_info, _opt_bool(args, "instant", false))
 			return {"ok": true, "seat_uid": String(seat_info.get("socket_uid", ""))}
 
 		"stand":
 			if act == null:
 				return {"ok": false, "reason": "resident_not_in_scene"}
 			if act.is_seated_or_seating():
-				act.stand_up_to(act.last_stand_pos, bool(args.get("instant", false)))
+				act.stand_up_to(act.last_stand_pos, _opt_bool(args, "instant", false))
 			return {"ok": true, "standing": true}
 
 		"emote", "say":
 			if act == null:
 				return {"ok": false, "reason": "resident_not_in_scene"}
-			var em := String(args.get("emote", "")).strip_edges()
-			var tx := String(args.get("text", "")).strip_edges()
-			var dur := clampf(float(args.get("duration_s", 6.0)), 1.0, 20.0)
+			var em := _opt_str(args, "emote", "").strip_edges()
+			var tx := _opt_str(args, "text", "").strip_edges()
+			var dur := clampf(_opt_float(args, "duration_s", 6.0), 1.0, 20.0)
 			act.show_pixel_bubble(em, tx, dur)
 			if not tx.is_empty():
-				var hear_r := clampf(float(args.get("hear_radius_m", MAX_HEAR_RADIUS_M)), 0.5, MAX_HEAR_RADIUS_M)
-				record_heard_speech(bound_cid, tx, act.current_anchor_pos, hear_r, String(args.get("directed_to", "")))
+				var hear_r := clampf(_opt_float(args, "hear_radius_m", MAX_HEAR_RADIUS_M), 0.5, MAX_HEAR_RADIUS_M)
+				record_heard_speech(bound_cid, tx, act.current_anchor_pos, hear_r, _opt_str(args, "directed_to", ""))
 			return {"ok": true, "emote": em, "text": tx}
 
 		"pickup_item", "stow_item", "place_item":
@@ -2852,10 +2951,10 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			var rt_ct = main_ctrl.get("gameplay_runtime")
 			if not rt_ct.has_method("contribute_to_island_project_op"):
 				return {"ok": false, "reason": "projects_unavailable"}
-			var pid_c := String(args.get("project_id", "")).strip_edges()
-			var coins_c: int = int(args.get("coins", 0))
-			var item_c := String(args.get("item_id", "")).strip_edges()
-			var note_c := String(args.get("note", "")).strip_edges()
+			var pid_c := _opt_str(args, "project_id", "").strip_edges()
+			var coins_c: int = _opt_int(args, "coins", 0)
+			var item_c := _opt_str(args, "item_id", "").strip_edges()
+			var note_c := _opt_str(args, "note", "").strip_edges()
 			return rt_ct.call("contribute_to_island_project_op", pid_c, bound_cid, coins_c, item_c, note_c)
 
 	return {"ok": false, "reason": "forbidden_verb"}
@@ -2878,8 +2977,8 @@ func _handle_action_cancel(cd: Dictionary, bound_cid: String, params: Dictionary
 	var lease_chk := _validate_active_lease(cd, bound_cid, params, now_ms, false)
 	if not bool(lease_chk.get("ok", false)):
 		return lease_chk
-	var clear_q := bool(params.get("clear_queue", true))
-	var reason_s := String(params.get("reason", "agent_cancel"))
+	var clear_q := _opt_bool(params, "clear_queue", true)
+	var reason_s := _opt_str(params, "reason", "agent_cancel")
 	var idem := _check_optional_request_id(bound_cid, "action.cancel", params, [clear_q, reason_s])
 	if not bool(idem.get("ok", false)):
 		return idem["response"]

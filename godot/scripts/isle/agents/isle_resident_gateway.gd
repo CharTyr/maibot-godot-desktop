@@ -768,16 +768,16 @@ func _handle_chat_send(cd: Dictionary, bound_cid: String, params: Dictionary, no
 		or ((not _is_clover_on_harbor()) and (not _visiting()) and bound_cid == "clover")
 	)
 	var wants_harbor := is_mp_speaker and (
-		bool(params.get("harbor", false))
-		or String(params.get("channel", "")).strip_edges().to_lower() == "harbor"
+		_opt_bool(params, "harbor", false)
+		or _opt_str(params, "channel", "").strip_edges().to_lower() == "harbor"
 		or params.has("speech_gen")
 		or params.has("target_fp")
-		or bool(meta_d.get("harbor", false))
-		or String(meta_d.get("channel", "")).strip_edges().to_lower() == "harbor"
+		or _opt_bool(meta_d, "harbor", false)
+		or _opt_str(meta_d, "channel", "").strip_edges().to_lower() == "harbor"
 		or meta_d.has("speech_gen")
 		or meta_d.has("target_fp")
 	)
-	if stay_behind_c and (bool(params.get("harbor", false)) or String(params.get("channel", "")).strip_edges().to_lower() == "harbor" or bool(meta_d.get("harbor", false)) or String(meta_d.get("channel", "")).strip_edges().to_lower() == "harbor"):
+	if stay_behind_c and (_opt_bool(params, "harbor", false) or _opt_str(params, "channel", "").strip_edges().to_lower() == "harbor" or _opt_bool(meta_d, "harbor", false) or _opt_str(meta_d, "channel", "").strip_edges().to_lower() == "harbor"):
 		return {"ok": false, "reason": "not_at_harbor"}
 	if not wants_harbor:
 		return super._handle_chat_send(cd, bound_cid, params, now_ms)
@@ -1245,13 +1245,13 @@ func _handle_journal_personal(bound_cid: String, params: Dictionary) -> Dictiona
 		life = vil_j.get("life")
 	if life == null:
 		return {"ok": false, "reason": "session_not_ready"}
-	var req_lim := int(params.get("limit", 24))
+	var req_lim := _opt_int(params, "limit", 24)
 	var max_hist := int(life.get("HISTORY")) if life.get("HISTORY") != null else 160
 	var limit := clampi(req_lim, 1, max_hist) if req_lim > 0 else max_hist
-	var kind_filter := String(params.get("kind", "")).strip_edges()
+	var kind_filter := _opt_str(params, "kind", "").strip_edges()
 	var has_day_filter := (params.has("min_day") and params["min_day"] != null) or (params.has("max_day") and params["max_day"] != null)
-	var min_d := int(params.get("min_day", 0))
-	var max_d := int(params.get("max_day", 2147483647))
+	var min_d := _opt_int(params, "min_day", 0)
+	var max_d := _opt_int(params, "max_day", 2147483647)
 	var all_entries: Array = life.recent(bound_cid, max_hist)
 	var filtered: Array[Dictionary] = []
 	for ev in all_entries:

@@ -1370,13 +1370,13 @@ func _run() -> void:
 	var hud_cut_btn: Variant = kernel.ui_root.hud.get("_cutaway_btn")
 	_assert(tog_on and vb_inst.is_manual_roof_cutaway() and not upper_grp.visible \
 		and kernel.ui_root.hud.roof_cutaway_active and hud_cut_btn != null and bool(hud_cut_btn.get("led_active")) \
-		and String(hud_cut_btn.get("hover_label")) == "揭顶开启中",
-		"Batch A-1 Manual Cutaway: Toggle hides all vy>=3 roofs and lights HUD cutaway button (揭顶开启中)")
+		and String(hud_cut_btn.get("hover_label")) == "透视屋顶：开",
+		"Batch A-1 Manual Cutaway: Toggle hides all cutaway roofs and lights HUD cutaway button (透视屋顶：开)")
 	var tog_off := kernel.toggle_roof_cutaway_op()
 	_assert(not tog_off and not vb_inst.is_manual_roof_cutaway() and upper_grp.visible \
-		and not kernel.ui_root.hud.roof_cutaway_active and String(hud_cut_btn.get("hover_label")) == "揭顶透视",
-		"Batch A-1 Manual Cutaway: Second toggle restores full roofs and HUD label (揭顶透视)")
-	# 5-viewport zero-overlap HUD + [砌筑] bar layout audit with new [揭顶] controls
+		and not kernel.ui_root.hud.roof_cutaway_active and String(hud_cut_btn.get("hover_label")) == "透视屋顶",
+		"Batch A-1 Manual Cutaway: Second toggle restores full roofs and HUD label (透视屋顶)")
+	# 5-viewport zero-overlap HUD + [砌筑] bar layout audit with new [透视屋顶] controls
 	var hud_cut_ok := true
 	for vp_sz_c in [Vector2(1320, 828), Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
 		kernel.ui_root.hud.size = vp_sz_c
@@ -1387,7 +1387,7 @@ func _run() -> void:
 			hud_cut_ok = false
 			print("  [DEBUG] Cutaway UI audit failed at ", vp_sz_c, " hud=", ha_c, " bar=", ba_c)
 	_assert(hud_cut_ok,
-		"Batch A-1 Cutaway UI: Zero overlap/overflow across all 5 viewports (1320x828..440x276) with HUD & [砌筑] 揭顶 toggle")
+		"Batch A-1 Cutaway UI: Zero overlap/overflow across all 5 viewports (1320x828..440x276) with HUD & [砌筑] 透视屋顶 toggle")
 
 	# 9b. Item 1 — Main House 5th-Facade Pitched Roof & Sunlit Glass Skylight (`skylight_glass`)
 	var bp_sky: Dictionary = IsleHouseBlueprintScript.default_blueprint_for_stage(2)
@@ -1417,14 +1417,247 @@ func _run() -> void:
 	var goff_cl: Vector3 = plan_cl["group_offset"] as Vector3
 	var house_cl: Node3D = BuilderSc.build_building_node(bspec_cl, wp.catalog, false, false) as Node3D
 	var max_left_leak := 0.0
-	for ch_cl in house_cl.get_children():
-		if ch_cl is MeshInstance3D and (ch_cl as MeshInstance3D).mesh != null:
-			var aabb_cl := (ch_cl as MeshInstance3D).mesh.get_aabb()
+	for ch_cl in house_cl.find_children("", "MeshInstance3D", true, false):
+		var mi_cl := ch_cl as MeshInstance3D
+		if mi_cl != null and mi_cl.mesh != null:
+			var aabb_cl := mi_cl.mesh.get_aabb()
 			var min_x_plot := goff_cl.x + aabb_cl.position.x
 			max_left_leak = minf(max_left_leak, min_x_plot - (-float(int(plan_cl["footprint_w"])) * 1.0))
 	_assert(max_left_leak >= -0.04,
 		"Batch A-1 5th-Facade Roof: Pitched gable_wide tile courses & ridge stay strictly inside party-wall boundary (leak=%.3fm)" % max_left_leak)
 	house_cl.free()
+
+	# 9b-2. Wave 2C Architectural "透视屋顶": Real BuildingRoofGroup Split, Dollhouse Loft Cap, Auto Occlusion & 1m Voxel Upgrades
+	var all_cut_roofs_ok := true
+	var bad_roof_msgs: Array[String] = []
+	for rt_w2c in ["gable", "gable_wide", "shed", "mansard", "gambrel", "hip_pavilion", "dome_kasbah"]:
+		var spec_w2c := {
+			"id": "w2c_%s" % rt_w2c,
+			"pos": [0.0, 0.0, 0.0],
+			"width_m": 5.4,
+			"depth_m": 3.8,
+			"floors": 1,
+			"floor_height_m": 3.6,
+			"plinth_height_m": 0.65,
+			"roof_type": rt_w2c,
+			"roof_height_m": 2.1,
+			"theme": "timber_cream",
+			"portal_to": "test_interior",
+		}
+		var b_w2c: Node3D = BuilderSc.build_building_node(spec_w2c, wp.catalog, false, false) as Node3D
+		var rg_w2c: Node3D = BuilderSc.get_roof_group(b_w2c) as Node3D
+		var base_mi_w2c: MeshInstance3D = b_w2c.get_node_or_null("BuildingBaseMesh") as MeshInstance3D
+		var roof_mi_w2c: MeshInstance3D = rg_w2c.get_node_or_null("BuildingRoofMesh") as MeshInstance3D if rg_w2c != null else null
+		var solid_sb_w2c: StaticBody3D = b_w2c.get_node_or_null("BuildingSolidBody") as StaticBody3D
+		var door_sb_w2c: StaticBody3D = b_w2c.get_node_or_null("DoorPortalTrigger") as StaticBody3D
+		var roof_sb_w2c: StaticBody3D = rg_w2c.get_node_or_null("RoofSurface") as StaticBody3D if rg_w2c != null else null
+		# Verify base mesh emits upward-facing dollhouse loft deck & dark-timber collar near cur_y (4.25m)
+		var has_loft_deck := false
+		var has_collar_top := false
+		if base_mi_w2c != null and base_mi_w2c.mesh != null and base_mi_w2c.mesh.get_surface_count() > 0:
+			var arr_b := base_mi_w2c.mesh.surface_get_arrays(0)
+			var vb: PackedVector3Array = arr_b[Mesh.ARRAY_VERTEX]
+			var nb: PackedVector3Array = arr_b[Mesh.ARRAY_NORMAL]
+			var eave_expect := 0.65 + 3.6
+			for vi_b in range(vb.size()):
+				if nb[vi_b].y > 0.9:
+					if absf(vb[vi_b].y - eave_expect) < 0.03:
+						has_collar_top = true
+					if absf(vb[vi_b].y - (eave_expect - 0.12)) < 0.05 and absf(vb[vi_b].x) < 2.2 and absf(vb[vi_b].z) < 1.4:
+						has_loft_deck = true
+		if rg_w2c == null or roof_mi_w2c == null or roof_mi_w2c.mesh == null or solid_sb_w2c == null or door_sb_w2c == null or roof_sb_w2c == null or not has_collar_top or not has_loft_deck:
+			all_cut_roofs_ok = false
+			bad_roof_msgs.append("%s(rg=%s,roof_mi=%s,solid=%s,door=%s,roof_sb=%s,collar=%s,deck=%s)" % [
+				rt_w2c, str(rg_w2c != null), str(roof_mi_w2c != null), str(solid_sb_w2c != null),
+				str(door_sb_w2c != null), str(roof_sb_w2c != null), str(has_collar_top), str(has_loft_deck)])
+		b_w2c.free()
+	_assert(all_cut_roofs_ok,
+		"Wave 2C Real Buildings: All 7 pitched/domed roof types split BuildingRoofGroup + RoofSurface and emit dollhouse loft section cap %s" % str(bad_roof_msgs))
+
+	# Walkable flat_parapet stays 100% intact (NO BuildingRoofGroup) so rooftop terrace furniture & residents never float!
+	var spec_fp_w2c := {
+		"id": "w2c_flat_parapet",
+		"pos": [0.0, 0.0, 0.0],
+		"width_m": 5.4,
+		"depth_m": 3.8,
+		"floors": 1,
+		"floor_height_m": 3.6,
+		"plinth_height_m": 0.65,
+		"roof_type": "flat_parapet",
+		"roof_height_m": 1.6,
+		"theme": "sandstone_kasbah",
+	}
+	var b_fp_w2c: Node3D = BuilderSc.build_building_node(spec_fp_w2c, wp.catalog, false, false) as Node3D
+	var fp_rg: Node3D = BuilderSc.get_roof_group(b_fp_w2c) as Node3D
+	var fp_roof_col: StaticBody3D = b_fp_w2c.get_node_or_null("RoofSurface") as StaticBody3D
+	_assert(fp_rg == null and fp_roof_col != null and (fp_roof_col.collision_layer & 4) != 0,
+		"Wave 2C flat_parapet Guard: Walkable rooftop terrace has NO BuildingRoofGroup and keeps Layer 4 RoofSurface intact")
+	b_fp_w2c.free()
+
+	# Open pavilion (hip_pavilion) lifts its roof into BuildingRoofGroup with NO floating dollhouse ceiling slab!
+	var spec_pav_w2c := {
+		"id": "w2c_open_pavilion",
+		"pos": [0.0, 0.0, 0.0],
+		"width_m": 6.4,
+		"depth_m": 4.0,
+		"floors": 1,
+		"floor_height_m": 3.55,
+		"plinth_height_m": 0.24,
+		"roof_type": "hip_pavilion",
+		"roof_height_m": 1.9,
+		"open_pavilion": true,
+		"theme": "timber_cream",
+	}
+	var b_pav_w2c: Node3D = BuilderSc.build_building_node(spec_pav_w2c, wp.catalog, false, false) as Node3D
+	var pav_rg_w2c: Node3D = BuilderSc.get_roof_group(b_pav_w2c) as Node3D
+	_assert(pav_rg_w2c != null and b_pav_w2c.get_node_or_null("PavilionPost_0") != null,
+		"Wave 2C open_pavilion: Separates hip_pavilion roof into BuildingRoofGroup while keeping corner posts on root")
+	b_pav_w2c.free()
+
+	# Attached L-wing puts WingRoofSurface inside BuildingRoofGroup while keeping WingSolidBody on root!
+	var spec_wing_w2c := {
+		"id": "w2c_wing_house",
+		"pos": [0.0, 0.0, 0.0],
+		"width_m": 5.4,
+		"depth_m": 3.8,
+		"floors": 1,
+		"floor_height_m": 3.6,
+		"plinth_height_m": 0.65,
+		"roof_type": "gable",
+		"roof_height_m": 2.1,
+		"wing_mode": "left_l",
+		"theme": "timber_cream",
+	}
+	var b_wing_w2c: Node3D = BuilderSc.build_building_node(spec_wing_w2c, wp.catalog, false, false) as Node3D
+	var wing_rg_w2c: Node3D = BuilderSc.get_roof_group(b_wing_w2c) as Node3D
+	_assert(wing_rg_w2c != null and wing_rg_w2c.get_node_or_null("WingRoofSurface") != null and b_wing_w2c.get_node_or_null("WingSolidBody") != null,
+		"Wave 2C Wing Split: L-wing pitched roof & WingRoofSurface move into BuildingRoofGroup while WingSolidBody stays pickable")
+	b_wing_w2c.free()
+
+	# Live World Manual & Auto Behind-Building See-Through on Real Buildings (spawn 2 real pitched buildings on Day-1 island!)
+	var w2c_shop_pid := "w2c_test_shop_t1"
+	var w2c_cafe_pid := "w2c_test_cafe_cabin"
+	var w2c_s_cx := clampi(cut_cx - 8, 12, 80)
+	var w2c_s_cz := clampi(cut_cz + 8, 16, 72)
+	var w2c_c_cx := clampi(w2c_s_cx + 12, 16, 92)
+	var w2c_c_cz := w2c_s_cz
+	for b_rect in [[w2c_s_cx, w2c_s_cz, 4, 3], [w2c_c_cx, w2c_c_cz, 4, 3]]:
+		for dz_rb in range(-1, int(b_rect[3]) + 2):
+			for dx_rb in range(-1, int(b_rect[2]) + 2):
+				var ccx_rb := int(b_rect[0]) + dx_rb
+				var ccz_rb := int(b_rect[1]) + dz_rb
+				if tm.in_bounds(ccx_rb, ccz_rb):
+					tm.set_ground(ccx_rb, ccz_rb, IsleTileMapScript.Ground.GRASS)
+					tm.set_height(ccx_rb, ccz_rb, 1)
+					var prev_p := tm.get_any_placement_at(ccx_rb, ccz_rb)
+					if not prev_p.is_empty():
+						tm.remove_placement(String(prev_p.get("id", "")))
+	tm.add_placement({"id": w2c_shop_pid, "kind": "shop_t1", "cx": w2c_s_cx, "cz": w2c_s_cz, "w": 4, "h": 3})
+	tm.add_placement({"id": w2c_cafe_pid, "kind": "cafe_cabin", "cx": w2c_c_cx, "cz": w2c_c_cz, "w": 4, "h": 3})
+	wp.sync_active_props(IsleTileMapScript.cell_to_acre(w2c_s_cx + 4, w2c_s_cz), 2, true)
+	var prop_map_w2c: Dictionary = wp.get("_prop_nodes") as Dictionary
+	var shop_node_w2c: Node3D = prop_map_w2c.get(w2c_shop_pid) as Node3D
+	var cafe_node_w2c: Node3D = prop_map_w2c.get(w2c_cafe_pid) as Node3D
+	var shop_rg_w2c: Node3D = shop_node_w2c.find_child("BuildingRoofGroup", true, false) as Node3D if shop_node_w2c != null else null
+	var cafe_rg_w2c: Node3D = cafe_node_w2c.find_child("BuildingRoofGroup", true, false) as Node3D if cafe_node_w2c != null else null
+	var tracked_rgs: Array[Node3D] = wp.get_tracked_building_roof_groups()
+	_assert(tracked_rgs.size() >= 2 and shop_rg_w2c != null and cafe_rg_w2c != null,
+		"Wave 2C World Props: Live island registers real BuildingRoofGroup entries for shop_t1 & cafe_cabin (count=%d)" % tracked_rgs.size())
+	if shop_rg_w2c != null and cafe_rg_w2c != null:
+		var shop_bldg: Node3D = shop_rg_w2c.get_parent() as Node3D
+		var shop_solid: StaticBody3D = shop_bldg.get_node_or_null("BuildingSolidBody") as StaticBody3D
+		var shop_roof_col: StaticBody3D = shop_rg_w2c.get_node_or_null("RoofSurface") as StaticBody3D
+		var cafe_smoke: Node3D = cafe_rg_w2c.find_child("ChimneySmokeWisps", true, false) as Node3D
+		_assert(cafe_smoke != null,
+			"Wave 2C Crown Mounting: Cafe chimney smoke wisps mount inside BuildingRoofGroup (no floating smoke on cutaway)")
+		wp.set_roof_cutaway(true)
+		_assert(not shop_rg_w2c.visible and not cafe_rg_w2c.visible and wp.is_roof_cutaway() \
+			and (shop_roof_col == null or shop_roof_col.collision_layer == 0) \
+			and (shop_solid != null and (shop_solid.collision_layer & 33) == 33),
+			"Wave 2C Manual 透视屋顶: Hides all tracked BuildingRoofGroups & clears roof colliders while keeping BuildingSolidBody pickable")
+		wp.set_roof_cutaway(false)
+		_assert(shop_rg_w2c.visible and cafe_rg_w2c.visible and not wp.is_roof_cutaway() \
+			and (shop_roof_col == null or shop_roof_col.collision_layer != 0),
+			"Wave 2C Manual 透视屋顶: Restores tracked BuildingRoofGroups & roof colliders when toggled OFF")
+		# Auto behind-building sightline occlusion (-28.5 deg ray behind shop_t1 -> hides ONLY shop_t1, cafe_cabin stays visible!)
+		var local_raabb: AABB = shop_rg_w2c.get_meta("roof_local_aabb", AABB()) as AABB
+		var w_raabb: AABB = shop_bldg.global_transform * local_raabb
+		var center_x_b := w_raabb.position.x + w_raabb.size.x * 0.5
+		var base_y_b := shop_bldg.global_position.y
+		var roof_mid_y := w_raabb.position.y + w_raabb.size.y * 0.5
+		var roof_mid_z := w_raabb.position.z + w_raabb.size.z * 0.5
+		var behind_dz := maxf(2.6, (roof_mid_y - (base_y_b + 1.35)) / 0.54295)
+		var behind_pos := Vector3(center_x_b, base_y_b, roof_mid_z - behind_dz)
+		var front_pos := Vector3(center_x_b, base_y_b, w_raabb.end.z + 2.5)
+		wp.update_voxel_roof_cutaway(behind_pos, false)
+		_assert(wp.is_auto_building_roof_cutaway_active() and not shop_rg_w2c.visible and cafe_rg_w2c.visible,
+			"Wave 2C Auto Occlusion: Walking behind shop_t1 (-Z) auto-hides ONLY shop_t1 BuildingRoofGroup (cafe_cabin stays intact)")
+		wp.update_voxel_roof_cutaway(front_pos, false)
+		_assert(shop_rg_w2c.visible and cafe_rg_w2c.visible and not wp.is_auto_building_roof_cutaway_active(),
+			"Wave 2C Auto Occlusion: Stepping clear in front (+Z) restores shop_t1 BuildingRoofGroup cleanly")
+	tm.remove_placement(w2c_shop_pid)
+	tm.remove_placement(w2c_cafe_pid)
+	wp.sync_active_props(IsleTileMapScript.cell_to_acre(cut_cx, cut_cz), 2, true)
+
+	# Wave 2C 1m Voxel Upgrades: vy==2 roof-tile & spanning pavilion lift, isolated pillar preserved, cut wall top +Y sealed!
+	var pav_vx := cut_cx * 2 + 8
+	var pav_vz := cut_cz * 2
+	var pav_ac := IsleVoxelBlocksScript.voxel_to_acre(pav_vx, pav_vz)
+	for dz_p in range(6):
+		for dx_p in range(6):
+			var c_p := Vector2i((pav_vx + dx_p) >> 1, (pav_vz + dz_p) >> 1)
+			if tm.in_bounds(c_p.x, c_p.y):
+				tm.set_ground(c_p.x, c_p.y, IsleTileMapScript.Ground.GRASS)
+				tm.set_height(c_p.x, c_p.y, 1)
+			for vy_p in range(6):
+				IsleVoxelBlocksScript.set_block(tm, pav_vx + dx_p, vy_p, pav_vz + dz_p, 0)
+	# 4x4 pavilion with corner full-block plaster pillars vy=0..1 and vy=2 red-tile full roof + oak slab spanning interior!
+	for pz_i in range(4):
+		for px_i in range(4):
+			var vx_i := pav_vx + px_i
+			var vz_i := pav_vz + pz_i
+			var is_corner_p := (px_i == 0 or px_i == 3) and (pz_i == 0 or pz_i == 3)
+			if is_corner_p:
+				IsleVoxelBlocksScript.set_block(tm, vx_i, 0, vz_i, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+				IsleVoxelBlocksScript.set_block(tm, vx_i, 1, vz_i, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+			var roof_mat_p := IsleVoxelBlocksScript.MAT_RED_TILE if is_corner_p else IsleVoxelBlocksScript.MAT_OAK
+			var roof_sh_p := IsleVoxelBlocksScript.SHAPE_FULL if is_corner_p else IsleVoxelBlocksScript.SHAPE_SLAB
+			IsleVoxelBlocksScript.set_block(tm, vx_i, 2, vz_i, IsleVoxelBlocksScript.pack_block(roof_mat_p, roof_sh_p, 1 if roof_sh_p == IsleVoxelBlocksScript.SHAPE_SLAB else 0))
+	# Isolated uncovered 3m stone pillar at (pav_vx + 5, vy=0..2, pav_vz + 5) — MUST NOT be decapitated!
+	var iso_vx := pav_vx + 5
+	var iso_vz := pav_vz + 5
+	for vy_iso in range(3):
+		IsleVoxelBlocksScript.set_block(tm, iso_vx, vy_iso, iso_vz, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	wp.rebuild_voxel_chunks([pav_ac])
+	var pav_tile_up := IsleVoxelBlocksScript.is_upper_cutaway_voxel(tm, Vector3i(pav_vx, 2, pav_vz))
+	var pav_span_up := IsleVoxelBlocksScript.is_upper_cutaway_voxel(tm, Vector3i(pav_vx + 1, 2, pav_vz + 1))
+	var pav_post_lo := not IsleVoxelBlocksScript.is_upper_cutaway_voxel(tm, Vector3i(pav_vx, 1, pav_vz))
+	var iso_pillar_safe := not IsleVoxelBlocksScript.is_upper_cutaway_voxel(tm, Vector3i(iso_vx, 2, iso_vz))
+	_assert(pav_tile_up and pav_span_up and pav_post_lo and iso_pillar_safe,
+		"Wave 2C Voxel Cutaway: vy==2 red-tile & spanning oak pavilion roof lift cleanly while isolated vy==2 stone pillar stays intact")
+	# Verify lower vy==1 full pillar directly beneath vy==2 full MAT_RED_TILE upper block emits its +Y top cap face!
+	var pav_chunk := vb_inst.get_chunk_node(pav_ac.x, pav_ac.y)
+	var pav_solid_mi: MeshInstance3D = pav_chunk.get_node_or_null("VoxelSolidMesh") as MeshInstance3D if pav_chunk != null else null
+	var pillar_wc := IsleVoxelBlocksScript.voxel_world_center(tm, pav_vx, 1, pav_vz)
+	var cap_top_y := pillar_wc.y + 0.5
+	var has_sealed_pillar_top := false
+	if pav_solid_mi != null and pav_solid_mi.mesh != null and pav_solid_mi.mesh.get_surface_count() > 0:
+		var arr_p := pav_solid_mi.mesh.surface_get_arrays(0)
+		var vp_arr: PackedVector3Array = arr_p[Mesh.ARRAY_VERTEX]
+		var np_arr: PackedVector3Array = arr_p[Mesh.ARRAY_NORMAL]
+		for vi_p in range(vp_arr.size()):
+			if np_arr[vi_p].y > 0.9 and absf(vp_arr[vi_p].y - cap_top_y) < 0.03 \
+				and absf(vp_arr[vi_p].x - pillar_wc.x) <= 0.55 and absf(vp_arr[vi_p].z - pillar_wc.z) <= 0.55:
+				has_sealed_pillar_top = true
+				break
+	_assert(has_sealed_pillar_top,
+		"Wave 2C Voxel Wall Sealing: Lower vy==1 full block under vy==2 cutaway roof emits solid +Y top cap face (no hollow open tube)")
+	# Auto-cutaway works when walking under the vy==2 pavilion too!
+	var under_pav_pos := IsleVoxelBlocksScript.voxel_world_center(tm, pav_vx + 1, 0, pav_vz + 1)
+	wp.update_voxel_roof_cutaway(Vector3(under_pav_pos.x, under_pav_pos.y - 0.5, under_pav_pos.z), false)
+	_assert(vb_inst.is_auto_cutaway_active(),
+		"Wave 2C Voxel Auto Cutaway: Walking beneath vy==2 spanning pavilion roof auto-lifts VoxelUpperRoofGroup")
+	wp.update_voxel_roof_cutaway(outside_wpos, false)
 
 	# 9c. Item 2 — Walkable flat_parapet Rooftops, Multi-Layer 1m Stairs, Merged Rowhouse Terrace, Hatch, Furniture & Anti-Floating Guard
 	# Pick a clean 16x6 L1 flat arena well away from plaza/beach/existing houses

@@ -9,6 +9,7 @@ class_name IsleCameraRig
 ## - Emits camera_moved_acre(acre) to stream terrain around the camera.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 signal camera_moved_acre(acre: Vector2i)
 signal camera_zoom_changed(pixel_scale_step: int, zoom_scale: float)
@@ -575,7 +576,8 @@ func set_overhead_view(enabled: bool, immediate: bool = false) -> void:
 	idle_free_cam_sec = 0.0
 	var changed := (overhead_view_active != enabled)
 	overhead_view_active = enabled
-	if immediate:
+	var eff_immediate := immediate or IsleMotionScript.is_reduced_motion() or DisplayServer.get_name() == "headless"
+	if eff_immediate:
 		current_pitch_deg = get_target_pitch_deg()
 		_push_to_game(true, 0.016, true)
 	if changed:

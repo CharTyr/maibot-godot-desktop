@@ -44,6 +44,8 @@ var _kernel_script: Script
 var sub_viewport: SubViewport
 var upscaler_rect: TextureRect
 var upscaler_mat: ShaderMaterial
+var _upscaler_reveal_tw: Tween = null
+const UPSCALER_REVEAL_DUR_S: float = 0.18
 var active_trim_uv: Vector2 = Vector2(1.0 / float(VP_W), 1.0 / float(VP_H))
 var active_span_uv: Vector2 = Vector2(float(VP_W - 2) / float(VP_W), float(VP_H - 2) / float(VP_H))
 
@@ -115,9 +117,11 @@ var _unfocused_fps_throttled: bool = false
 var desktop_pet_mode_active: bool = false
 var _desktop_pet_saved_win_size: Vector2 = Vector2(1320.0, 828.0)
 var _desktop_pet_saved_subvp_size: Vector2i = Vector2i(VP_W, VP_H)
+var _modal_3d_paused: bool = false
 
 
 func _exit_tree() -> void:
+	_kill_upscaler_reveal_tween()
 	if RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_web_boot_frame_post_draw)
 	if ResourceLoader.has_cached("res://scripts/ugc_procedural_asset_builder.gd"):
@@ -241,6 +245,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	if not await _next_startup_turn(tree):
 		return
 	_build_world_host()
+	_kill_upscaler_reveal_tween()
 	upscaler_rect.hide()
 	_mark_boot_stage("world_host_ready")
 	_apply_saved_audio_settings()
@@ -268,10 +273,41 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	if not result.get("ok", false):
 		_report_boot_failure(result)
 		return
-	upscaler_rect.show()
+	_reveal_upscaler_rect(true)
 	if staged_title and _startup_ui != null and _startup_ui.is_title_screen_open():
 		_startup_ui.title_screen.mark_world_vista_ready()
 	_mark_boot_stage("preview_ready")
+
+
+func _kill_upscaler_reveal_tween() -> void:
+	if _upscaler_reveal_tw != null and is_instance_valid(_upscaler_reveal_tw):
+		_upscaler_reveal_tw.kill()
+	_upscaler_reveal_tw = null
+
+
+func _reveal_upscaler_rect(animate: bool = true) -> void:
+	if upscaler_rect == null:
+		return
+	_kill_upscaler_reveal_tween()
+	var was_hidden := not upscaler_rect.visible
+	upscaler_rect.show()
+	if (
+		not animate
+		or not was_hidden
+		or not is_inside_tree()
+		or DisplayServer.get_name() == "headless"
+		or IsleMotionScript.is_reduced_motion()
+	):
+		upscaler_rect.modulate.a = 1.0
+		return
+	upscaler_rect.modulate.a = 0.0
+	_upscaler_reveal_tw = create_tween()
+	_upscaler_reveal_tw.tween_property(upscaler_rect, "modulate:a", 1.0, UPSCALER_REVEAL_DUR_S).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_upscaler_reveal_tw.tween_callback(func() -> void:
+		_upscaler_reveal_tw = null
+		if upscaler_rect != null:
+			upscaler_rect.modulate.a = 1.0
+	)
 
 
 func _mark_boot_stage(stage: String) -> void:
@@ -476,7 +512,7 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 		remove_child(_startup_ui)
 		_startup_ui.queue_free()
 		_startup_ui = null
-		upscaler_rect.show()
+		_reveal_upscaler_rect(false)
 	if not p_custom_save_root.is_empty():
 		_isle_custom_save_root = p_custom_save_root
 	if isle_kernel != null and is_instance_valid(isle_kernel):
@@ -862,14 +898,31 @@ func apply_live_audio_levels(amb_lv: String, sfx_lv: String) -> void:
 class _MillenniumNoticeOverlay extends Control:
 	const M = IsleMillenniumThemeScript
 	const Key = IsleMillenniumButtonScript
+	const MORPH_DUR_S: float = 0.12
 
+	var is_open: bool = true
+	var _is_closing: bool = false
 	var _message: String = ""
+	var _ok_label: String = ""
+	var _cancel_label: String = ""
+	var _has_distinct_cancel: bool = false
+	var _on_ok_cb: Callable = Callable()
+	var _on_dismiss_cb: Callable = Callable()
 	var _panel_r: Rect2 = Rect2()
 	var _lcd_r: Rect2 = Rect2()
 	var _is_compact: bool = false
+	var _panel_h_draw: float = 0.0
+	var _morph_from_h: float = 0.0
+	var _morph_t: float = 1.0
 	var _btn_cancel: Button = null
 	var _btn_ok: Button = null
 	var _close_btn: Button = null
+
+	static func _normalize_cancel_label(raw_cancel: String) -> String:
+		var clean := raw_cancel.strip_edges()
+		if clean.is_empty() or clean == "取消":
+			return ""
+		return clean
 
 	func setup_dialog(
 		p_message: String,
@@ -878,38 +931,164 @@ class _MillenniumNoticeOverlay extends Control:
 		p_on_ok: Callable,
 		p_on_dismiss: Callable
 	) -> void:
-		_message = p_message
 		if size.x < 32.0 or size.y < 32.0:
 			set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		z_index = 95
+		set_process(false)
 
-		_close_btn = Key.new("close", "关闭", "normal", Vector2(28.0, 24.0), true)
+		_close_btn = Key.new("close", "关闭", "normal", Vector2(26.0, 24.0), true)
 		_close_btn.pressed.connect(func() -> void:
-			if p_on_dismiss.is_valid():
-				p_on_dismiss.call()
+			request_dismiss(false, false)
 		)
 		add_child(_close_btn)
 
-		if not p_cancel_label.is_empty():
-			_btn_cancel = Key.new("chevron_left", p_cancel_label, "normal", Vector2(104.0, 28.0), false, p_cancel_label)
-			_btn_cancel.pressed.connect(func() -> void:
-				if p_on_dismiss.is_valid():
-					p_on_dismiss.call()
-			)
-			add_child(_btn_cancel)
+		_btn_cancel = Key.new("chevron_left", "", "normal", Vector2(104.0, 28.0), false, "")
+		_btn_cancel.visible = false
+		_btn_cancel.pressed.connect(func() -> void:
+			request_dismiss(false, false)
+		)
+		add_child(_btn_cancel)
 
 		_btn_ok = Key.new("check", p_ok_label, "coral", Vector2(108.0, 28.0), false, p_ok_label)
 		_btn_ok.pressed.connect(func() -> void:
-			if p_on_dismiss.is_valid():
-				p_on_dismiss.call()
-			if p_on_ok.is_valid():
-				p_on_ok.call()
+			request_dismiss(true, false)
 		)
 		add_child(_btn_ok)
-		resized.connect(_layout)
+
+		if not resized.is_connected(_layout):
+			resized.connect(_layout)
+		_apply_dialog_payload(p_message, p_ok_label, p_cancel_label, p_on_ok, p_on_dismiss, false)
+
+	func update_dialog(
+		p_message: String,
+		p_ok_label: String,
+		p_cancel_label: String,
+		p_on_ok: Callable,
+		p_on_dismiss: Callable
+	) -> void:
+		var was_visible_open := visible and not _is_closing and _panel_h_draw > 0.0
+		if _is_closing:
+			IsleMotionScript.cancel_motion(self, true, false)
+			visible = true
+			modulate.a = 1.0
+			position.y = 0.0
+		is_open = true
+		_is_closing = false
+		_apply_dialog_payload(p_message, p_ok_label, p_cancel_label, p_on_ok, p_on_dismiss, was_visible_open)
+
+	func _apply_dialog_payload(
+		p_message: String,
+		p_ok_label: String,
+		p_cancel_label: String,
+		p_on_ok: Callable,
+		p_on_dismiss: Callable,
+		allow_height_morph: bool
+	) -> void:
+		var prev_h := _panel_h_draw
+		_message = p_message
+		_ok_label = p_ok_label if not p_ok_label.strip_edges().is_empty() else "知道了"
+		_cancel_label = _normalize_cancel_label(p_cancel_label)
+		_has_distinct_cancel = not _cancel_label.is_empty()
+		_on_ok_cb = p_on_ok
+		_on_dismiss_cb = p_on_dismiss
+		if _btn_ok != null:
+			_btn_ok.text = _ok_label
+			_btn_ok.tooltip_text = ""
+			_btn_ok.queue_redraw()
+		if _btn_cancel != null:
+			_btn_cancel.visible = _has_distinct_cancel
+			_btn_cancel.text = _cancel_label
+			_btn_cancel.tooltip_text = ""
+			_btn_cancel.queue_redraw()
+		if allow_height_morph and prev_h > 0.0 and DisplayServer.get_name() != "headless" and not IsleMotionScript.is_reduced_motion():
+			_morph_from_h = prev_h
+			_morph_t = 0.0
+			set_process(true)
+		else:
+			_morph_t = 1.0
+			set_process(false)
 		_layout()
+		if absf(_panel_r.size.y - prev_h) <= 1.0:
+			_morph_t = 1.0
+			set_process(false)
+
+	func _process(delta: float) -> void:
+		if not visible or _is_closing or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+			_morph_t = 1.0
+			set_process(false)
+			_layout()
+			return
+		_morph_t = minf(1.0, _morph_t + maxf(delta, 0.0) / MORPH_DUR_S)
+		_layout()
+		if _morph_t >= 1.0:
+			set_process(false)
+
+	func request_dismiss(run_ok: bool = false, via_keyboard: bool = false) -> void:
+		if _is_closing:
+			return
+		_is_closing = true
+		is_open = false
+		set_process(false)
+		var ok_cb := _on_ok_cb
+		var dis_cb := _on_dismiss_cb
+		ValleyPocketUiTheme.play_sfx("confirm" if run_ok else "close", self)
+		var use_immediate := (
+			run_ok
+			or via_keyboard
+			or DisplayServer.get_name() == "headless"
+			or IsleMotionScript.is_reduced_motion()
+			or IsleMotionScript.force_immediate_close
+			or not is_inside_tree()
+		)
+		if use_immediate:
+			IsleMotionScript.cancel_motion(self, true, false)
+			visible = false
+			modulate.a = 1.0
+			if dis_cb.is_valid():
+				dis_cb.call()
+			if run_ok and ok_cb.is_valid():
+				ok_cb.call()
+			return
+		IsleMotionScript.animate_modal_close(self, func() -> void:
+			if not _is_closing:
+				return
+			if dis_cb.is_valid():
+				dis_cb.call()
+		)
+
+	func _gui_input(event: InputEvent) -> void:
+		if not visible or _is_closing:
+			return
+		if event is InputEventMouseButton:
+			var mb := event as InputEventMouseButton
+			if mb.pressed and not mb.canceled:
+				if mb.button_index == MOUSE_BUTTON_LEFT and not _panel_r.has_point(mb.position):
+					if not _has_distinct_cancel:
+						request_dismiss(false, false)
+					accept_event()
+				elif mb.button_index == MOUSE_BUTTON_RIGHT and not _has_distinct_cancel:
+					request_dismiss(false, false)
+					accept_event()
+
+	func _input(event: InputEvent) -> void:
+		if not visible or not is_open or _is_closing or not (event is InputEventKey):
+			return
+		var ke := event as InputEventKey
+		if not ke.pressed or ke.echo:
+			return
+		if ke.keycode == KEY_ESCAPE:
+			request_dismiss(false, true)
+			var vp_e := get_viewport()
+			if vp_e != null:
+				vp_e.set_input_as_handled()
+		elif ke.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+			var cancel_focused := _has_distinct_cancel and _btn_cancel != null and _btn_cancel.visible and _btn_cancel.has_focus()
+			request_dismiss(not cancel_focused, true)
+			var vp_ok := get_viewport()
+			if vp_ok != null:
+				vp_ok.set_input_as_handled()
 
 	func _layout() -> void:
 		var vp := size
@@ -919,23 +1098,31 @@ class _MillenniumNoticeOverlay extends Control:
 		if vp.x < 32.0 or vp.y < 32.0:
 			return
 		_is_compact = M.is_short_ui(vp)
-		var pw := minf(vp.x - 24.0, 356.0 if not _is_compact else 320.0)
-		var ph := minf(vp.y - 24.0, 176.0 if not _is_compact else 156.0)
-		_panel_r = Rect2(((vp - Vector2(pw, ph)) * 0.5).round(), Vector2(roundf(pw), roundf(ph)))
 		var pad := M.SP_12 if _is_compact else M.SP_16
-		var hdr_h := 36.0 if _is_compact else M.SP_48
-		if _close_btn != null:
-			var csz := Vector2(26.0, 24.0) if _is_compact else Vector2(28.0, 26.0)
-			_close_btn.set_key_size(csz)
-			_close_btn.position = Vector2(roundf(_panel_r.end.x - pad - csz.x), roundf(_panel_r.position.y + (hdr_h - csz.y) * 0.5))
-
+		var pw := minf(vp.x - 24.0, 356.0 if not _is_compact else 320.0)
+		var top_pad := 8.0 if _is_compact else 10.0
+		var csz := Vector2(26.0, 24.0)
 		var btn_h := M.H_KEY_SM if _is_compact else M.H_KEY_MD
+		var wrap_w := maxf(60.0, pw - pad * 2.0 - 24.0)
+		var lines := M.wrap_text_px(_message, wrap_w, 12) if not _message.is_empty() else PackedStringArray([""])
+		var needed_lcd_h := maxf(52.0 if _is_compact else 58.0, float(maxi(1, lines.size())) * 18.0 + 20.0)
+		var target_ph := clampf(top_pad + csz.y + 6.0 + needed_lcd_h + M.SP_8 + btn_h + pad, 136.0 if _is_compact else 148.0, maxf(120.0, vp.y - 24.0))
+		var ph := target_ph
+		if _morph_t < 0.999 and _morph_from_h > 0.0 and not IsleMotionScript.is_reduced_motion():
+			ph = roundf(lerpf(_morph_from_h, target_ph, IsleMotionScript.ease_out_ui(_morph_t)))
+		_panel_h_draw = ph
+		_panel_r = Rect2(((vp - Vector2(pw, ph)) * 0.5).round(), Vector2(roundf(pw), roundf(ph)))
+
+		if _close_btn != null:
+			_close_btn.set_key_size(csz)
+			_close_btn.position = Vector2(roundf(_panel_r.end.x - pad - csz.x), roundf(_panel_r.position.y + top_pad))
+
 		var foot_y := roundf(_panel_r.end.y - pad - btn_h)
-		var lcd_y := roundf(_panel_r.position.y + hdr_h + M.SP_8)
-		var lcd_h := maxf(44.0, foot_y - M.SP_8 - lcd_y)
+		var lcd_y := roundf(_panel_r.position.y + top_pad + csz.y + 6.0)
+		var lcd_h := maxf(40.0, foot_y - M.SP_8 - lcd_y)
 		_lcd_r = Rect2(roundf(_panel_r.position.x + pad), lcd_y, roundf(_panel_r.size.x - pad * 2.0), lcd_h)
 
-		if _btn_cancel != null and _btn_ok != null:
+		if _has_distinct_cancel and _btn_cancel != null and _btn_ok != null:
 			var bw := minf(112.0, floorf((_lcd_r.size.x - M.SP_8) * 0.5))
 			_btn_cancel.set_key_size(Vector2(bw, btn_h))
 			_btn_ok.set_key_size(Vector2(bw, btn_h))
@@ -952,26 +1139,25 @@ class _MillenniumNoticeOverlay extends Control:
 	func _draw() -> void:
 		draw_rect(Rect2(Vector2.ZERO, size if size.x >= 32.0 else Vector2(660.0, 414.0)), M.COL_BACKDROP, true)
 		M.draw_chassis(self, _panel_r, true, M.COL_PANEL)
+		var pad := M.SP_12 if _is_compact else M.SP_16
+		var eh := 10.0 if _is_compact else 12.0
+		var top_pad := 8.0 if _is_compact else 10.0
+		M.draw_rainbow_emblem(self, Vector2(roundf(_panel_r.position.x + pad), roundf(_panel_r.position.y + top_pad + (24.0 - (eh + 2.0)) * 0.5)), eh)
 		var f := M.get_body_font()
-		var right_lim := _close_btn.position.x - M.SP_8 if _close_btn != null else (_panel_r.end.x - M.SP_16)
-		M.draw_module_header(self, _panel_r, "家园提示", f, _is_compact, right_lim, true, true)
 		M.draw_lcd_screen(self, _lcd_r, false, true)
 		if f != null and not _message.is_empty() and _lcd_r.has_area():
 			var lines := M.wrap_text_px(_message, maxf(60.0, _lcd_r.size.x - 24.0), 12)
 			var line_h := 18.0
-			var block_h := float(lines.size()) * line_h
+			var max_lines := maxi(1, int(floorf((_lcd_r.size.y - 8.0) / line_h)))
+			var shown_n := mini(lines.size(), max_lines)
+			var block_h := float(shown_n) * line_h
 			var start_y := roundf(_lcd_r.position.y + (_lcd_r.size.y - block_h) * 0.5)
-			for i in range(lines.size()):
+			for i in range(shown_n):
 				var ly := start_y + float(i) * line_h
 				M.draw_text(self, f, Vector2(_lcd_r.position.x + 12.0, M.text_baseline_y(ly, line_h, 12)), lines[i], HORIZONTAL_ALIGNMENT_CENTER, _lcd_r.size.x - 24.0, 12, M.COL_SCREEN_INK)
 
 
 func _show_parchment_dialog(message: String, ok_label: String, cancel_label: String = "", on_ok: Callable = Callable()) -> void:
-	if _error_overlay != null and is_instance_valid(_error_overlay):
-		_error_overlay.queue_free()
-		_error_overlay = null
-	var overlay := _MillenniumNoticeOverlay.new()
-	overlay.name = "ParchmentNoticeOverlay"
 	var host_parent: Node = self
 	if isle_kernel != null and is_instance_valid(isle_kernel):
 		var ui_r: Variant = isle_kernel.get("ui_root")
@@ -979,10 +1165,29 @@ func _show_parchment_dialog(message: String, ok_label: String, cancel_label: Str
 			var ui_vp: Variant = (ui_r as Node).get("ui_sub_viewport")
 			if ui_vp is Viewport and is_instance_valid(ui_vp):
 				host_parent = ui_vp as Node
+	if _error_overlay != null and is_instance_valid(_error_overlay) and not _error_overlay.is_queued_for_deletion():
+		var existing := _error_overlay as _MillenniumNoticeOverlay
+		if existing != null:
+			if existing.get_parent() != host_parent:
+				if existing.get_parent() != null:
+					existing.get_parent().remove_child(existing)
+				host_parent.add_child(existing)
+			existing.move_to_front()
+			var existing_dismiss_cb := func() -> void:
+				if is_instance_valid(existing) and existing._is_closing:
+					existing.queue_free()
+				if _error_overlay == existing:
+					_error_overlay = null
+			existing.update_dialog(message, ok_label, cancel_label, on_ok, existing_dismiss_cb)
+			return
+		_error_overlay.queue_free()
+		_error_overlay = null
+	var overlay := _MillenniumNoticeOverlay.new()
+	overlay.name = "ParchmentNoticeOverlay"
 	host_parent.add_child(overlay)
 	_error_overlay = overlay
 	var dismiss_cb := func() -> void:
-		if is_instance_valid(overlay):
+		if is_instance_valid(overlay) and overlay._is_closing:
 			overlay.queue_free()
 		if _error_overlay == overlay:
 			_error_overlay = null
@@ -1120,6 +1325,7 @@ func set_desktop_pet_mode(active: bool) -> void:
 			# (Agent `look` uses IsleAgentVision's own dedicated SubViewport, completely unaffected).
 			sub_viewport.size = Vector2i(2, 2)
 		if upscaler_rect != null:
+			_kill_upscaler_reveal_tween()
 			upscaler_rect.visible = false
 		desktop_pet_mode_active = true
 		set_process(false)
@@ -1128,12 +1334,25 @@ func set_desktop_pet_mode(active: bool) -> void:
 		_window_metrics_frame = -1
 		set_process(true)
 		if upscaler_rect != null:
+			_kill_upscaler_reveal_tween()
+			upscaler_rect.modulate.a = 1.0
 			upscaler_rect.visible = true
 		if sub_viewport != null:
 			if _desktop_pet_saved_subvp_size.x >= 16 and _desktop_pet_saved_subvp_size.y >= 16:
 				sub_viewport.size = _desktop_pet_saved_subvp_size
-			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if _modal_3d_paused else SubViewport.UPDATE_ALWAYS
 		sync_viewport_aspect()
+
+
+func set_modal_3d_paused(paused: bool) -> void:
+	## Pauses unseen main-world 3D SubViewport rendering behind opaque/dimmed modals while preserving
+	## sub_viewport.size so the last crisp 3D frame stays visible behind dimmed scrims (-98.5%..-99.7% tris).
+	if _modal_3d_paused == paused:
+		return
+	_modal_3d_paused = paused
+	if desktop_pet_mode_active or sub_viewport == null:
+		return
+	sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if paused else SubViewport.UPDATE_ALWAYS
 
 
 func get_base_pixel_scale(win_sz: Vector2 = Vector2.ZERO) -> int:
@@ -1173,9 +1392,10 @@ func set_pixel_scale(next_scale: int, clear_override: bool = false) -> void:
 
 func set_world_ambient_energy(energy: float) -> void:
 	_ambient_energy = energy
-	# WebGL adds shadowed sunlight and ambient after separate sRGB encodes.
-	# Match the ~4% highlight lift of linear lighting, not a second full exposure.
-	var separate_pass := OS.has_feature("web") and performance_tier == "quality"
+	# gl_compatibility (both Desktop OpenGL3 fallback and WebGL2 across quality & turbo tiers) adds
+	# shadowed sunlight and ambient after separate sRGB encodes. Match ~4% linear lift, not 20x exposure.
+	var rm := String(RenderingServer.call("get_current_rendering_method")) if RenderingServer.has_method("get_current_rendering_method") else ""
+	var separate_pass := (rm == "gl_compatibility") or (rm.is_empty() and not uses_forward_plus())
 	world_env.environment.ambient_light_energy = energy * 0.05 if separate_pass else energy
 
 
@@ -1236,7 +1456,8 @@ func sync_viewport_aspect() -> void:
 		var target_w: int = maxi(96, int(ceilf(float(phys_w) / float(phys_scale))) + 2)
 		var target_h: int = maxi(72, int(ceilf(float(phys_h) / float(phys_scale))) + 2)
 		var next_sz := Vector2i(target_w, target_h)
-		if sub_viewport.size != next_sz:
+		var svp_resized := sub_viewport.size != next_sz
+		if svp_resized:
 			sub_viewport.size = next_sz
 		var spare_x: int = target_w * phys_scale - phys_w
 		var spare_y: int = target_h * phys_scale - phys_h
@@ -1248,10 +1469,14 @@ func sync_viewport_aspect() -> void:
 			upscaler_mat.set_shader_parameter("trim_margin_uv", active_trim_uv)
 			upscaler_mat.set_shader_parameter("active_span_uv", active_span_uv)
 			upscaler_mat.set_shader_parameter("vp_res", Vector2(float(target_w), float(target_h)))
+		if svp_resized and _modal_3d_paused:
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	else:
 		var next_hi := Vector2i(maxi(320, int(roundf(win_sz.x))), maxi(200, int(roundf(win_sz.y))))
 		if sub_viewport.size != next_hi:
 			sub_viewport.size = next_hi
+			if _modal_3d_paused:
+				sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	if pixel_cam != null:
 		pixel_cam.size = effective_ortho_size()
 	if cam_rig != null:

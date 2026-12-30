@@ -41,6 +41,7 @@ const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleTerrainChunksScript = preload("res://scripts/isle/world/isle_terrain_chunks.gd")
 const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IslePhotoFrameTextureCacheScript = preload("res://scripts/isle/ui/isle_photo_frame_texture_cache.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
@@ -72,6 +73,19 @@ var _npcs_root: Node3D
 var _critters_root: Node3D
 var _fx_root: Node3D
 var _voxel_blocks: IsleVoxelBlocksScript = null
+var _manual_roof_cutaway: bool = false
+var _auto_building_roof_cutaway: bool = false
+var _building_roof_entries: Array[Dictionary] = []
+var _building_roof_registered: Dictionary = {} # group_instance_id -> true
+const _ROOF_CROWN_BLOCKS: Dictionary = {
+	"chimney_stone": true,
+	"roof_dormer_gable": true,
+	"roof_weathervane_spire": true,
+	"roof_skylight_glass": true,
+}
+const _ROOF_CAM_SIGHT_DIR: Vector3 = Vector3(0.0, 0.4771588, 0.8788171) # -28.5 deg MaiValley sightline toward camera (+Y, +Z)
+const _ROOF_CUTAWAY_LIFT_M: float = 0.30
+const _ROOF_CUTAWAY_ANIM_SEC: float = 0.13
 var _context_chemistry = null
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
@@ -930,6 +944,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		if not is_instance_valid(fr.get("pivot")) or not is_instance_valid(fr.get("mi")):
 			_island_flag_rigs.remove_at(fri)
 	_prune_managed_outdoor_lights()
+	_prune_building_roof_entries()
 	var is_harbor_map: bool = (tile_map != null and tile_map.is_harbor_bay())
 	if _events_root != null and is_instance_valid(_events_root):
 		_events_root.visible = (not is_tour_island) and (not is_harbor_map)
@@ -2104,22 +2119,25 @@ func _build_resident_services_hall(onboarding: IsleOnboardingScript, town_hall: 
 			"theme": "red_brick_guild",
 			"roof_ramp": "roof_moss_green",
 		}
-		root.add_child(OutdoorBuildingBuilder.build_building_node(hall_spec, catalog))
+		var hall_bldg := OutdoorBuildingBuilder.build_building_node(hall_spec, catalog)
+		root.add_child(hall_bldg)
+		_register_building_roof_group(hall_bldg, false)
+		var hall_roof_target := _get_crown_mount_target(root, hall_bldg)
 		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(hall_spec, 0)
 		_add_catalog_piece(root, "door_double_glass_french", Vector3(0.0, 0.76, fz), 0.0, Vector3.ONE * 1.02, "sage_conservatory")
 		_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.64), 0.0, Vector3(1.10, 0.74, 0.62))
 		_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.92, fz + 0.04), 0.0, Vector3(0.92, 1.02, 1.04), "ochre_stripe")
 
-		# Palette-material Civic Clock Tower Dormer protruding cleanly from front slope + Pendulum Clock + Spire
+		# Palette-material Civic Clock Tower Dormer protruding cleanly from front slope + Pendulum Clock + Spire (mounted on BuildingRoofGroup!)
 		var clk_body := _make_palette_box(Vector3(1.52, 1.54, 1.26), "wall_cream")
-		clk_body.position = Vector3(0.0, 6.26, 1.26); root.add_child(clk_body)
+		clk_body.position = _crown_local_pos(hall_roof_target, root, hall_bldg, Vector3(0.0, 6.26, 1.26)); hall_roof_target.add_child(clk_body)
 		var clk_trim := _make_palette_box(Vector3(1.70, 0.16, 1.38), "wood_dark")
-		clk_trim.position = Vector3(0.0, 7.10, 1.26); root.add_child(clk_trim)
+		clk_trim.position = _crown_local_pos(hall_roof_target, root, hall_bldg, Vector3(0.0, 7.10, 1.26)); hall_roof_target.add_child(clk_trim)
 		var clk_cap := _make_palette_box(Vector3(1.42, 0.14, 1.24), "roof_moss_green")
-		clk_cap.position = Vector3(0.0, 7.25, 1.24); root.add_child(clk_cap)
-		_add_catalog_piece(root, "wall_clock_pendulum", Vector3(0.0, 6.28, 1.90), 0.0, Vector3.ONE * 0.96, "oak_light")
+		clk_cap.position = _crown_local_pos(hall_roof_target, root, hall_bldg, Vector3(0.0, 7.25, 1.24)); hall_roof_target.add_child(clk_cap)
+		_add_catalog_piece(hall_roof_target, "wall_clock_pendulum", _crown_local_pos(hall_roof_target, root, hall_bldg, Vector3(0.0, 6.28, 1.90)), 0.0, Vector3.ONE * 0.96, "oak_light")
 		var hall_spire := OutdoorBuildingBuilder.compute_crown_placement(hall_spec, "roof_weathervane_spire", 1.18)
-		_add_catalog_piece(root, "roof_weathervane_spire", (hall_spire["pos"] as Vector3) + Vector3(0.0, 0.0, -0.18), 0.0, Vector3.ONE * 1.18, "verdigris_teal")
+		_add_catalog_piece(hall_roof_target, "roof_weathervane_spire", _crown_local_pos(hall_roof_target, root, hall_bldg, (hall_spire["pos"] as Vector3) + Vector3(0.0, 0.0, -0.18)), 0.0, Vector3.ONE * 1.18, "verdigris_teal")
 
 		# Symmetric flowerbox windows (clear of corners & lanterns), rear civic windows & side tapestry banner
 		_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-2.72, 2.70, fz), 0.0, Vector3(0.96, 1.04, 1.04), "coral_shutter")
@@ -3710,6 +3728,7 @@ func clear_dynamic_props() -> void:
 	_clear_m8_festival_stage_nodes()
 	_clear_m8_firework_nodes()
 	_prune_managed_outdoor_lights()
+	_prune_building_roof_entries()
 	_last_center_acre = Vector2i(-99, -99)
 	_last_center_radius = -1
 
@@ -4009,21 +4028,184 @@ func get_voxel_blocks() -> IsleVoxelBlocksScript:
 	return _voxel_blocks
 
 
+func set_roof_cutaway(enabled: bool) -> void:
+	set_voxel_roof_cutaway(enabled)
+
+
+func is_roof_cutaway() -> bool:
+	return is_voxel_roof_cutaway()
+
+
 func set_voxel_roof_cutaway(enabled: bool) -> void:
+	_manual_roof_cutaway = enabled
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
 		_voxel_blocks.set_manual_roof_cutaway(enabled)
+	_apply_all_building_roof_cutaway(Vector3.INF, false)
 
 
 func is_voxel_roof_cutaway() -> bool:
+	if _manual_roof_cutaway:
+		return true
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
 		return _voxel_blocks.is_manual_roof_cutaway()
 	return false
 
 
+func is_auto_building_roof_cutaway_active() -> bool:
+	return _auto_building_roof_cutaway
+
+
+func get_tracked_building_roof_groups() -> Array[Node3D]:
+	_prune_building_roof_entries()
+	var out: Array[Node3D] = []
+	for entry in _building_roof_entries:
+		var grp: Node3D = entry.get("group", null) as Node3D
+		if grp != null and is_instance_valid(grp):
+			out.append(grp)
+	return out
+
+
 func update_voxel_roof_cutaway(focus_world_pos: Vector3, is_voxel_building: bool = false) -> bool:
+	var vox_active := false
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
-		return _voxel_blocks.update_roof_cutaway(focus_world_pos, is_voxel_building)
-	return false
+		vox_active = _voxel_blocks.update_roof_cutaway(focus_world_pos, is_voxel_building)
+	var bldg_active := _apply_all_building_roof_cutaway(focus_world_pos, true)
+	return _manual_roof_cutaway or vox_active or bldg_active
+
+
+func _get_crown_mount_target(fallback_parent: Node3D, bldg_node: Node3D) -> Node3D:
+	if bldg_node != null:
+		var rg := OutdoorBuildingBuilder.get_roof_group(bldg_node)
+		if rg != null and bool(rg.get_meta("main_roof_cutaway", true)):
+			return rg
+	return fallback_parent
+
+
+func _crown_local_pos(target: Node3D, fallback_parent: Node3D, bldg_node: Node3D, pos_in_fallback: Vector3) -> Vector3:
+	if target != fallback_parent and bldg_node != null:
+		return pos_in_fallback - bldg_node.position
+	return pos_in_fallback
+
+
+func _register_building_roof_group(bldg_node: Node3D, is_preview: bool = false) -> void:
+	if is_preview or bldg_node == null or not is_instance_valid(bldg_node):
+		return
+	var rg := OutdoorBuildingBuilder.get_roof_group(bldg_node)
+	if rg == null or not is_instance_valid(rg):
+		return
+	var iid := rg.get_instance_id()
+	if _building_roof_registered.has(iid):
+		return
+	_building_roof_registered[iid] = true
+	var entry: Dictionary = {
+		"group": rg,
+		"bldg": bldg_node,
+		"local_aabb": rg.get_meta("roof_local_aabb", AABB()) as AABB,
+		"open_pavilion": bool(rg.get_meta("open_pavilion", false)),
+		"hidden": false,
+		"tween": null,
+	}
+	_building_roof_entries.append(entry)
+	if _manual_roof_cutaway:
+		_set_building_roof_entry_hidden(entry, true, true)
+
+
+func _prune_building_roof_entries() -> void:
+	for i in range(_building_roof_entries.size() - 1, -1, -1):
+		var entry: Dictionary = _building_roof_entries[i]
+		var grp: Variant = entry.get("group", null)
+		var bldg: Variant = entry.get("bldg", null)
+		if grp == null or bldg == null or not is_instance_valid(grp) or not is_instance_valid(bldg) or (grp as Node).is_queued_for_deletion() or (bldg as Node).is_queued_for_deletion():
+			if grp != null and is_instance_valid(grp):
+				_building_roof_registered.erase((grp as Object).get_instance_id())
+			_building_roof_entries.remove_at(i)
+
+
+func _roof_occludes_focus(entry: Dictionary, focus_world_pos: Vector3) -> bool:
+	if not focus_world_pos.is_finite():
+		return false
+	var bldg: Node3D = entry.get("bldg", null) as Node3D
+	if bldg == null or not is_instance_valid(bldg) or not bldg.is_inside_tree() or not bldg.is_visible_in_tree():
+		return false
+	var local_aabb: AABB = entry.get("local_aabb", AABB()) as AABB
+	if local_aabb.size.length_squared() < 0.001:
+		return false
+	var w_aabb: AABB = bldg.global_transform * local_aabb
+	if focus_world_pos.x < w_aabb.position.x - 0.45 or focus_world_pos.x > w_aabb.end.x + 0.45:
+		return false
+	# Open-air pavilion: also auto-cutaway when standing directly underneath its roof!
+	if bool(entry.get("open_pavilion", false)):
+		if focus_world_pos.z >= w_aabb.position.z - 0.35 and focus_world_pos.z <= w_aabb.end.z + 0.35 and focus_world_pos.y < w_aabb.position.y + 0.5:
+			return true
+	# Only occludes when resident is behind (-Z / north of) the roof's south eave
+	if focus_world_pos.z >= w_aabb.end.z - 0.15:
+		return false
+	var max_dz: float = maxf(10.0, (w_aabb.end.y - focus_world_pos.y + 1.2) / 0.54295 + (w_aabb.end.z - w_aabb.position.z))
+	if (w_aabb.end.z - focus_world_pos.z) > max_dz:
+		return false
+	# Test canonical -28.5 deg camera sightline from resident body envelope [y+0.65 .. y+2.15] against roof AABB
+	var t_min: float = maxf(0.0, (w_aabb.position.z - focus_world_pos.z) / _ROOF_CAM_SIGHT_DIR.z)
+	var t_max: float = (w_aabb.end.z - focus_world_pos.z) / _ROOF_CAM_SIGHT_DIR.z
+	if t_max <= 0.0 or t_min > t_max:
+		return false
+	var ray_y_lo: float = (focus_world_pos.y + 0.65) + t_min * _ROOF_CAM_SIGHT_DIR.y
+	var ray_y_hi: float = (focus_world_pos.y + 2.15) + t_max * _ROOF_CAM_SIGHT_DIR.y
+	return ray_y_hi >= w_aabb.position.y - 0.10 and ray_y_lo <= w_aabb.end.y + 0.15
+
+
+func _set_building_roof_entry_hidden(entry: Dictionary, hide_roof: bool, force_immediate: bool = false) -> void:
+	var grp: Node3D = entry.get("group", null) as Node3D
+	if grp == null or not is_instance_valid(grp):
+		return
+	var prev_hidden: bool = bool(entry.get("hidden", false))
+	if not force_immediate and prev_hidden == hide_roof:
+		return
+	entry["hidden"] = hide_roof
+	var prev_tw: Variant = entry.get("tween", null)
+	if prev_tw is Tween and (prev_tw as Tween).is_valid():
+		(prev_tw as Tween).kill()
+	entry["tween"] = null
+	# Toggle roof-only colliders immediately while leaving BuildingSolidBody walls & DoorPortalTrigger 100% pickable!
+	for ch in grp.get_children():
+		if ch is StaticBody3D and ch.has_meta("is_roof_cutaway_col"):
+			var sb := ch as StaticBody3D
+			var base_bits := int(sb.get_meta("base_collision_layer", sb.collision_layer))
+			sb.collision_layer = 0 if hide_roof else base_bits
+	var base_y: float = float(grp.get_meta("roof_base_y", 0.0))
+	var immediate: bool = force_immediate or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion() or not grp.is_inside_tree()
+	if immediate:
+		grp.position.y = base_y + (_ROOF_CUTAWAY_LIFT_M if hide_roof else 0.0)
+		grp.visible = not hide_roof
+		return
+	if hide_roof:
+		var tw := grp.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(grp, "position:y", base_y + _ROOF_CUTAWAY_LIFT_M, _ROOF_CUTAWAY_ANIM_SEC)
+		tw.tween_callback(func() -> void:
+			if is_instance_valid(grp):
+				grp.visible = false
+		)
+		entry["tween"] = tw
+	else:
+		grp.visible = true
+		if grp.position.y < base_y + 0.01:
+			grp.position.y = base_y + _ROOF_CUTAWAY_LIFT_M
+		var tw := grp.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(grp, "position:y", base_y, _ROOF_CUTAWAY_ANIM_SEC)
+		entry["tween"] = tw
+
+
+func _apply_all_building_roof_cutaway(focus_world_pos: Vector3, allow_auto: bool) -> bool:
+	_prune_building_roof_entries()
+	var any_auto := false
+	for entry in _building_roof_entries:
+		var want_hide := _manual_roof_cutaway
+		if not want_hide and allow_auto and focus_world_pos.is_finite():
+			if _roof_occludes_focus(entry, focus_world_pos):
+				want_hide = true
+				any_auto = true
+		_set_building_roof_entry_hidden(entry, want_hide, false)
+	_auto_building_roof_cutaway = any_auto
+	return _manual_roof_cutaway or any_auto
 
 
 func sync_voxel_blocks(force: bool = false) -> void:
@@ -4912,7 +5094,7 @@ func hide_tent_ghost() -> void:
 		_ghost_node.visible = false
 
 
-func _mount_street_crown(piv: Node3D, spec: Dictionary, crown_id: String, is_preview: bool = false, default_sc: float = 1.08) -> void:
+func _mount_street_crown(piv: Node3D, spec: Dictionary, crown_id: String, is_preview: bool = false, default_sc: float = 1.08, bldg_node: Node3D = null) -> void:
 	var opt := IsleHouseBlueprintScript.get_crown_option(crown_id)
 	var crn_blk := String(opt.get("block", ""))
 	var crn_var := String(opt.get("var", "default"))
@@ -4924,7 +5106,8 @@ func _mount_street_crown(piv: Node3D, spec: Dictionary, crown_id: String, is_pre
 		crn_var = "verdigris_teal"
 	var crn_sc := default_sc if crn_blk == "chimney_stone" else (0.94 if crn_blk == "roof_dormer_gable" else (1.0 if crn_blk == "roof_skylight_glass" else 1.12))
 	var crn_p := OutdoorBuildingBuilder.compute_crown_placement(spec, crn_blk, crn_sc)
-	var crn_pos: Vector3 = crn_p["pos"] as Vector3
+	var mount_parent := _get_crown_mount_target(piv, bldg_node)
+	var crn_pos: Vector3 = _crown_local_pos(mount_parent, piv, bldg_node, crn_p["pos"] as Vector3)
 	var crn_rot_y: float = float(crn_p["rot_y"])
 	var crn_px: float = float(crn_p.get("pitch_x_deg", 0.0))
 	var crn_rz: float = float(crn_p.get("rot_z_deg", 0.0))
@@ -4933,13 +5116,13 @@ func _mount_street_crown(piv: Node3D, spec: Dictionary, crown_id: String, is_pre
 		sky.position = crn_pos
 		sky.rotation_degrees = Vector3(crn_px, crn_rot_y, crn_rz)
 		sky.scale = Vector3.ONE * crn_sc
-		piv.add_child(sky)
+		mount_parent.add_child(sky)
 	else:
-		var inst := _add_catalog_piece(piv, crn_blk, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, crn_var, is_preview)
+		var inst := _add_catalog_piece(mount_parent, crn_blk, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, crn_var, is_preview)
 		if inst != null and (absf(crn_px) > 0.01 or absf(crn_rz) > 0.01):
 			inst.rotation_degrees = Vector3(crn_px, crn_rot_y, crn_rz)
 		if crn_blk == "chimney_stone" and not is_preview:
-			_attach_chimney_smoke(piv, crn_pos, crn_sc)
+			_attach_chimney_smoke(mount_parent, crn_pos, crn_sc)
 
 
 func _mount_street_awning(
@@ -5004,7 +5187,9 @@ func _populate_villager_house_visual(
 		"connect_left": connect_l,
 		"connect_right": connect_r,
 	}
-	vh_piv.add_child(OutdoorBuildingBuilder.build_building_node(v_spec, catalog, false, is_ghost_preview))
+	var vh_bldg := OutdoorBuildingBuilder.build_building_node(v_spec, catalog, false, is_ghost_preview)
+	vh_piv.add_child(vh_bldg)
+	_register_building_roof_group(vh_bldg, is_ghost_preview)
 	var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(v_spec, 0)
 	var door_bid := String(st.get("door", "door_oak_entry"))
 	var is_fr := (door_bid == "door_double_glass_french")
@@ -5047,17 +5232,18 @@ func _populate_villager_house_visual(
 	var rear_var := "default" if win == "window_bay_oriel" else win_v
 	_add_catalog_piece(vh_piv, rear_win, Vector3(0.0, 2.52, -fz), 180.0, Vector3.ONE * 0.86, rear_var, is_ghost_preview)
 	if not on_plaza_vh and not facade_cfg.is_empty():
-		_mount_street_crown(vh_piv, v_spec, String(facade_cfg.get("crown_style", "chimney_stone")), is_ghost_preview, 1.08)
+		_mount_street_crown(vh_piv, v_spec, String(facade_cfg.get("crown_style", "chimney_stone")), is_ghost_preview, 1.08, vh_bldg)
 	else:
 		var crown := String(st.get("crown", "chimney_stone"))
 		if not crown.is_empty():
 			var crn_sc := 1.08 if crown != "roof_dormer_gable" else 0.94
 			var crn_p := OutdoorBuildingBuilder.compute_crown_placement(v_spec, crown, crn_sc)
-			var crn_pos: Vector3 = crn_p["pos"] as Vector3
+			var vh_crown_target := _get_crown_mount_target(vh_piv, vh_bldg)
+			var crn_pos: Vector3 = _crown_local_pos(vh_crown_target, vh_piv, vh_bldg, crn_p["pos"] as Vector3)
 			var crn_rot_y: float = float(crn_p["rot_y"])
-			_add_catalog_piece(vh_piv, crown, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, String(st.get("crown_var", "default")), is_ghost_preview)
+			_add_catalog_piece(vh_crown_target, crown, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, String(st.get("crown_var", "default")), is_ghost_preview)
 			if crown == "chimney_stone" and not is_ghost_preview:
-				_attach_chimney_smoke(vh_piv, crn_pos, crn_sc)
+				_attach_chimney_smoke(vh_crown_target, crn_pos, crn_sc)
 	var yp := "" if on_plaza_vh else String(st.get("yard_prop", "prop_flowerpots"))
 	if not yp.is_empty():
 		var yp_x := minf(2.12, half_bw - 0.52) - (0.24 if bool(adj_ctx.get("touch_right", false)) else 0.0)
@@ -5096,9 +5282,11 @@ func _populate_shop_t1_visual(s1_piv: Node3D, facade_cfg: Dictionary, adj_ctx: D
 			"connect_left": connect_l,
 			"connect_right": connect_r,
 		}
-		s1_piv.add_child(OutdoorBuildingBuilder.build_building_node(s_spec, catalog, false, is_preview))
+		var s1_bldg := OutdoorBuildingBuilder.build_building_node(s_spec, catalog, false, is_preview)
+		s1_piv.add_child(s1_bldg)
+		_register_building_roof_group(s1_bldg, is_preview)
 		fz_s1 = OutdoorBuildingBuilder.compute_front_wall_local_z(s_spec, 0)
-		_mount_street_crown(s1_piv, s_spec, String(facade_cfg.get("crown_style", "spire_teal")), is_preview, 1.12)
+		_mount_street_crown(s1_piv, s_spec, String(facade_cfg.get("crown_style", "spire_teal")), is_preview, 1.12, s1_bldg)
 		_add_catalog_piece(s1_piv, "door_double_glass_french", Vector3(-0.58, 0.72, fz_s1), 0.0, Vector3.ONE * 1.00, "sage_conservatory", is_preview)
 		_add_catalog_piece(s1_piv, "stone_steps_2m", Vector3(-0.58, 0.0, fz_s1 + 0.64), 0.0, Vector3(1.02, 0.74, 0.62), "default", is_preview)
 		_mount_street_awning(s1_piv, String(facade_cfg.get("awning_style", "cafe_teal")), -0.58, 0.72, fz_s1, 3.74, 0.96, 1.04, 1.02, is_preview)
@@ -5171,7 +5359,9 @@ func _populate_shop_t2_visual(s2_piv: Node3D, facade_cfg: Dictionary, adj_ctx: D
 		if eff_theme == "butter_bakery":
 			t2_spec["wall_ramp"] = "wall_butter"
 			t2_spec["trim_ramp"] = "wood_cedar"
-		s2_piv.add_child(OutdoorBuildingBuilder.build_building_node(t2_spec, catalog, false, is_preview))
+		var s2_bldg := OutdoorBuildingBuilder.build_building_node(t2_spec, catalog, false, is_preview)
+		s2_piv.add_child(s2_bldg)
+		_register_building_roof_group(s2_bldg, is_preview)
 		fz0 = OutdoorBuildingBuilder.compute_front_wall_local_z(t2_spec, 0)
 		var fz1 := fz0 + 0.14
 		_add_catalog_piece(s2_piv, "door_double_glass_french", Vector3(-0.62, 0.74, fz0), 0.0, Vector3.ONE * 0.98, "oak_classic", is_preview)
@@ -5193,12 +5383,13 @@ func _populate_shop_t2_visual(s2_piv: Node3D, facade_cfg: Dictionary, adj_ctx: D
 			_add_catalog_piece(s2_piv, "window_arched_2f", Vector3(sx_w, 5.06, fz1), 0.0, Vector3.ONE * 1.04, "oak_light", is_preview)
 			_add_catalog_piece(s2_piv, "wall_balcony_wood_2m", Vector3(sx_w, 4.12, fz1 + 0.06), 0.0, Vector3.ONE * 0.80, "sage_rail", is_preview)
 		if eff_crown == "spire_teal" and eff_rt == "mansard":
+			var s2_crown_target := _get_crown_mount_target(s2_piv, s2_bldg)
 			var s2_dormer := OutdoorBuildingBuilder.compute_crown_placement(t2_spec, "roof_dormer_gable", 0.96)
-			_add_catalog_piece(s2_piv, "roof_dormer_gable", s2_dormer["pos"] as Vector3, 0.0, Vector3.ONE * 0.96, "slate_blue", is_preview)
+			_add_catalog_piece(s2_crown_target, "roof_dormer_gable", _crown_local_pos(s2_crown_target, s2_piv, s2_bldg, s2_dormer["pos"] as Vector3), 0.0, Vector3.ONE * 0.96, "slate_blue", is_preview)
 			var s2_spire := OutdoorBuildingBuilder.compute_crown_placement(t2_spec, "roof_weathervane_spire", 1.14)
-			_add_catalog_piece(s2_piv, "roof_weathervane_spire", s2_spire["pos"] as Vector3, 0.0, Vector3.ONE * 1.14, "verdigris_teal", is_preview)
+			_add_catalog_piece(s2_crown_target, "roof_weathervane_spire", _crown_local_pos(s2_crown_target, s2_piv, s2_bldg, s2_spire["pos"] as Vector3), 0.0, Vector3.ONE * 1.14, "verdigris_teal", is_preview)
 		else:
-			_mount_street_crown(s2_piv, t2_spec, eff_crown, is_preview, 1.12)
+			_mount_street_crown(s2_piv, t2_spec, eff_crown, is_preview, 1.12, s2_bldg)
 		_add_catalog_piece(s2_piv, "window_bay_oriel", Vector3(2.12, 2.30, fz0), 0.0, Vector3(0.86, 0.98, 0.98), "terracotta_roof", is_preview)
 		_add_catalog_piece(s2_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz0), 180.0, Vector3.ONE * 0.96, "default", is_preview)
 		_add_catalog_piece(s2_piv, "window_arched_2f", Vector3(0.0, 5.06, -fz1), 180.0, Vector3.ONE * 0.98, "oak_light", is_preview)
@@ -5264,7 +5455,9 @@ func _populate_tailor_shop_visual(ts_piv: Node3D, facade_cfg: Dictionary, adj_ct
 	if eff_theme == "blush_townhouse":
 		t_spec["wall_ramp"] = "wall_blush"
 		t_spec["trim_ramp"] = "wood_cedar"
-	ts_piv.add_child(OutdoorBuildingBuilder.build_building_node(t_spec, catalog, false, is_preview))
+	var ts_bldg := OutdoorBuildingBuilder.build_building_node(t_spec, catalog, false, is_preview)
+	ts_piv.add_child(ts_bldg)
+	_register_building_roof_group(ts_bldg, is_preview)
 	var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(t_spec, 0)
 	for wx_b in [-2.06, 2.06]:
 		var wain := _make_palette_box(Vector3(2.22, 0.86, 0.14), "terracotta_pot")
@@ -5307,13 +5500,14 @@ func _populate_tailor_shop_visual(ts_piv: Node3D, facade_cfg: Dictionary, adj_ct
 			ts_piv.add_child(wl)
 	var g_pl_y := 4.55 if eff_rt in ["hip_pavilion", "mansard", "shed"] else 5.18
 	var g_pl_z := fz + (0.11 if g_pl_y < 4.90 else 0.18)
+	var g_pl_target: Node3D = _get_crown_mount_target(ts_piv, ts_bldg) if g_pl_y >= 4.90 else ts_piv
 	var g_pl := _make_palette_box(Vector3(1.58, 0.68, 0.10), "wood_dark")
-	g_pl.position = Vector3(0.0, g_pl_y, g_pl_z); ts_piv.add_child(g_pl)
+	g_pl.position = _crown_local_pos(g_pl_target, ts_piv, ts_bldg, Vector3(0.0, g_pl_y, g_pl_z)); g_pl_target.add_child(g_pl)
 	var sc1 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
-	sc1.position = Vector3(0.0, g_pl_y, g_pl_z + 0.06); sc1.rotation_degrees.z = 28.0; ts_piv.add_child(sc1)
+	sc1.position = _crown_local_pos(g_pl_target, ts_piv, ts_bldg, Vector3(0.0, g_pl_y, g_pl_z + 0.06)); sc1.rotation_degrees.z = 28.0; g_pl_target.add_child(sc1)
 	var sc2 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
-	sc2.position = Vector3(0.0, g_pl_y, g_pl_z + 0.06); sc2.rotation_degrees.z = -28.0; ts_piv.add_child(sc2)
-	_mount_street_crown(ts_piv, t_spec, String(facade_cfg.get("crown_style", "none")), is_preview, 1.08)
+	sc2.position = _crown_local_pos(g_pl_target, ts_piv, ts_bldg, Vector3(0.0, g_pl_y, g_pl_z + 0.06)); sc2.rotation_degrees.z = -28.0; g_pl_target.add_child(sc2)
+	_mount_street_crown(ts_piv, t_spec, String(facade_cfg.get("crown_style", "none")), is_preview, 1.08, ts_bldg)
 	var sign_pos := Vector3(half_w - 0.34, 3.45, fz + 0.02) if connect_r else Vector3(half_w + 0.07, 3.22, 0.85)
 	var sign_ry := -36.0 if connect_r else 90.0
 	var sign_n := _add_catalog_piece(ts_piv, "wall_shop_signboard", sign_pos, sign_ry, Vector3.ONE * 1.08, "berry_inn", is_preview)
@@ -5407,7 +5601,9 @@ func _populate_cafe_cabin_visual(cf_piv: Node3D, p: Dictionary, facade_cfg: Dict
 	if eff_theme == "butter_bakery":
 		cafe_spec["wall_ramp"] = "wall_cream"
 		cafe_spec["trim_ramp"] = "wood_dark"
-	cf_piv.add_child(OutdoorBuildingBuilder.build_building_node(cafe_spec, catalog, false, is_preview))
+	var cf_bldg := OutdoorBuildingBuilder.build_building_node(cafe_spec, catalog, false, is_preview)
+	cf_piv.add_child(cf_bldg)
+	_register_building_roof_group(cf_bldg, is_preview)
 	var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(cafe_spec, 0)
 	for wx_c in [-2.06, 2.06]:
 		var w_c := _make_palette_box(Vector3(2.22, 0.90, 0.14), "wood_cedar")
@@ -5450,7 +5646,7 @@ func _populate_cafe_cabin_visual(cf_piv: Node3D, p: Dictionary, facade_cfg: Dict
 	_add_catalog_piece(cf_piv, "window_bay_oriel", Vector3(2.24, 2.34, fz), 0.0, Vector3(0.78, 0.96, 0.96), "moss_roof", is_preview)
 	_add_catalog_piece(cf_piv, "window_shutters_flowerbox", Vector3(-2.42, 2.52, fz), 0.0, Vector3(0.76, 0.96, 0.96), "default", is_preview)
 	_add_catalog_piece(cf_piv, "window_shutters_flowerbox", Vector3(0.0, 2.54, -fz), 180.0, Vector3.ONE * 0.94, "default", is_preview)
-	_mount_street_crown(cf_piv, cafe_spec, String(facade_cfg.get("crown_style", "chimney_brick")), is_preview, 1.10)
+	_mount_street_crown(cf_piv, cafe_spec, String(facade_cfg.get("crown_style", "chimney_brick")), is_preview, 1.10, cf_bldg)
 	_add_catalog_piece(cf_piv, "lantern_wall_iron", Vector3(-1.56, 2.72, fz + 0.05), 0.0, Vector3.ONE * 0.98, "default", is_preview)
 	if not is_preview:
 		var cl := OmniLight3D.new()
@@ -6318,7 +6514,10 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			hpiv.position = grp_off
 			root.add_child(hpiv)
 			var h_spec: Dictionary = plan["b_spec"] as Dictionary
-			hpiv.add_child(OutdoorBuildingBuilder.build_building_node(h_spec, catalog))
+			var h_bldg := OutdoorBuildingBuilder.build_building_node(h_spec, catalog)
+			hpiv.add_child(h_bldg)
+			_register_building_roof_group(h_bldg, false)
+			var h_crown_target := _get_crown_mount_target(hpiv, h_bldg)
 			var fz := float(plan.get("front_z", 2.0))
 			var plinth_lift_y := 0.085 if has_plinth else 0.0
 			var ground_solid_bids := ["lantern_pole_wood", "prop_flowerpots", "env_bush_hydrangea", "prop_garden_bench", "outdoor_cafe_bistro_set"]
@@ -6334,15 +6533,18 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				var p_px := float(pc.get("pitch_x_deg", 0.0))
 				var p_rz := float(pc.get("rot_z_deg", 0.0))
 				var p_sc: Vector3 = pc.get("scale", Vector3.ONE) as Vector3
+				var is_crown_piece: bool = _ROOF_CROWN_BLOCKS.has(bid)
+				var piece_parent: Node3D = h_crown_target if is_crown_piece else hpiv
+				var piece_pos: Vector3 = _crown_local_pos(piece_parent, hpiv, h_bldg, p_pos) if is_crown_piece else p_pos
 				var p_inst: Node3D = null
 				if bid == "roof_skylight_glass":
 					p_inst = IsleHouseBlueprintScript.build_skylight_glass_node(catalog, false)
-					p_inst.position = p_pos
+					p_inst.position = piece_pos
 					p_inst.rotation_degrees = Vector3(p_px, p_ry, p_rz)
 					p_inst.scale = p_sc
-					hpiv.add_child(p_inst)
+					piece_parent.add_child(p_inst)
 				else:
-					p_inst = _add_catalog_piece(hpiv, bid, p_pos, p_ry, p_sc, var_s)
+					p_inst = _add_catalog_piece(piece_parent, bid, piece_pos, p_ry, p_sc, var_s)
 					if p_inst != null and (absf(p_px) > 0.01 or absf(p_rz) > 0.01):
 						p_inst.rotation_degrees = Vector3(p_px, p_ry, p_rz)
 				if p_inst != null and ground_solid_bids.has(bid):
@@ -6356,7 +6558,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 					hpiv.add_child(fb)
 				piece_idx += 1
 			if bool(plan.get("has_chimney", false)):
-				_attach_chimney_smoke(hpiv, plan.get("chimney_pos", Vector3.ZERO) as Vector3, 1.10)
+				var ch_pos_raw: Vector3 = plan.get("chimney_pos", Vector3.ZERO) as Vector3
+				_attach_chimney_smoke(h_crown_target, _crown_local_pos(h_crown_target, hpiv, h_bldg, ch_pos_raw), 1.10)
 			var mb_pos: Vector3 = plan.get("mailbox_pos", Vector3(-2.35, 0.0, fz + 0.62)) as Vector3
 			if has_plinth:
 				mb_pos.y += plinth_lift_y
@@ -6504,6 +6707,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			}
 			var arch_bldg := OutdoorBuildingBuilder.build_building_node(arch_spec, catalog)
 			arch_piv.add_child(arch_bldg)
+			_register_building_roof_group(arch_bldg, false)
 			root.set_meta("arch_depth_m", float(arch_spec["depth_m"]))
 			var fz_a := OutdoorBuildingBuilder.compute_front_wall_local_z(arch_spec, 0)
 			# Compact striped harbor eaves awnings flanking ONLY the solid wings (never over the central archway!)
@@ -6538,7 +6742,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				alt.shadow_enabled = false
 				arch_piv.add_child(alt)
 			var arch_crown := OutdoorBuildingBuilder.compute_crown_placement(arch_spec, "roof_weathervane_spire", 1.18)
-			_add_catalog_piece(arch_piv, "roof_weathervane_spire", arch_crown["pos"] as Vector3, float(arch_crown["rot_y"]), Vector3.ONE * 1.18)
+			var arch_crown_target := _get_crown_mount_target(arch_piv, arch_bldg)
+			_add_catalog_piece(arch_crown_target, "roof_weathervane_spire", _crown_local_pos(arch_crown_target, arch_piv, arch_bldg, arch_crown["pos"] as Vector3), float(arch_crown["rot_y"]), Vector3.ONE * 1.18)
 			_merge_static_landmark_meshes(arch_piv, "HarborPortArchStatic", [arch_bldg])
 		return root
 
@@ -6572,6 +6777,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			}
 			var pav_node := OutdoorBuildingBuilder.build_building_node(pav_spec, catalog)
 			pav_piv.add_child(pav_node)
+			_register_building_roof_group(pav_node, false)
 			root.set_meta("pavilion_roof_depth_m", float(pav_spec["depth_m"]))
 			root.set_meta("pavilion_south_eave_local_z", pav_roof_z + float(pav_spec["depth_m"]) * 0.5 + 0.42)
 
@@ -8190,7 +8396,7 @@ func _merge_static_landmark_meshes(root: Node3D, name_prefix: String = "MergedSt
 	while not queue.is_empty():
 		var item: Dictionary = queue.pop_front()
 		var n := item["node"] as Node
-		if excl_set.has(n):
+		if excl_set.has(n) or n.name == OutdoorBuildingBuilder.ROOF_GROUP_NAME or n.has_meta("is_building_roof_group"):
 			continue
 		var parent_xf := item["xf"] as Transform3D
 		if n is MeshInstance3D and n.has_meta("_mv_prim"):

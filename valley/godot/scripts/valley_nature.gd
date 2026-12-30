@@ -114,6 +114,15 @@ var _isle_weather_id: String = CLEAR
 var _isle_season_id: String = "summer"
 var _isle_is_indoor: bool = false
 var _isle_solar_h: float = 12.0
+var _last_isle_air_intensity: float = -1.0
+var _last_isle_rip_intensity: float = -1.0
+var _cached_ws: Variant = null
+var _cached_kernel: Variant = null
+var _cached_actor: Variant = null
+var _cached_ctrl: Variant = null
+var _cached_ctrl_has_is_running: bool = false
+var _fauna_player_pos: Vector3 = Vector3.INF
+var _fauna_player_running: bool = false
 
 
 func _exit_tree() -> void:
@@ -726,19 +735,26 @@ func advance(dt: float) -> void:
 		var night_i := _night()
 		var daylight_i := 0.0 if _isle_is_indoor else (1.0 - night_i)
 		RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if _isle_is_indoor else cover, wind, daylight_i, clock))
-		if game != null and game.get("weather_system") != null:
-			var ws_i = game.get("weather_system")
+		if _cached_ws == null or not is_instance_valid(_cached_ws):
+			if game != null:
+				var ws_v: Variant = game.get("weather_system")
+				if ws_v is Node:
+					_cached_ws = ws_v
+		if _cached_ws != null:
 			if not _isle_is_indoor:
 				var air_i := 1.0 - 0.84 * night_i if _isle_weather_id == CLEAR else (rain if _isle_weather_id == RAIN else 1.0)
-				if ws_i.air_mat != null:
-					ws_i.air_mat.set_shader_parameter("intensity", air_i)
-			if ws_i.ripple_mat != null:
-				ws_i.ripple_mat.set_shader_parameter("intensity", 0.0 if _isle_is_indoor else rain)
+				if absf(air_i - _last_isle_air_intensity) > 0.001 and _cached_ws.air_mat != null:
+					_last_isle_air_intensity = air_i
+					_cached_ws.air_mat.set_shader_parameter("intensity", air_i)
+			var rip_i := 0.0 if _isle_is_indoor else rain
+			if absf(rip_i - _last_isle_rip_intensity) > 0.001 and _cached_ws.ripple_mat != null:
+				_last_isle_rip_intensity = rip_i
+				_cached_ws.ripple_mat.set_shader_parameter("intensity", rip_i)
 		var wb_open_i: bool = game != null and game.get("workbench") != null and bool(game.workbench.is_open)
 		fauna.visible = (not _isle_is_indoor) and _isle_weather_id != SNOW and not wb_open_i
 		if fauna.visible:
-			var p_st := _resolve_fauna_player_state()
-			fauna.animate(clock, night_i, rain, wind, _isle_season_id == "winter", p_st["pos"] as Vector3, bool(p_st["running"]))
+			_refresh_fauna_player_state()
+			fauna.animate(clock, night_i, rain, wind, _isle_season_id == "winter", _fauna_player_pos, _fauna_player_running)
 		return
 	if dirty or ((scene.scene_weather == SNOW) != (_last_rebuilt_weather == SNOW)) or (scene.outdoor_biome != _last_rebuilt_biome):
 		_has_atmo_sync_sig = false
@@ -864,25 +880,41 @@ func advance(dt: float) -> void:
 	fauna.visible = temperate() and scene.scene_weather != SNOW and (game.workbench == null or not game.workbench.is_open)
 	if fauna.visible:
 		var winter_now: bool = deterministic_model_enabled and current_season == "winter"
-		var p_st := _resolve_fauna_player_state()
-		fauna.animate(clock, night, rain, wind, winter_now, p_st["pos"] as Vector3, bool(p_st["running"]))
+		_refresh_fauna_player_state()
+		fauna.animate(clock, night, rain, wind, winter_now, _fauna_player_pos, _fauna_player_running)
+
+
+func _refresh_fauna_player_state() -> void:
+	_fauna_player_pos = Vector3.INF
+	_fauna_player_running = false
+	if game == null:
+		return
+	if _cached_kernel == null or not is_instance_valid(_cached_kernel):
+		var kv: Variant = game.get("isle_kernel")
+		_cached_kernel = kv if (kv is Node) else null
+		_cached_actor = null
+		_cached_ctrl = null
+		_cached_ctrl_has_is_running = false
+	if _cached_kernel == null:
+		return
+	if _cached_actor == null or not is_instance_valid(_cached_actor):
+		var pav: Variant = _cached_kernel.get("player_actor")
+		_cached_actor = pav if (pav is Node) else null
+	if _cached_actor != null:
+		var pa_pos: Variant = _cached_actor.current_anchor_pos
+		if pa_pos is Vector3:
+			_fauna_player_pos = pa_pos as Vector3
+	if _cached_ctrl == null or not is_instance_valid(_cached_ctrl):
+		var pcv: Variant = _cached_kernel.get("player_controller")
+		_cached_ctrl = pcv if (pcv is Node) else null
+		_cached_ctrl_has_is_running = _cached_ctrl != null and _cached_ctrl.has_method("is_running")
+	if _cached_ctrl != null and _cached_ctrl_has_is_running:
+		_fauna_player_running = bool(_cached_ctrl.is_running())
 
 
 func _resolve_fauna_player_state() -> Dictionary:
-	var pos := Vector3.INF
-	var running := false
-	if game != null:
-		var k: Variant = game.get("isle_kernel")
-		if k != null and is_instance_valid(k):
-			var pa: Variant = k.get("player_actor")
-			if pa != null and is_instance_valid(pa):
-				var pa_pos: Variant = pa.get("current_anchor_pos")
-				if pa_pos is Vector3:
-					pos = pa_pos as Vector3
-			var pc: Variant = k.get("player_controller")
-			if pc != null and is_instance_valid(pc) and pc.has_method("is_running"):
-				running = bool(pc.call("is_running"))
-	return {"pos": pos, "running": running}
+	_refresh_fauna_player_state()
+	return {"pos": _fauna_player_pos, "running": _fauna_player_running}
 
 
 func _render_hour() -> float:

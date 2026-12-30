@@ -226,15 +226,41 @@ func _active_temp_penalty(cell_idx: int, now_ms: int) -> float:
 	return float(rec.get("extra", 0.0))
 
 
-func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
+var _height_snap: PackedByteArray = PackedByteArray()
+var _rect_prev_w: PackedByteArray = PackedByteArray()
+var _rect_prev_br: PackedByteArray = PackedByteArray()
+var _last_patch_topo_changed: bool = true
+
+
+func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = false) -> bool:
 	var w: int = 112
-	var rect_area: int = (x1 - x0) * (z1 - z0)
+	var rect_w: int = x1 - x0
+	var rect_h: int = z1 - z0
+	var rect_area: int = rect_w * rect_h
 	var is_lk := tile_map.is_lake()
 	var has_ln := tile_map.landmarks.has("layout_name")
 	var has_po := has_ln and tile_map.landmarks.has("plaza_origin")
 	var g_arr := tile_map.ground_arr
+	var h_arr := tile_map.height_arr
 	var w_bits := _walkable_bits
 	var br_bits := _bridge_bits
+	var topo_changed: bool = not track_diff
+	if track_diff:
+		if _height_snap.size() != IsleTileMapScript.CELL_COUNT:
+			topo_changed = true
+		else:
+			if _rect_prev_w.size() < rect_area:
+				_rect_prev_w.resize(rect_area)
+				_rect_prev_br.resize(rect_area)
+			var si := 0
+			for cz in range(z0, z1):
+				var ci: int = cz * w + x0
+				var ci_end: int = cz * w + x1
+				while ci < ci_end:
+					_rect_prev_w[si] = w_bits[ci]
+					_rect_prev_br[si] = br_bits[ci]
+					si += 1
+					ci += 1
 
 	# 1. Tight array-only ground pass (SEA=0, RIVER=4, POND=5, WATERFALL=6 -> 0; land -> 1)
 	for cz in range(z0, z1):
@@ -307,6 +333,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 					w_bits[vci] = 1
 				if vox_br.has(vci):
 					br_bits[vci] = 1
+				topo_changed = true
 
 	# 3c. Walkable flat_parapet house rooftop terraces (walkable unless blocked by rooftop furniture or rooftop voxels!)
 	var rt_surfs := tile_map._rooftop_surface_by_idx
@@ -318,6 +345,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 			var rcx: int = rci - rcz * w
 			if rcx >= x0 and rcx < x1 and rcz >= z0 and rcz < z1:
 				w_bits[rci] = 0 if (rt_occ.has(rci) or rt_blocked.has(rci)) else 1
+				topo_changed = true
 
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
 	if has_po and not bool(tile_map.landmarks.get("plaza_props_movable", false)):
@@ -342,6 +370,21 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 				w_bits[rb + lcx] = 0
 	_walkable_bits = w_bits
 	_bridge_bits = br_bits
+	if track_diff and _height_snap.size() == IsleTileMapScript.CELL_COUNT:
+		var h_sn := _height_snap
+		var si2 := 0
+		for cz in range(z0, z1):
+			var ci: int = cz * w + x0
+			var ci_end: int = cz * w + x1
+			while ci < ci_end:
+				if not topo_changed:
+					if w_bits[ci] != _rect_prev_w[si2] or br_bits[ci] != _rect_prev_br[si2] or h_sn[ci] != h_arr[ci]:
+						topo_changed = true
+				h_sn[ci] = h_arr[ci]
+				si2 += 1
+				ci += 1
+		_height_snap = h_sn
+	return topo_changed
 
 
 func _fill_cost_rect(x0: int, z0: int, x1: int, z1: int) -> void:
@@ -443,10 +486,12 @@ func rebuild_all() -> float:
 		_flower_bits.fill(0)
 		_rebuild_ramp_bits()
 		return 0.0
-	_fill_walkable_rect(0, 0, IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
+	_fill_walkable_rect(0, 0, IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT, false)
+	_height_snap = tile_map.height_arr.duplicate()
 	_rebuild_ramp_bits()
 	_fill_cost_rect(0, 0, IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
 	_comp_valid = [false, false, false, false]
+	_last_patch_topo_changed = true
 	_dirty_acres.clear()
 	_built_reset_epoch = tile_map.reset_epoch
 	_built_ramp_revision = tile_map.ramp_revision
@@ -516,12 +561,16 @@ func _ensure_synced() -> void:
 			_built_ramp_revision = tile_map.ramp_revision
 			_comp_valid = [false, false, false, false]
 		if dirty_count > 0:
+			var any_topo := false
 			for az in range(IsleTileMapScript.ACRES_Z):
 				for ax in range(IsleTileMapScript.ACRES_X):
 					var idx_a := az * IsleTileMapScript.ACRES_X + ax
 					if map_revs[idx_a] != _synced_acre_revs[idx_a]:
 						patch_acre(ax, az, false)
-			_comp_valid = [false, false, false, false]
+						if _last_patch_topo_changed:
+							any_topo = true
+			if any_topo:
+				_comp_valid = [false, false, false, false]
 		_built_nav_revision = tile_map.nav_revision
 
 	if _built_sem_revision != tile_map.semantic_revision:
@@ -557,12 +606,16 @@ func patch_acre(ax: int, az: int, advance_revision: bool = true) -> float:
 	var z0 := maxi(0, az * IsleTileMapScript.ACRE_SIZE - 1)
 	var x1 := mini(IsleTileMapScript.WIDTH, (ax + 1) * IsleTileMapScript.ACRE_SIZE + 1)
 	var z1 := mini(IsleTileMapScript.HEIGHT, (az + 1) * IsleTileMapScript.ACRE_SIZE + 1)
-	_fill_walkable_rect(x0, z0, x1, z1)
+	var topo_changed := _fill_walkable_rect(x0, z0, x1, z1, true)
+	var ramp_changed := false
 	if advance_revision and _built_ramp_revision != tile_map.ramp_revision:
 		_rebuild_ramp_bits()
 		_built_ramp_revision = tile_map.ramp_revision
+		ramp_changed = true
 	_fill_cost_rect(x0, z0, x1, z1)
-	_comp_valid = [false, false, false, false]
+	_last_patch_topo_changed = topo_changed or ramp_changed
+	if _last_patch_topo_changed:
+		_comp_valid = [false, false, false, false]
 	_dirty_acres.erase(Vector2i(ax, az))
 	var idx_a := az * IsleTileMapScript.ACRES_X + ax
 	if tile_map._acre_nav_revs.size() == total_acres:
@@ -895,6 +948,17 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 		_bfs_queue.resize(n)
 	var w_bits := _walkable_bits
 	var h_arr := tile_map.height_arr
+	var g_arr := tile_map.ground_arr
+	var br_bits := _bridge_bits
+	var r_bits := _ramp_bits
+	var has_ramps := _has_any_ramps
+	var vox_surfs := tile_map._voxel_surface_by_idx
+	var rt_surfs := tile_map._rooftop_surface_by_idx
+	var has_vox := not vox_surfs.is_empty()
+	var has_rt := not rt_surfs.is_empty()
+	var has_br := not tile_map._bridge_cells.is_empty()
+	var no_special := (not has_ramps) and (not has_vox) and (not has_rt) and (not has_br)
+	var q_buf := _bfs_queue
 	var cid: int = 0
 	for s_idx in n:
 		if w_bits[s_idx] != 1 or comp[s_idx] != 0:
@@ -903,14 +967,21 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 		comp[s_idx] = cid
 		var q_head: int = 0
 		var q_tail: int = 1
-		_bfs_queue[0] = s_idx
+		q_buf[0] = s_idx
 		while q_head < q_tail:
-			if budget != null and q_head % 128 == 0 and not await budget.checkpoint():
+			if budget != null and (q_head & 127) == 0 and not await budget.checkpoint():
 				return
-			var cur_idx: int = _bfs_queue[q_head]
+			var cur_idx: int = q_buf[q_head]
 			q_head += 1
 			var cz: int = cur_idx / w
 			var cx: int = cur_idx - cz * w
+			var cur_h: int = h_arr[cur_idx]
+			var cur_plain: bool = no_special or (
+				br_bits[cur_idx] == 0
+				and (not has_ramps or r_bits[cur_idx] == RAMP_NONE)
+				and (not has_vox or not vox_surfs.has(cur_idx))
+				and (not has_rt or not rt_surfs.has(cur_idx))
+			)
 			for dir_i in 4:
 				var dx: int = 1 if dir_i == 0 else (-1 if dir_i == 1 else 0)
 				var dz: int = 1 if dir_i == 2 else (-1 if dir_i == 3 else 0)
@@ -920,33 +991,43 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 					continue
 				var n_idx: int = nz * w + nx
 				if w_bits[n_idx] == 1:
-					if comp[n_idx] == 0 and _can_step_fast_idx(cur_idx, n_idx, dx, dz, h_arr, allow_ladder) >= 0:
-						comp[n_idx] = cid
-						_bfs_queue[q_tail] = n_idx
-						q_tail += 1
-				elif allow_vault:
-					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(cur_idx) and not tile_map._rooftop_surface_by_idx.has(cur_idx):
-
-						if tile_map.is_vault_water(cx + dx, cz + dz):
-							var cur_h: int = h_arr[cur_idx]
-							for span: int in [2, 3, 4, 5]:
-								var lx: int = cx + dx * span
-								var lz: int = cz + dz * span
-								if lx < 0 or lx >= w or lz < 0 or lz >= h:
-									break
-								var l_idx: int = lz * w + lx
-								if w_bits[l_idx] == 0:
-
-									if tile_map.is_vault_water(lx, lz):
-										continue
-									break
-								var lh: int = h_arr[l_idx]
-								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(l_idx) and not tile_map._rooftop_surface_by_idx.has(l_idx) and cur_h <= 1 and lh <= 1:
-									if comp[l_idx] == 0:
-										comp[l_idx] = cid
-										_bfs_queue[q_tail] = l_idx
-										q_tail += 1
+					if comp[n_idx] == 0:
+						var can_step := false
+						if cur_plain and (no_special or (
+							br_bits[n_idx] == 0
+							and (not has_ramps or r_bits[n_idx] == RAMP_NONE)
+							and (not has_vox or not vox_surfs.has(n_idx))
+							and (not has_rt or not rt_surfs.has(n_idx))
+						)):
+							var nh: int = h_arr[n_idx]
+							can_step = (cur_h == nh) or (cur_h <= 1 and nh <= 1) or (allow_ladder and absi(nh - cur_h) == 1)
+						else:
+							can_step = _can_step_fast_idx(cur_idx, n_idx, dx, dz, h_arr, allow_ladder) >= 0
+						if can_step:
+							comp[n_idx] = cid
+							q_buf[q_tail] = n_idx
+							q_tail += 1
+				elif allow_vault and cur_plain and cur_h <= 1:
+					var g_v: int = g_arr[n_idx]
+					if (g_v == 4 or g_v == 5 or g_v == 0) and br_bits[n_idx] == 0 and not tile_map.in_airport_channel(nx, nz):
+						for span: int in [2, 3, 4, 5]:
+							var lx: int = cx + dx * span
+							var lz: int = cz + dz * span
+							if lx < 0 or lx >= w or lz < 0 or lz >= h:
 								break
+							var l_idx: int = lz * w + lx
+							if w_bits[l_idx] == 0:
+								var g_l: int = g_arr[l_idx]
+								if (g_l == 4 or g_l == 5 or g_l == 0) and br_bits[l_idx] == 0 and not tile_map.in_airport_channel(lx, lz):
+									continue
+								break
+							var lh: int = h_arr[l_idx]
+							if lh <= 1 and br_bits[l_idx] == 0 and (not has_ramps or r_bits[l_idx] == RAMP_NONE) and (not has_vox or not vox_surfs.has(l_idx)) and (not has_rt or not rt_surfs.has(l_idx)):
+								if comp[l_idx] == 0:
+									comp[l_idx] = cid
+									q_buf[q_tail] = l_idx
+									q_tail += 1
+							break
 	_comp_tables[mode_idx] = comp
 	_comp_valid[mode_idx] = true
 
@@ -1023,6 +1104,12 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 	_heap_push(0.0, push_seq, start_idx)
 	push_seq += 1
 
+	var no_ramps: bool = not _has_any_ramps
+	var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
+	var has_rooftop: bool = not tile_map._rooftop_surface_by_idx.is_empty()
+	var has_bridges: bool = not tile_map._bridge_cells.is_empty()
+	var no_special: bool = no_ramps and not has_vox_surf and not has_rooftop and not has_bridges
+
 	var expansions := 0
 	while _heap_size > 0 and expansions < max_expansions:
 		var cur_idx := _heap_pop_cell()
@@ -1039,11 +1126,6 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 		var cur_g: float = _g_buf[cur_idx]
 		var cur_w_cost: float = c_buf[cur_idx]
 		var cur_h_c: int = h_arr[cur_idx]
-		var no_ramps: bool = not _has_any_ramps
-		var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
-		var has_rooftop: bool = not tile_map._rooftop_surface_by_idx.is_empty()
-		var has_bridges: bool = not tile_map._bridge_cells.is_empty()
-		var no_special: bool = no_ramps and not has_vox_surf and not has_rooftop and not has_bridges
 
 		# 4 cardinal neighbors: (+1,0), (-1,0), (0,+1), (0,-1)
 		for dir_i in 4:
@@ -1227,6 +1309,12 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 	_heap_push(0.0, push_seq, start_idx)
 	push_seq += 1
 
+	var no_ramps: bool = not _has_any_ramps
+	var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
+	var has_rooftop: bool = not tile_map._rooftop_surface_by_idx.is_empty()
+	var has_bridges: bool = not tile_map._bridge_cells.is_empty()
+	var no_special: bool = no_ramps and not has_vox_surf and not has_rooftop and not has_bridges
+
 	var best_goal_idx: int = -1
 	var best_total_score: float = INF
 	var expansions := 0
@@ -1254,11 +1342,6 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 		var cx: int = cur_idx - cz * w
 		var cur_w_cost: float = c_buf[cur_idx]
 		var cur_h_c: int = h_arr[cur_idx]
-		var no_ramps: bool = not _has_any_ramps
-		var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
-		var has_rooftop: bool = not tile_map._rooftop_surface_by_idx.is_empty()
-		var has_bridges: bool = not tile_map._bridge_cells.is_empty()
-		var no_special: bool = no_ramps and not has_vox_surf and not has_rooftop and not has_bridges
 
 		for dir_i in 4:
 			var dx := 1 if dir_i == 0 else (-1 if dir_i == 1 else 0)

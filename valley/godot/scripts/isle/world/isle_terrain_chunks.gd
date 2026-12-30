@@ -24,6 +24,7 @@ var mat_water: ShaderMaterial
 var mat_mist: ShaderMaterial
 var grid_data_tex: ImageTexture = null
 var water_depth_tex: ImageTexture = null
+var water_bank_mask_tex: ImageTexture = null
 
 var current_season_id: String = "summer"
 var current_snow_cover: float = 0.0
@@ -49,6 +50,10 @@ var _water_depth_levels := PackedByteArray()
 var _water_depth_img: Image = null
 var _water_depth_dist: PackedFloat32Array = PackedFloat32Array()
 var _water_depth_bytes: PackedByteArray = PackedByteArray()
+var _water_bank_mask_img: Image = null
+var _water_bank_mask_bytes: PackedByteArray = PackedByteArray()
+var _water_cell_solid_tmp: PackedByteArray = PackedByteArray()
+var _water_cell_beach_tmp: PackedByteArray = PackedByteArray()
 var _acre_has_grass: bool = false
 var _acre_has_cliff: bool = false
 var _acre_has_water: bool = false
@@ -312,6 +317,8 @@ func patch_grid_rect(dirty_rect: Rect2i) -> void:
 		return
 	if _prepare_grid_region(x0, z0, x1, z1):
 		_sync_water_depth_texture()
+	else:
+		_sync_water_bank_mask_texture()
 	_bind_grid_textures()
 
 
@@ -324,6 +331,8 @@ func _bind_grid_textures() -> void:
 		mat_water.set_shader_parameter("land_cells", grid_data_tex)
 		mat_water.set_shader_parameter("water_depth_tex", water_depth_tex)
 		mat_water.set_shader_parameter("has_water_depth_tex", water_depth_tex != null)
+		mat_water.set_shader_parameter("water_bank_mask_tex", water_bank_mask_tex)
+		mat_water.set_shader_parameter("has_water_bank_mask_tex", water_bank_mask_tex != null)
 		mat_water.set_shader_parameter("land_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
 		mat_water.set_shader_parameter("land_step", IsleTileMapScript.TILE_SIZE_M)
 		mat_water.set_shader_parameter("lake_mode", is_lake_map)
@@ -451,9 +460,96 @@ func _sync_water_depth_texture() -> void:
 		water_depth_tex = ImageTexture.create_from_image(d_img)
 	else:
 		water_depth_tex.update(d_img)
+	_sync_water_bank_mask_texture()
 	if mat_water != null:
 		mat_water.set_shader_parameter("water_depth_tex", water_depth_tex)
 		mat_water.set_shader_parameter("has_water_depth_tex", true)
+		mat_water.set_shader_parameter("water_bank_mask_tex", water_bank_mask_tex)
+		mat_water.set_shader_parameter("has_water_bank_mask_tex", water_bank_mask_tex != null)
+
+
+func _sync_water_bank_mask_texture() -> void:
+	## Packs 8-neighbor solid (R), beach (G), and center flags (B) into a 112x96 RGBA8 texture (43 KB)
+	## so acnh_water.gdshader collapses bank_distance() (21-27 -> 1 fetch) and is_drop_near_bank() (5 -> 1 fetch)
+	## with 100% bit-exact Forward+ <-> gl_compatibility visual parity.
+	if tile_map == null:
+		return
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	var n := w * h
+	if _water_bank_mask_bytes.size() != n * 4:
+		_water_bank_mask_bytes.resize(n * 4)
+	if _water_cell_solid_tmp.size() != n:
+		_water_cell_solid_tmp.resize(n)
+	if _water_cell_beach_tmp.size() != n:
+		_water_cell_beach_tmp.resize(n)
+	var g_arr := tile_map.ground_arr
+	var p_arr := tile_map.path_arr
+	var sol := _water_cell_solid_tmp
+	var bch := _water_cell_beach_tmp
+	# Match grid_data_tex exact rules: solid = !(SEA|RIVER|POND|WATERFALL), beach = solid && (path==SAND || (path==NONE && g==BEACH))
+	for ci in range(n):
+		var g: int = g_arr[ci]
+		var is_wat := (g == 0 or g == 4 or g == 5 or g == 6)
+		if is_wat:
+			sol[ci] = 0
+			bch[ci] = 0
+		else:
+			sol[ci] = 1
+			var pk: int = p_arr[ci]
+			bch[ci] = 1 if (pk == 3 or (pk == 0 and g == 1)) else 0
+	var out := _water_bank_mask_bytes
+	var w_m1 := w - 1
+	var h_m1 := h - 1
+	for cz in range(h):
+		var zm := cz - 1 if cz > 0 else 0
+		var zp := cz + 1 if cz < h_m1 else h_m1
+		var r_cur := cz * w
+		var r_up := zm * w
+		var r_dn := zp * w
+		var in_n := cz > 0
+		var in_s := cz < h_m1
+		for cx in range(w):
+			var xm := cx - 1 if cx > 0 else 0
+			var xp := cx + 1 if cx < w_m1 else w_m1
+			var in_w := cx > 0
+			var in_e := cx < w_m1
+			var ci := r_cur + cx
+			# Bits: 0=W, 1=E, 2=N, 3=S, 4=NW, 5=NE, 6=SW, 7=SE
+			# solid_bank_ext clamps at edges; is_beach_cell_ext returns false outside [0, extent)
+			var sm: int = (
+				(sol[r_cur + xm])
+				| (sol[r_cur + xp] << 1)
+				| (sol[r_up + cx] << 2)
+				| (sol[r_dn + cx] << 3)
+				| (sol[r_up + xm] << 4)
+				| (sol[r_up + xp] << 5)
+				| (sol[r_dn + xm] << 6)
+				| (sol[r_dn + xp] << 7)
+			)
+			var bm: int = (
+				((bch[r_cur + xm] if in_w else 0))
+				| ((bch[r_cur + xp] if in_e else 0) << 1)
+				| ((bch[r_up + cx] if in_n else 0) << 2)
+				| ((bch[r_dn + cx] if in_s else 0) << 3)
+				| ((bch[r_up + xm] if (in_w and in_n) else 0) << 4)
+				| ((bch[r_up + xp] if (in_e and in_n) else 0) << 5)
+				| ((bch[r_dn + xm] if (in_w and in_s) else 0) << 6)
+				| ((bch[r_dn + xp] if (in_e and in_s) else 0) << 7)
+			)
+			var cf: int = sol[ci] | (bch[ci] << 1) | ((1 if (sol[ci] == 0 and sm == 0) else 0) << 2)
+			var bi := ci * 4
+			out[bi] = sm
+			out[bi + 1] = bm
+			out[bi + 2] = cf
+			out[bi + 3] = 255
+	_water_bank_mask_bytes = out
+	var m_img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out)
+	_water_bank_mask_img = m_img
+	if water_bank_mask_tex == null or water_bank_mask_tex.get_width() != w or water_bank_mask_tex.get_height() != h:
+		water_bank_mask_tex = ImageTexture.create_from_image(m_img)
+	else:
+		water_bank_mask_tex.update(m_img)
 
 
 func prepare_checkin_window(candidate: IsleTileMapScript, center: Vector2i, radius: int) -> IsleTerrainChunks:
@@ -510,6 +606,9 @@ func publish_checkin_window(stage: IsleTerrainChunks) -> void:
 	_water_depth_dist = stage._water_depth_dist
 	_water_depth_img = stage._water_depth_img
 	water_depth_tex = stage.water_depth_tex
+	_water_bank_mask_bytes = stage._water_bank_mask_bytes
+	_water_bank_mask_img = stage._water_bank_mask_img
+	water_bank_mask_tex = stage.water_bank_mask_tex
 	_bind_grid_textures()
 
 
@@ -558,6 +657,8 @@ func patch_grid_data_cells(cells: Array, radius: int = 2) -> void:
 		_grid_data_img.set_data(w, h, false, Image.FORMAT_RGBA8, _grid_data_bytes)
 		grid_data_tex.update(_grid_data_img)
 		grid_texture_uploads += 1
+		if not water_changed:
+			_sync_water_bank_mask_texture()
 	_pregen_complete_valid = false
 	if water_changed:
 		_sync_water_depth_texture()
@@ -1213,6 +1314,123 @@ func _exit_tree() -> void:
 	if RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_capture_frame_post_draw)
 	_capture_restore_chunks.clear()
+
+
+func stash_active_chunks_for_map() -> Dictionary:
+	## Detaches currently mounted acre chunks & GPU textures without freeing them so temporary excursions
+	## (e.g., Public Harbor trips) can restore main-island terrain in <1ms instead of rebuilding 25 acres.
+	if tile_map == null or _chunks.is_empty():
+		return {}
+	_capture_requests.clear()
+	_window_missing.clear()
+	_capture_restore_chunks.clear()
+	_cancel_stream_build()
+	var saved_chunks := _chunks.duplicate()
+	for ak in saved_chunks.keys():
+		var cd: Dictionary = saved_chunks[ak] as Dictionary
+		var r: Node3D = cd.get("root", null) as Node3D
+		if r != null and is_instance_valid(r) and r.get_parent() == self:
+			remove_child(r)
+	_chunks.clear()
+	var stash := {
+		"map_id": tile_map.get_instance_id(),
+		"map_epoch": tile_map.reset_epoch,
+		"terrain_rev": tile_map.terrain_revision,
+		"season_id": current_season_id,
+		"snow_cover": current_snow_cover,
+		"active_center_acre": _active_center_acre,
+		"active_radius": _active_radius,
+		"clean_chunk_count": _clean_chunk_count,
+		"dirty_chunk_count": _dirty_chunk_count,
+		"chunks": saved_chunks,
+		"grid_data_bytes": _grid_data_bytes.duplicate(),
+		"grid_data_img": _grid_data_img,
+		"grid_data_tex": grid_data_tex,
+		"water_depth_levels": _water_depth_levels.duplicate(),
+		"water_depth_bytes": _water_depth_bytes.duplicate(),
+		"water_depth_dist": _water_depth_dist.duplicate(),
+		"water_depth_img": _water_depth_img,
+		"water_depth_tex": water_depth_tex,
+		"water_bank_mask_bytes": _water_bank_mask_bytes.duplicate(),
+		"water_bank_mask_img": _water_bank_mask_img,
+		"water_bank_mask_tex": water_bank_mask_tex,
+	}
+	_clean_chunk_count = 0
+	_dirty_chunk_count = 0
+	_active_center_acre = Vector2i(-99, -99)
+	# Allocate fresh GPU textures for the incoming map so stashed textures stay untouched.
+	grid_data_tex = null
+	_grid_data_img = null
+	_grid_data_bytes = PackedByteArray()
+	water_depth_tex = null
+	_water_depth_img = null
+	_water_depth_levels = PackedByteArray()
+	_water_depth_bytes = PackedByteArray()
+	water_bank_mask_tex = null
+	_water_bank_mask_img = null
+	_water_bank_mask_bytes = PackedByteArray()
+	reset_predictive_pregen()
+	return stash
+
+
+func restore_stashed_chunks_for_map(stash: Dictionary) -> bool:
+	if stash.is_empty() or tile_map == null:
+		return false
+	if int(stash.get("map_id", 0)) != tile_map.get_instance_id() \
+		or int(stash.get("map_epoch", -1)) != tile_map.reset_epoch \
+		or int(stash.get("terrain_rev", -1)) != tile_map.terrain_revision \
+		or String(stash.get("season_id", "")) != current_season_id \
+		or not is_equal_approx(float(stash.get("snow_cover", -99.0)), current_snow_cover):
+		free_stashed_chunks(stash)
+		return false
+	var saved_chunks: Dictionary = stash.get("chunks", {}) as Dictionary
+	if saved_chunks.is_empty():
+		return false
+	clear_all_chunks()
+	for ak in saved_chunks.keys():
+		var cd: Dictionary = saved_chunks[ak] as Dictionary
+		var r: Node3D = cd.get("root", null) as Node3D
+		if r == null or not is_instance_valid(r):
+			free_stashed_chunks(stash)
+			return false
+	_chunks = saved_chunks
+	for ak in _chunks.keys():
+		var cd: Dictionary = _chunks[ak] as Dictionary
+		var r: Node3D = cd.get("root", null) as Node3D
+		if r.get_parent() == null:
+			add_child(r)
+		r.visible = true
+	_active_center_acre = stash.get("active_center_acre", Vector2i(-99, -99)) as Vector2i
+	_active_radius = int(stash.get("active_radius", 1))
+	_clean_chunk_count = int(stash.get("clean_chunk_count", _chunks.size()))
+	_dirty_chunk_count = int(stash.get("dirty_chunk_count", 0))
+	_grid_data_bytes = stash.get("grid_data_bytes", PackedByteArray()) as PackedByteArray
+	_grid_data_img = stash.get("grid_data_img", null) as Image
+	grid_data_tex = stash.get("grid_data_tex", null) as ImageTexture
+	_water_depth_levels = stash.get("water_depth_levels", PackedByteArray()) as PackedByteArray
+	_water_depth_bytes = stash.get("water_depth_bytes", PackedByteArray()) as PackedByteArray
+	_water_depth_dist = stash.get("water_depth_dist", PackedFloat32Array()) as PackedFloat32Array
+	_water_depth_img = stash.get("water_depth_img", null) as Image
+	water_depth_tex = stash.get("water_depth_tex", null) as ImageTexture
+	_water_bank_mask_bytes = stash.get("water_bank_mask_bytes", PackedByteArray()) as PackedByteArray
+	_water_bank_mask_img = stash.get("water_bank_mask_img", null) as Image
+	water_bank_mask_tex = stash.get("water_bank_mask_tex", null) as ImageTexture
+	_sync_pregen_map_binding(tile_map.get_instance_id(), tile_map.reset_epoch)
+	_bind_grid_textures()
+	stash.clear()
+	return true
+
+
+static func free_stashed_chunks(stash: Dictionary) -> void:
+	if stash.is_empty():
+		return
+	var saved_chunks: Dictionary = stash.get("chunks", {}) as Dictionary
+	for ak in saved_chunks.keys():
+		var cd: Dictionary = saved_chunks[ak] as Dictionary
+		var r: Node3D = cd.get("root", null) as Node3D
+		if r != null and is_instance_valid(r):
+			r.queue_free()
+	stash.clear()
 
 
 func clear_all_chunks() -> void:

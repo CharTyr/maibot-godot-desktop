@@ -268,7 +268,35 @@ static func _south_coast_z(cx: int) -> int:
 	return clampi(int(round(lerpf(raw_z, 75.0, pier_blend * 0.92))), 71, 77)
 
 
+static var _cached_harbor_state: Dictionary = {}
+static var _cached_harbor_db_sig: String = ""
+
+
+static func clear_harbor_map_cache() -> void:
+	_cached_harbor_state.clear()
+	_cached_harbor_db_sig = ""
+
+
 static func generate_harbor_map(db: Variant = null) -> Dictionary:
+	var db_sig := "none"
+	if db != null and db.has_method("get_item"):
+		var items_v: Variant = db.get("items")
+		db_sig = "db:%d" % ((items_v as Dictionary).size() if items_v is Dictionary else -1)
+	if not _cached_harbor_state.is_empty() and _cached_harbor_db_sig == db_sig:
+		var tm_cached := IsleTileMapScript.new()
+		tm_cached.import_state(_cached_harbor_state)
+		return {
+			"tile_map": tm_cached,
+			"archetype_id": "harbor_bay",
+			"name": HARBOR_DISPLAY_NAME,
+			"spawn_cell": SPAWN_CELL,
+			"attendant_cell": ATTENDANT_CELL,
+			"plaza_origin": PLAZA_ORIGIN,
+			"pier_origin": PIER_ORIGIN,
+			"corners": SCENIC_CORNERS.duplicate(true),
+			"no_place_rules": export_no_place_rules_dict(),
+		}
+
 	var tm := IsleTileMapScript.new()
 	tm.clear()
 	tm.begin_bulk_edit()
@@ -512,6 +540,8 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 		"no_place_rules": export_no_place_rules_dict(),
 	}
 	tm.end_bulk_edit()
+	_cached_harbor_state = tm.export_state()
+	_cached_harbor_db_sig = db_sig
 
 	return {
 		"tile_map": tm,

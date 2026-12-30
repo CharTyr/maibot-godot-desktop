@@ -146,6 +146,8 @@ uniform float fillet_cut_m = 0.72;
 uniform sampler2D land_cells : filter_nearest, repeat_disable;
 uniform sampler2D water_depth_tex : filter_linear, repeat_disable;
 uniform bool has_water_depth_tex = false;
+uniform sampler2D water_bank_mask_tex : filter_nearest, repeat_disable;
+uniform bool has_water_bank_mask_tex = false;
 uniform vec2 land_origin;
 uniform float land_step = 2.0;
 uniform float land_surf_step = 28.0;
@@ -173,6 +175,20 @@ bool is_beach_cell_ext(ivec2 cell, ivec2 extent) {
 bool is_drop_near_bank(vec2 xz, ivec2 extent) {
 	vec2 grid = (xz - land_origin) / land_step;
 	ivec2 c = ivec2(floor(grid));
+	if (has_water_bank_mask_tex) {
+		ivec2 cc = clamp(c, ivec2(0), max(extent - ivec2(1), ivec2(0)));
+		vec4 mk = texelFetch(water_bank_mask_tex, cc, 0);
+		int cf = int(round(mk.b * 255.0));
+		if ((cf & 1) != 0) return true;
+		int sm = int(round(mk.r * 255.0));
+		if (sm == 0) return false;
+		vec2 f = fract(grid);
+		if (f.x < 0.14 && (sm & 1) != 0) return true;
+		if (f.x > 0.86 && (sm & 2) != 0) return true;
+		if (f.y < 0.14 && (sm & 4) != 0) return true;
+		if (f.y > 0.86 && (sm & 8) != 0) return true;
+		return false;
+	}
 	if (solid_bank_ext(c, extent)) return true;
 	vec2 f = fract(grid);
 	if (f.x < 0.14 && solid_bank_ext(c + ivec2(-1, 0), extent)) return true;
@@ -344,6 +360,165 @@ float bank_distance(vec2 xz, ivec2 extent) {
 	return min_d * step_px;
 }
 
+float bank_distance_fast(vec2 xz, ivec2 extent, out bool out_in_beach) {
+	// 1-fetch coastal bank distance via packed 112x96 RGBA8 water_bank_mask_tex (bit-exact parity with 21-27 fetch path).
+	vec2 grid = (xz - land_origin) / land_step;
+	float step_px = land_step * 16.0;
+	ivec2 c = ivec2(floor(grid));
+	bool c_in = !any(lessThan(c, ivec2(0))) && !any(greaterThanEqual(c, extent));
+	if (!c_in) {
+		out_in_beach = false;
+		if (c.x < -1 || c.y < -1 || c.x > extent.x || c.y > extent.y) {
+			return step_px;
+		}
+		return bank_distance(xz, extent);
+	}
+	vec4 mk = texelFetch(water_bank_mask_tex, c, 0);
+	int sm = int(round(mk.r * 255.0));
+	int bm = int(round(mk.g * 255.0));
+	int cf = int(round(mk.b * 255.0));
+	bool c_solid = (cf & 1) != 0;
+	out_in_beach = (cf & 2) != 0;
+	if ((cf & 4) != 0) {
+		return step_px;
+	}
+	vec2 f = fract(grid) - 0.5;
+	float c_u = clamp(chamfer_cut_m / max(land_step, 0.001), 0.0, 0.49);
+	float f_u = clamp(fillet_cut_m / max(land_step, 0.001), 0.0, 0.49);
+	bool sol_w = (sm & 1) != 0;
+	bool sol_e = (sm & 2) != 0;
+	bool sol_n = (sm & 4) != 0;
+	bool sol_s = (sm & 8) != 0;
+	bool sol_nw = (sm & 16) != 0;
+	bool sol_ne = (sm & 32) != 0;
+	bool sol_sw = (sm & 64) != 0;
+	bool sol_se = (sm & 128) != 0;
+
+	if (c_solid) {
+		if (out_in_beach) {
+			float dx_w = (!sol_w) ? (0.5 + f.x) : 2.0;
+			float dx_e = (!sol_e) ? (0.5 - f.x) : 2.0;
+			float dz_n = (!sol_n) ? (0.5 + f.y) : 2.0;
+			float dz_s = (!sol_s) ? (0.5 - f.y) : 2.0;
+			float in_beach_d = smin_surf(min(dx_w, dx_e), min(dz_n, dz_s), 0.36);
+			if (!sol_nw) in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 + f.y)));
+			if (!sol_ne) in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 + f.y)));
+			if (!sol_sw) in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 - f.y)));
+			if (!sol_se) in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 - f.y)));
+			if (in_beach_d < 1.9) {
+				return -max(in_beach_d, 0.0) * step_px;
+			}
+		}
+		if (chamfer_banks) {
+			float d_ch = max(0.0, ((abs(f.x) + abs(f.y)) - (1.0 - c_u)) * 0.70710678);
+			return d_ch * step_px;
+		}
+		return 0.0;
+	}
+
+	bool b_w = (bm & 1) != 0;
+	bool b_e = (bm & 2) != 0;
+	bool b_n = (bm & 4) != 0;
+	bool b_s = (bm & 8) != 0;
+	float min_d = 1.0;
+
+	// 4 cardinal neighbors (all chamfer-corner tests resolve strictly inside the 8-bit solid mask sm!)
+	if (sol_w) {
+		vec2 aq = vec2(f.x + 1.0, abs(f.y));
+		float bd = f.x + 0.5;
+		if (chamfer_banks && !b_w && !((f.y >= 0.0) ? sol_sw : sol_nw)) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	if (sol_e) {
+		vec2 aq = vec2(1.0 - f.x, abs(f.y));
+		float bd = 0.5 - f.x;
+		if (chamfer_banks && !b_e && !((f.y >= 0.0) ? sol_se : sol_ne)) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	if (sol_n) {
+		vec2 aq = vec2(abs(f.x), f.y + 1.0);
+		float bd = f.y + 0.5;
+		if (chamfer_banks && !b_n && !((f.x >= 0.0) ? sol_ne : sol_nw)) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	if (sol_s) {
+		vec2 aq = vec2(abs(f.x), 1.0 - f.y);
+		float bd = 0.5 - f.y;
+		if (chamfer_banks && !b_s && !((f.x >= 0.0) ? sol_se : sol_sw)) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	// 4 diagonal neighbors
+	if (sol_nw) {
+		vec2 aq = vec2(f.x + 1.0, f.y + 1.0);
+		float bd = length(vec2(f.x + 0.5, f.y + 0.5));
+		if (chamfer_banks && ((bm & 16) == 0) && !sol_n && !sol_w) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	if (sol_ne) {
+		vec2 aq = vec2(1.0 - f.x, f.y + 1.0);
+		float bd = length(vec2(0.5 - f.x, f.y + 0.5));
+		if (chamfer_banks && ((bm & 32) == 0) && !sol_n && !sol_e) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	if (sol_sw) {
+		vec2 aq = vec2(f.x + 1.0, 1.0 - f.y);
+		float bd = length(vec2(f.x + 0.5, 0.5 - f.y));
+		if (chamfer_banks && ((bm & 64) == 0) && !sol_s && !sol_w) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+	if (sol_se) {
+		vec2 aq = vec2(1.0 - f.x, 1.0 - f.y);
+		float bd = length(vec2(0.5 - f.x, 0.5 - f.y));
+		if (chamfer_banks && ((bm & 128) == 0) && !sol_s && !sol_e) bd = _dist_to_chamfered_quad(aq, c_u);
+		min_d = min(min_d, bd);
+	}
+
+	if (chamfer_banks) {
+		float d_w = 0.5 + f.x;
+		float d_e = 0.5 - f.x;
+		float d_n = 0.5 + f.y;
+		float d_s = 0.5 - f.y;
+		if ((b_w || b_e) && (b_n || b_s)) {
+			float bx = min(b_w ? d_w : 2.0, b_e ? d_e : 2.0);
+			float bz = min(b_n ? d_n : 2.0, b_s ? d_s : 2.0);
+			min_d = min(min_d, max(0.0, smin_surf(bx, bz, 0.42)));
+		}
+		bool s_w = sol_w && !b_w;
+		bool s_e = sol_e && !b_e;
+		bool s_n = sol_n && !b_n;
+		bool s_s = sol_s && !b_s;
+		if (s_n && s_w) {
+			if (d_w + d_n <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_w - d_n + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_w, d_n) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+		if (s_n && s_e) {
+			if (d_e + d_n <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_e - d_n + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_e, d_n) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+		if (s_s && s_e) {
+			if (d_e + d_s <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_e - d_s + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_e, d_s) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+		if (s_s && s_w) {
+			if (d_w + d_s <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_w - d_s + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_w, d_s) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+	}
+	return min_d * step_px;
+}
+
 vec2 evalWaterRainRipples(vec2 world_xz, float rain_amt, float shore_px, float t_sec, ivec2 extent) {
 	if (rain_amt <= 0.004 || shore_px <= 0.85) {
 		return vec2(0.0);
@@ -490,12 +665,18 @@ void fragment() {
 		vec2 q_xz = wp / vec2(16.0, 8.0);
 		float bayer = bayer2x2_norm(ivec2(floor(wp)));
 		vec2 grid_pos = (q_xz - land_origin) / land_step;
-		bool in_beach_tile = is_beach_cell_ext(ivec2(floor(grid_pos)), land_ext);
 		float coastWavePx = is_ocean_surf
 			? (sin(q_xz.x * 0.44 + q_xz.y * 0.32) * 1.15 + sin(q_xz.x * 1.05 - q_xz.y * 0.80 + 1.5) * 0.45)
 			: ((sin(q_xz.x * 0.36 - q_xz.y * 0.29 + 0.5) * 0.30 + cos(q_xz.x * 0.22 + q_xz.y * 0.41 + 1.7) * 0.20) * 1.2);
 		vec3 swash = is_ocean_surf ? eval_beach_swash(q_xz, TIME) : vec3(0.0);
-		float rawBankPx = bank_distance(q_xz, land_ext) + coastWavePx;
+		bool in_beach_tile = false;
+		float baseBankPx = has_water_bank_mask_tex
+			? bank_distance_fast(q_xz, land_ext, in_beach_tile)
+			: bank_distance(q_xz, land_ext);
+		if (!has_water_bank_mask_tex) {
+			in_beach_tile = is_beach_cell_ext(ivec2(floor(grid_pos)), land_ext);
+		}
+		float rawBankPx = baseBankPx + coastWavePx;
 		float tideShiftPx = clamp(tide_level, -1.0, 1.0) * 2.2;
 		// On Ocean Island, shorePx advances smoothly landward with swash.x (0..+4.2px) + horizontal semidiurnal tide (±2.2px, WATER_SURFACE_Y invariant)!
 		float shorePx = is_ocean_surf
@@ -983,8 +1164,21 @@ void light() {
 #endif
 	} else {
 		float a = clamp(ATTENUATION, 0.0, 1.0);
-		float s_att = pow(max(a, 1e-5), 1.35);
-		vec3 raw_e = LIGHT_COLOR * s_att * 0.82;
-		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.95);
+		float raw_i = a * a * (3.0 - 2.0 * a);
+		float day_damp = mix(0.26, 1.0, smoothstep(0.08, 0.48, time_shade_bias));
+		float bayer = mv_bayer4x4_norm(ivec2(FRAGCOORD.xy)) * 0.085;
+		float qi = raw_i + bayer;
+		float band = 0.0;
+		if (qi > 0.56) {
+			band = 0.82;
+		} else if (qi > 0.28) {
+			band = 0.45;
+		} else if (qi > 0.12) {
+			band = 0.19;
+		}
+		if (band > 0.0) {
+			vec3 raw_e = LIGHT_COLOR * (band * 0.82 * day_damp);
+			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.95);
+		}
 	}
 }

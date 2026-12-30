@@ -186,8 +186,61 @@ static func voxel_world_center(tile_map: IsleTileMapScript, vx: int, vy: int, vz
 	return Vector3(wx, wy, wz)
 
 
+static func _is_open_below_voxel(tile_map: IsleTileMapScript, vx: int, vy: int, vz: int) -> bool:
+	if not in_bounds(vx, vy, vz):
+		return false
+	var p := get_block(tile_map, vx, vy, vz)
+	if p <= 0:
+		return true
+	var sh := (p >> 5) & 0x0F
+	return sh == SHAPE_DOOR or sh == SHAPE_BENCH
+
+
+static func _is_roof_or_ceiling_core(tile_map: IsleTileMapScript, vpos: Vector3i, base_vy: int) -> bool:
+	if not in_bounds_v(vpos) or vpos.y < base_vy + 2:
+		return false
+	var bc := voxel_to_big_cell(vpos.x, vpos.z)
+	if tile_map.has_voxel_surface(bc.x, bc.y):
+		var vs := tile_map.get_voxel_surface(bc.x, bc.y)
+		if vpos.y <= int(vs.get("top_vy", -1)):
+			return false
+	var packed := get_block(tile_map, vpos.x, vpos.y, vpos.z)
+	if packed <= 0:
+		return false
+	var mat_id := packed & 0x1F
+	var shape_id := (packed >> 5) & 0x0F
+	# Roof-tile materials (red ceramic & slate tile) at vy >= base_vy + 2 always lift with roof cutaway.
+	if mat_id == MAT_RED_TILE or mat_id == MAT_SLATE_TILE:
+		return true
+	var open_below := false
+	var max_dy := mini(3, vpos.y - base_vy)
+	for dy in range(1, max_dy + 1):
+		if _is_open_below_voxel(tile_map, vpos.x, vpos.y - dy, vpos.z):
+			open_below = true
+			break
+	if not open_below:
+		return false
+	if vpos.y >= base_vy + 3:
+		return true
+	# At vy == base_vy + 2: slabs, beams, arches & conservatory glass spanning air are pavilion/archway roofs.
+	if shape_id in [SHAPE_SLAB, SHAPE_BEAM, SHAPE_ARCH] or mat_id == MAT_GLASS:
+		return true
+	if shape_id == SHAPE_FULL:
+		var above_p := get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) if vpos.y + 1 < MAX_VY else 0
+		var above_non_roof_wall := above_p > 0 and ((above_p >> 5) & 0x0F) == SHAPE_FULL and not ((above_p & 0x1F) in [MAT_RED_TILE, MAT_SLATE_TILE])
+		if above_non_roof_wall:
+			return false
+		for dir_v in CARDINAL_DIRS:
+			var nx := vpos.x + dir_v.x
+			var nz := vpos.z + dir_v.y
+			if in_bounds(nx, vpos.y, nz) and get_block(tile_map, nx, vpos.y, nz) > 0 and _is_open_below_voxel(tile_map, nx, vpos.y - 1, nz):
+				return true
+	return false
+
+
 static func is_upper_cutaway_voxel(tile_map: IsleTileMapScript, vpos: Vector3i) -> bool:
-	## Identifies ceiling/roof voxel blocks eligible for O(1) Roof Cutaway (never cuts away walkable stairs/decks!).
+	## Identifies ceiling/roof voxel blocks eligible for O(1) Roof Cutaway (never cuts away walkable stairs/decks,
+	## isolated uncovered pillars, or garden walls; lifts vy>=2 roof tiles & spanning pavilion/archway roofs).
 	if tile_map == null or not in_bounds_v(vpos):
 		return false
 	var bc := voxel_to_big_cell(vpos.x, vpos.z)
@@ -195,13 +248,28 @@ static func is_upper_cutaway_voxel(tile_map: IsleTileMapScript, vpos: Vector3i) 
 	if tile_map.has_rooftop_surface(bc.x, bc.y):
 		var rs := tile_map.get_rooftop_surface(bc.x, bc.y)
 		base_vy = 5 if int(rs.get("floors", 1)) == 1 else 9
-	if vpos.y < base_vy + 3:
+	if vpos.y < base_vy + 2:
 		return false
 	if tile_map.has_voxel_surface(bc.x, bc.y):
 		var vs := tile_map.get_voxel_surface(bc.x, bc.y)
 		if vpos.y <= int(vs.get("top_vy", -1)):
 			return false
-	return true
+	if get_block(tile_map, vpos.x, vpos.y, vpos.z) <= 0:
+		return false
+	if _is_roof_or_ceiling_core(tile_map, vpos, base_vy):
+		return true
+	# Roof/ceiling perimeter blocks resting atop walls or corner posts join cutaway ONLY when horizontally
+	# adjacent to a roof/ceiling core at the same vy (radius 1 at vy==base_vy+2, radius 2 at vy>=base_vy+3).
+	var rad := 1 if vpos.y == base_vy + 2 else 2
+	for dz in range(-rad, rad + 1):
+		for dx in range(-rad, rad + 1):
+			if dx == 0 and dz == 0:
+				continue
+			if absi(dx) + absi(dz) > rad + 1:
+				continue
+			if _is_roof_or_ceiling_core(tile_map, Vector3i(vpos.x + dx, vpos.y, vpos.z + dz), base_vy):
+				return true
+	return false
 
 
 static func pack_block(mat_id: int, shape_id: int, rot_q: int) -> int:
@@ -1533,7 +1601,7 @@ func update_roof_cutaway(focus_world_pos: Vector3, is_voxel_building: bool = fal
 		var vxz := world_to_voxel_xz(focus_world_pos.x, focus_world_pos.z)
 		var base_y := voxel_base_y(_tile_map, vxz.x, vxz.y)
 		var actor_vy := int(floorf(maxf(0.0, focus_world_pos.y - base_y)))
-		var min_roof_vy := maxi(3, actor_vy + 2)
+		var min_roof_vy := maxi(2, actor_vy + 2)
 		var found_overhead := false
 		for dz in range(-1, 2):
 			for dx in range(-1, 2):
@@ -1785,13 +1853,13 @@ func rebuild_chunk(ax: int, az: int) -> void:
 		var is_upper := is_upper_cutaway_voxel(_tile_map, vpos)
 		if is_upper:
 			has_upper_any = true
-			var res_uv := _emit_voxel_geometry(st_u_solid, st_u_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_u_glass, st_u_water)
+			var res_uv := _emit_voxel_geometry(st_u_solid, st_u_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_u_glass, st_u_water, true)
 			u_solid_verts += int(res_uv.x)
 			u_emit_verts += int(res_uv.y)
 			u_glass_verts += int(res_uv.z)
 			u_water_verts += int(res_uv.w)
 		else:
-			var res_v := _emit_voxel_geometry(st_solid, st_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_glass, st_water)
+			var res_v := _emit_voxel_geometry(st_solid, st_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_glass, st_water, false)
 			solid_verts += int(res_v.x)
 			emit_verts += int(res_v.y)
 			glass_verts += int(res_v.z)
@@ -2208,7 +2276,7 @@ static func _rot_xz(p: Vector3, rot_q: int) -> Vector3:
 		_: return p
 
 
-static func _same_elev_full_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i, dx: int, dy: int, dz: int, self_is_glass: bool = false) -> bool:
+static func _same_elev_full_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i, dx: int, dy: int, dz: int, self_is_glass: bool = false, self_is_upper: bool = false) -> bool:
 	var nx := vpos.x + dx
 	var ny := vpos.y + dy
 	var nz := vpos.z + dz
@@ -2225,10 +2293,14 @@ static func _same_elev_full_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i
 		return false
 	if absf(voxel_base_y(tile_map, vpos.x, vpos.z) - voxel_base_y(tile_map, nx, nz)) > 0.02:
 		return false
+	# Never cull a lower wall/pillar face (+Y cap or seam) against an upper cutaway roof block,
+	# so cut 1m walls remain solid capped tops instead of hollow open tubes!
+	if not self_is_upper and is_upper_cutaway_voxel(tile_map, Vector3i(nx, ny, nz)):
+		return false
 	return true
 
 
-static func _same_elev_slab_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i, dx: int, dz: int, is_upper: bool) -> bool:
+static func _same_elev_slab_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i, dx: int, dz: int, is_upper: bool, self_is_upper_cutaway: bool = false) -> bool:
 	var nx := vpos.x + dx
 	var nz := vpos.z + dz
 	if not in_bounds(nx, vpos.y, nz):
@@ -2237,6 +2309,8 @@ static func _same_elev_slab_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i
 	if nb_p <= 0:
 		return false
 	if absf(voxel_base_y(tile_map, vpos.x, vpos.z) - voxel_base_y(tile_map, nx, nz)) > 0.02:
+		return false
+	if not self_is_upper_cutaway and is_upper_cutaway_voxel(tile_map, Vector3i(nx, vpos.y, nz)):
 		return false
 	var nb_shape := (nb_p >> 5) & 0x0F
 	if nb_shape == SHAPE_FULL:
@@ -2379,7 +2453,8 @@ func _emit_voxel_geometry(
 	snaps: Dictionary,
 	do_cull: bool,
 	st_g: SurfaceTool = null,
-	st_w: SurfaceTool = null
+	st_w: SurfaceTool = null,
+	self_is_upper_cutaway: bool = false
 ) -> Vector4i:
 	var mi := get_material_info(mat_id)
 	var main_ramp := String(mi["ramp"])
@@ -2418,12 +2493,12 @@ func _emit_voxel_geometry(
 		if is_glass:
 			var gmask := 63
 			if do_cull and tile_map != null:
-				if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0, true): gmask &= ~1
-				if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0, true): gmask &= ~2
-				if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1, true): gmask &= ~4
-				if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1, true): gmask &= ~8
-				if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0, true): gmask &= ~16
-				if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0, true): gmask &= ~32
+				if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0, true, self_is_upper_cutaway): gmask &= ~1
+				if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0, true, self_is_upper_cutaway): gmask &= ~2
+				if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1, true, self_is_upper_cutaway): gmask &= ~4
+				if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1, true, self_is_upper_cutaway): gmask &= ~8
+				if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0, true, self_is_upper_cutaway): gmask &= ~16
+				if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0, true, self_is_upper_cutaway): gmask &= ~32
 			# Crisp 0.045m dark timber/iron conservatory frame mullions on outer corners & sills!
 			var fr := 0.045
 			for fx in [x0, x1 - fr]:
@@ -2461,12 +2536,12 @@ func _emit_voxel_geometry(
 		# Coplanar internal face culling mask: bit0=+Y, bit1=-Y, bit2=+Z, bit3=-Z, bit4=+X, bit5=-X
 		var fmask := 63
 		if do_cull and tile_map != null:
-			if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0, false): fmask &= ~1
-			if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0, false): fmask &= ~2
-			if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1, false): fmask &= ~4
-			if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1, false): fmask &= ~8
-			if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0, false): fmask &= ~16
-			if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0, false): fmask &= ~32
+			if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0, false, self_is_upper_cutaway): fmask &= ~1
+			if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0, false, self_is_upper_cutaway): fmask &= ~2
+			if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1, false, self_is_upper_cutaway): fmask &= ~4
+			if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1, false, self_is_upper_cutaway): fmask &= ~8
+			if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0, false, self_is_upper_cutaway): fmask &= ~16
+			if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0, false, self_is_upper_cutaway): fmask &= ~32
 		if is_plinth and vpos.y == 0:
 			# Ground-level cream plaster wall automatically gets a crisp 0.18m bluestone plinth skirt!
 			var pmask := fmask & (~1)
@@ -2496,10 +2571,10 @@ func _emit_voxel_geometry(
 		var y1 := 1.00 if is_upper else 0.50
 		var fmask := 63
 		if do_cull and tile_map != null:
-			if ext_s <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 0, 1, is_upper): fmask &= ~4
-			if ext_n <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 0, -1, is_upper): fmask &= ~8
-			if ext_e <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 1, 0, is_upper): fmask &= ~16
-			if ext_w <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, -1, 0, is_upper): fmask &= ~32
+			if ext_s <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 0, 1, is_upper, self_is_upper_cutaway): fmask &= ~4
+			if ext_n <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 0, -1, is_upper, self_is_upper_cutaway): fmask &= ~8
+			if ext_e <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 1, 0, is_upper, self_is_upper_cutaway): fmask &= ~16
+			if ext_w <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, -1, 0, is_upper, self_is_upper_cutaway): fmask &= ~32
 		if is_glass:
 			# Crystal-clear glass skylight / waterfront parapet with hollow slim 4-sided perimeter glazing frame!
 			var fr_w := 0.045
@@ -2614,7 +2689,8 @@ func _emit_voxel_geometry(
 				sv += _emit_box_raw(st_s, origin + Vector3(-0.26, -0.48, -0.26), origin + Vector3(0.26, 0.0, 0.26), pier_c["uv"], pier_c["col"], 62)
 			# Vertical pillar (0.38x1.0x0.38m) with automatic stone plinth base & decorative capital!
 			var has_below := do_cull and tile_map != null and vpos.y > 0 and get_block(tile_map, vpos.x, vpos.y - 1, vpos.z) > 0
-			var has_above := do_cull and tile_map != null and vpos.y + 1 < MAX_VY and get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) > 0
+			var above_is_cutaway := do_cull and tile_map != null and (not self_is_upper_cutaway) and vpos.y + 1 < MAX_VY and is_upper_cutaway_voxel(tile_map, Vector3i(vpos.x, vpos.y + 1, vpos.z))
+			var has_above := do_cull and tile_map != null and (not above_is_cutaway) and vpos.y + 1 < MAX_VY and get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) > 0
 			sv += _emit_box_raw(st_s, origin + Vector3(-0.19, 0.0, -0.19), origin + Vector3(0.19, 1.0, 0.19), mc["uv"], mc["col"], 63)
 			if not has_below:
 				sv += _emit_box_raw(st_s, origin + Vector3(-0.27, 0.0, -0.27), origin + Vector3(0.27, 0.16, 0.27), stone_c["uv"], stone_c["col"], 63)

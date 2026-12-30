@@ -12,6 +12,7 @@ const W = preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
 const UgcBuilder = preload("res://scripts/ugc_procedural_asset_builder.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const OutlinePostShader = preload("res://shaders/outline_post.gdshader")
 
 signal stop_clicked(stop_id: String)
 signal piece_clicked(piece_uid: String)
@@ -61,7 +62,8 @@ void vertex() {
 }
 void fragment() {
 	int row = clamp(int(UV.y * 64.0), 0, 63);
-	vec3 c = mv_srgb_lit(ramp[row].rgb);
+	// PackedColorArray uniforms are auto-linearized by Godot on Forward+ and kept sRGB on gl_compatibility.
+	vec3 c = ramp[row].rgb;
 	float grain = sin(p.z * 139.0 + p.y * 55.0 + sin(p.x * 1.3 + sin(p.z * 53.0)) * 2.4);
 	ALBEDO = max(c * (0.98 + 0.021 * grain), mv_srgb_lit(vec3(0.05, 0.04, 0.04)));
 	ROUGHNESS = 0.85;
@@ -227,6 +229,7 @@ func _ensure_scene() -> void:
 	camera.current = true
 	world_root.add_child(camera)
 
+	var rm := RenderingServer.get_current_rendering_method()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = COL_BG
@@ -234,10 +237,34 @@ func _ensure_scene() -> void:
 	env.ambient_light_sky_contribution = 0.0
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.ambient_light_color = COL_AMBIENT
-	env.ambient_light_energy = 0.72
+	# Built-in diffuse_lambert sums sun + ambient in sRGB on gl_compatibility (~3.7% dimmer than linear^(1/2.2)).
+	env.ambient_light_energy = 0.72 * (1.08 if rm == "gl_compatibility" else 1.0)
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.glow_enabled = false
 	camera.environment = env
+
+	if not _is_headless and rm in ["forward_plus", "gl_compatibility", "mobile"]:
+		var post := MeshInstance3D.new()
+		post.name = "TabletopOutlinePost"
+		var quad := QuadMesh.new()
+		quad.size = Vector2(2.0, 2.0)
+		post.mesh = quad
+		post.extra_cull_margin = 16384.0
+		post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ink := ShaderMaterial.new()
+		ink.shader = OutlinePostShader
+		ink.set_shader_parameter("xray_active", false)
+		ink.set_shader_parameter("xray_front_cutaway", false)
+		ink.set_shader_parameter("indoor_mix", 0.0)
+		ink.set_shader_parameter("rain_mix", 0.0)
+		ink.set_shader_parameter("mist_far_strength", 0.0)
+		ink.set_shader_parameter("mist_basin_strength", 0.0)
+		ink.set_shader_parameter("dusk_mix", 0.0)
+		ink.set_shader_parameter("night_mix", 0.0)
+		ink.set_shader_parameter("hd2d_enabled", false)
+		ink.set_shader_parameter("turbo_mode", false)
+		post.material_override = ink
+		camera.add_child(post)
 
 	var sun := DirectionalLight3D.new()
 	sun.name = "WarmTableSun"

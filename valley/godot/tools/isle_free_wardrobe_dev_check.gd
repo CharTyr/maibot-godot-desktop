@@ -491,7 +491,7 @@ func _run() -> void:
 		for st_i in range(IsleOnboardingUiScript.CHECKIN_STEP_COUNT):
 			ob_ui.step = st_i
 			var oa: Dictionary = ob_ui.get_layout_audit()
-			var want_chip: bool = (st_i in [0, 1])
+			var want_chip: bool = (st_i in [0, 1]) and ob_ui.dev_free_wardrobe
 			check(
 				int(oa.get("overflow", -1)) == 0
 				and int(oa.get("internal_overlaps", -1)) == 0
@@ -501,7 +501,7 @@ func _run() -> void:
 			)
 
 	# [P1-2 / 1.0 §4.2] Regression across all 4 resolutions (incl. 440x276) with dev_free_wardrobe OFF & ON:
-	# Steps 0-1 place _dev_wardrobe_rect inside the appearance section above the footer; Steps >= 2 omit it completely.
+	# Steps 0-1 show _dev_wardrobe_rect ONLY when dev_free_wardrobe is ON; Steps >= 2 omit it completely.
 	for res4 in AUDIT_RES:
 		_set_ctrl_size(ob_ui, res4)
 		for st_chk in [0, 1, 3]:
@@ -512,12 +512,12 @@ func _run() -> void:
 				var dev_r: Rect2 = ob_ui._dev_wardrobe_rect
 				var next_pos: Vector2 = ob_ui._next_btn.position
 				if st_chk in [0, 1]:
+					var chip_ok := (dev_r.has_area() and dev_r.end.y <= next_pos.y - 4.0) if fw_state else (not dev_r.has_area())
 					check(
 						int(oa3.get("overflow", -1)) == 0
 						and int(oa3.get("internal_overlaps", -1)) == 0
-						and dev_r.has_area()
-						and dev_r.end.y <= next_pos.y - 4.0,
-						"[1.0 §4.2] Onboarding Step %d (%s) header chip clean & above footer at %dx%d" % [st_chk, "ON" if fw_state else "OFF", res4.x, res4.y],
+						and chip_ok,
+						"[1.0 §4.2] Onboarding Step %d (%s) header chip clean & conditional at %dx%d" % [st_chk, "ON" if fw_state else "OFF", res4.x, res4.y],
 						{"audit": oa3, "dev_r": dev_r, "next_pos": next_pos}
 					)
 				else:

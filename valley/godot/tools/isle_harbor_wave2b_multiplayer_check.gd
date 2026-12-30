@@ -186,11 +186,15 @@ func _test_offline_overlay_focus_and_pet(cat: ValleyCatalog) -> void:
 	_assert(bool(dep.get("ok", false)), "1.5 depart_to_harbor(true) succeeds offline", dep)
 	_assert(k.harbor_net.is_offline_stroll(), "1.6 harbor_net gracefully falls back to offline solo stroll", k.harbor_net.net_state)
 	_assert(k.ui_root.harbor_overlay.visible, "1.7 IsleHarborOverlay becomes visible on Harbor")
-	_assert(k.ui_root.harbor_overlay.get_route_pill_text() == "海港 · 单人漫步", "1.8 offline route pill shows '海港 · 单人漫步'", k.ui_root.harbor_overlay.get_route_pill_text())
-
-	# 4-viewport zero-overflow & zero-overlap layout audit (closed, route panel open, earshot open, private passcode)
 	var ov := k.ui_root.harbor_overlay
 	var hud := k.ui_root.hud
+	ov.size = Vector2(1280, 720)
+	ov._compute_layout()
+	_assert(ov.get_route_pill_text() == "" and not ov._route_pill_rect.has_area(), "1.8 offline route pill is hidden (no '[● 海港 · 单人漫步]')", [ov.get_route_pill_text(), ov._route_pill_rect])
+	_assert(not ov.is_chat_expanded() and ov._chat_trigger_rect.has_area() and not ov._chat_input.visible, "1.8b Harbor chat defaults to compact [发言] button (LineEdit hidden)", [ov.is_chat_expanded(), ov._chat_trigger_rect])
+	_assert(ov.get_layout_audit().is_empty(), "1.8c offline collapsed Harbor overlay 0 layout violations", ov.get_layout_audit())
+
+	# 4-viewport zero-overflow & zero-overlap layout audit (collapsed & expanded chat, route panel open, earshot open, private passcode)
 	ov.update_route_status("connected", "暗号 HARBOR7", true, 0, "HARBOR7", 4)
 	ov.append_earshot_message({"msg_id": "m1", "from_fp": "hb_1111111111111111", "from_name": "阿树", "text": "海风好舒服呀"}, false)
 	ov.set_chat_target("hb_1111111111111111", "阿树", false)
@@ -206,22 +210,37 @@ func _test_offline_overlay_focus_and_pet(cat: ValleyCatalog) -> void:
 		hud.size = vp_sz
 		hud.visible = true
 		ov.size = vp_sz
+		ov.set_chat_expanded(false)
 		ov.set_route_panel_open(false)
 		ov.set_earshot_expanded(false)
+		var v_col := ov.get_layout_audit()
+		_assert(v_col.is_empty(), "1.9a overlay collapsed chat layout 0 violations @ %dx%d" % [int(vp_sz.x), int(vp_sz.y)], v_col)
+
+		ov.set_chat_expanded(true)
 		var v_base := ov.get_layout_audit()
-		_assert(v_base.is_empty(), "1.9a overlay base layout 0 violations @ %dx%d" % [int(vp_sz.x), int(vp_sz.y)], v_base)
+		_assert(v_base.is_empty(), "1.9a2 overlay expanded chat layout 0 violations @ %dx%d" % [int(vp_sz.x), int(vp_sz.y)], v_base)
 
 		ov.set_route_panel_open(true)
 		var v_route := ov.get_layout_audit()
 		_assert(v_route.is_empty(), "1.9b overlay route panel 0 violations @ %dx%d" % [int(vp_sz.x), int(vp_sz.y)], v_route)
 
 		ov.set_route_panel_open(false)
+		ov.set_chat_expanded(false)
 		ov.set_earshot_expanded(true)
 		var v_ear := ov.get_layout_audit()
 		_assert(v_ear.is_empty(), "1.9c overlay earshot drawer 0 violations @ %dx%d" % [int(vp_sz.x), int(vp_sz.y)], v_ear)
 
 	ov.set_earshot_expanded(false)
 	ov.clear_chat_target()
+
+	# Enter to expand -> Enter on empty / submit / Esc to collapse
+	var ke_enter := InputEventKey.new()
+	ke_enter.pressed = true
+	ke_enter.keycode = KEY_ENTER
+	ov._unhandled_input(ke_enter)
+	_assert(ov.is_chat_expanded() and ov._chat_input.visible, "1.9d Enter expands collapsed Harbor chat bar")
+	ov._on_chat_text_submitted("")
+	_assert(not ov.is_chat_expanded() and not ov._chat_input.visible, "1.9e Enter on empty Harbor chat input collapses back to [发言]")
 
 	# Keyboard focus guard: focusing chat blocks camera WASD pan & player shortcuts
 	var cam_before := k.camera_rig.desired_target_pos
@@ -1197,6 +1216,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 
 	# === P2-4: Hover & right-click over Harbor overlay blocked from leaking to 3D world ===
 	ov.size = Vector2(1280, 720)
+	ov.update_route_status("connected", "公共 1 线", false, 1, "", 2)
 	ov._compute_layout()
 	var pill_pt := ov._route_pill_rect.get_center()
 	var scr_pill := pill_pt * float(k.ui_root.ui_pixel_scale)

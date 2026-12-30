@@ -465,7 +465,7 @@ func ingest_harbor_tabletop_event(kind: String, payload: Dictionary, now_sec: fl
 			if bool(enriched.get("player_taken_over", false)) or bool(enriched.get("human_controlled", false)):
 				return {"accepted": false, "reason": "preempted_by_player", "queued": false}
 			var direct_kind := "tabletop_invite" if kind.strip_edges().to_lower() == "table_invite" else "tabletop_turn"
-			notify_resident_event("clover", direct_kind, enriched, "high")
+			notify_resident_event(_active_traveler_cid(), direct_kind, enriched, "high")
 			return {"accepted": true, "kind": kind, "maibot_direct": true, "queued": false}
 		return {"accepted": false, "reason": "no_online_consumer", "queued": false}
 	return harbor_wake_throttler.record_tabletop_event(kind, enriched, now_sec)

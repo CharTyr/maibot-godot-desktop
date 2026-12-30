@@ -494,6 +494,7 @@ func _run_all() -> void:
 		game.isle_kernel.call("shutdown_kernel")
 	root.remove_child(game)
 	game.free()
+	_assert(_check_days_played_summary_contract(), "Summary days_played Day-0/Day-1/Day-2/legacy contract holds")
 	_assert(_check_same_day_bootstrap(_tmp_root.path_join("same_day")), "Same-day migration checks completed")
 	_rm_tree(_tmp_root)
 	_rm_tree(_tmp_import_root)
@@ -561,7 +562,40 @@ func _check_same_day_bootstrap(path: String) -> bool:
 		prev_revision = k.session.world_revision
 		k.shutdown_kernel()
 		k.free()
+		if step == 0:
+			var sum_d1: Dictionary = store.inspect_slot_summary("slot_1")
+			_assert(int(sum_d1.get("days_played", -1)) == 1, "Fresh Day-1 active save summary reports 第 1 天 (days_played == 1, never 2)", sum_d1)
+		elif step == 4:
+			var sum_d2: Dictionary = store.inspect_slot_summary("slot_1")
+			_assert(int(sum_d2.get("days_played", -1)) == 2, "Day-2 rollover save summary reports 第 2 天 (days_played == 2)", sum_d2)
 	return true
+
+
+func _check_days_played_summary_contract() -> bool:
+	var cases := [
+		{"name": "checkin_day0", "phase": "checkin", "elapsed": 1, "visited": 0, "expect": 0},
+		{"name": "active_fresh_d1_v0", "phase": "active", "elapsed": 1, "visited": 0, "expect": 1},
+		{"name": "active_fresh_d1_v1", "phase": "active", "elapsed": 1, "visited": 1, "expect": 1},
+		{"name": "active_rollover_d2", "phase": "active", "elapsed": 2, "visited": 2, "expect": 2},
+		{"name": "active_visited_higher", "phase": "active", "elapsed": 3, "visited": 5, "expect": 5},
+		{"name": "active_legacy_zero", "phase": "active", "elapsed": 0, "visited": 0, "expect": 1},
+	]
+	var ok_all := true
+	for c in cases:
+		var w := {
+			"modules": {
+				"onboarding": {"phase": c["phase"], "player_name": "麦麦", "island_name": "晴原"},
+				"clock": {"days_elapsed": c["elapsed"], "hemisphere": "north"},
+				"nook_miles": {"stats": {"days_visited": c["visited"]}},
+			}
+		}
+		var s: Dictionary = IsleSaveScript.summarize_world_dict(w, 1781524800)
+		var got := int(s.get("days_played", -1))
+		var exp := int(c["expect"])
+		if got != exp:
+			ok_all = false
+		_assert(got == exp, "summarize_world_dict days_played [%s] == %d" % [c["name"], exp], {"got": got, "expect": exp})
+	return ok_all
 
 
 static func _save_digests(store: IsleSaveScript) -> Array:

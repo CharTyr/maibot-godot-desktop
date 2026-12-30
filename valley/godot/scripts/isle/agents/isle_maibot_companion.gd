@@ -37,6 +37,7 @@ const PROACTIVE_AFTER_CHAT_QUIET_SEC: float = 30.0
 const REMOTE_SCREEN_CONFIRM_TIMEOUT_SEC: float = 20.0
 const PREAPPROVED_SCREEN_TTL_SEC: float = 15.0
 const SCREEN_READ_WATCHDOG_SEC: float = 30.0
+const CHAT_SEND_WATCHDOG_SEC: float = 25.0
 
 var kernel: Node = null
 var client: ClientScript = null
@@ -664,6 +665,7 @@ func set_desktop_screen_read(allowed: bool) -> Dictionary:
 		_clear_pending_desktop_confirm("已关闭屏幕感知授权", "screen")
 		_reset_reading_screen()
 	if client != null and client.is_connecting_or_active():
+		_discard_pending_drafts()
 		_restart_for_screen_permission = true
 		client.disconnect_pet(false)
 		_start_ws_connection(true)
@@ -708,6 +710,7 @@ func revoke_all_desktop_permissions() -> void:
 	reading_screen = false
 	_reading_screen_started_sec = -1.0
 	if had_screen and client != null and client.is_connecting_or_active():
+		_discard_pending_drafts()
 		_restart_for_screen_permission = true
 		client.disconnect_pet(false)
 		_start_ws_connection(true)
@@ -948,7 +951,7 @@ func send_user_message(raw_text: String, extra_wire_headers: PackedStringArray =
 	_last_chat_activity_sec = _runtime_sec
 	_messages.append(draft)
 	_trim_messages()
-	_pending_drafts[req_id] = {"draft_id": draft_key, "text": clean, "conv_key": _conversation_key}
+	_pending_drafts[req_id] = {"draft_id": draft_key, "text": clean, "conv_key": _conversation_key, "sent_sec": _runtime_sec}
 	messages_changed.emit()
 
 	var send_res := client.send_chat(wire_text, req_id, {"draft_id": draft_key, "clean_text": clean})
@@ -1426,6 +1429,22 @@ func tick(delta: float) -> void:
 	if reading_screen and _reading_screen_started_sec >= 0.0 and (_runtime_sec - _reading_screen_started_sec) >= SCREEN_READ_WATCHDOG_SEC:
 		_clear_preapproved_screen()
 		_set_reading_screen(false, "读屏响应超时，请稍后重试")
+	if not _pending_drafts.is_empty():
+		var expired_reqs: Array[String] = []
+		for r_id_v in _pending_drafts.keys():
+			var r_id := String(r_id_v)
+			var pinfo := _pending_drafts[r_id] as Dictionary
+			var sent_t := float(pinfo.get("sent_sec", _runtime_sec))
+			if (_runtime_sec - sent_t) >= CHAT_SEND_WATCHDOG_SEC:
+				expired_reqs.append(r_id)
+		if not expired_reqs.is_empty():
+			for r_id in expired_reqs:
+				var pinfo := _pending_drafts[r_id] as Dictionary
+				_remove_message_by_id(String(pinfo.get("draft_id", "")))
+				_pending_drafts.erase(r_id)
+			sending = not _pending_drafts.is_empty()
+			last_error = "发送超时，请重试"
+			messages_changed.emit()
 	if client != null:
 		client.poll(dt)
 	presenter.tick(dt)
@@ -1603,6 +1622,7 @@ func _on_client_state_changed(next_state: int, detail: String) -> void:
 		last_error = ""
 		client.request_history()
 	else:
+		_discard_pending_drafts()
 		_invalidate_bg_jobs("", "连接已断开")
 		_clear_preapproved_screen()
 		_clear_pending_desktop_confirm("连接已断开")

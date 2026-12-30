@@ -116,6 +116,8 @@ func _give(entry: Dictionary, qty: int, storage: bool) -> bool:
 			home.edit_storage()[i].qty += qty
 			return true
 	if home.storage_items.size() >= home.get_storage_capacity():
+		if storage and pockets.can_add(id, qty, variant, meta) and pockets.add_item(id, qty, durability, variant, meta).ok:
+			return true
 		return false
 	home.edit_storage().append({"id": id, "qty": qty, "variant": variant, "meta": meta.duplicate(true), "durability": durability})
 	return true

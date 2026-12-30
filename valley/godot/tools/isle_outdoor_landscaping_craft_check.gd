@@ -159,12 +159,7 @@ func _garden() -> void:
 	bag.add_item("fruit_apple", 1)
 	check(dig.plant_from_pocket(0, Vector2i(20, 20), tm, bag, db).ok, "apple planting")
 	var tree := tm.get_placement_at(20, 20).duplicate(true)
-	tree.meta = {"growth_locked": true}
-	tm.update_placement(tree.id, tree)
-	dig.on_day_rollover(tm, 91, 1)
-	check(tm.placements[tree.id].growth_stage == 1, "freeze sapling")
-	tree.meta.growth_locked = false
-	tm.update_placement(tree.id, tree)
+	check(tm.placements[tree.id].growth_stage == 1, "sapling starts at stage 1")
 	var x := 30
 	for iid in ["shrub_camellia", "shrub_azalea", "shrub_hydrangea", "shrub_osmanthus"]:
 		bag.add_item(iid, 1)

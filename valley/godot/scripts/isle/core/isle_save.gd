@@ -1417,8 +1417,8 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	var nm_stats: Dictionary = nm.get("stats", {}) as Dictionary if (nm.get("stats") is Dictionary) else {}
 	var days_visited := maxi(0, int(nm_stats.get("days_visited", 0)))
 	var days_elapsed := maxi(0, int(ck.get("days_elapsed", 0)))
-	var base_day := 0 if phase == "checkin" else 1
-	var days_played := maxi(base_day, maxi(days_visited, days_elapsed + base_day))
+	# IsleClock.days_elapsed is already 1-based on Day 1 (`1`), so never add +1 again on active saves.
+	var days_played := 0 if phase == "checkin" else maxi(1, maxi(days_visited, days_elapsed))
 	var home_stage := maxi(0, int(hm.get("stage", 0)))
 	var local_sec := int(ck.get("last_seen_local_sec", saved_at_unix))
 	var season_id := _season_for_unix_and_hemi(local_sec if local_sec > 0 else saved_at_unix, hemi)

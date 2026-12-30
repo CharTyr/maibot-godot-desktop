@@ -429,6 +429,8 @@ func move_resident_home(
 		return {"ok": false, "reason": "onboarding_not_active"}
 	if k.has_method("is_away_from_main_island") and bool(k.call("is_away_from_main_island")):
 		return {"ok": false, "reason": "away_from_island"}
+	if k.has_method("is_home_multiplayer") and bool(k.call("is_home_multiplayer")):
+		return {"ok": false, "reason": "home_visit_active"}
 	if not bool(k.call("is_playable_resident", tgt)):
 		return {"ok": false, "reason": "unknown_resident"}
 	if k.has_method("is_resident_swimming") and bool(k.call("is_resident_swimming", tgt)):

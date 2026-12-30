@@ -128,6 +128,7 @@ func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: 
 	var homes_ref: Variant = k.get("homes")
 	var res: Dictionary = k.session.commit_op("player", "voxel_build", func() -> Dictionary:
 		var prev_packed := VoxelBlocks.get_block_v(tm, vpos)
+		var prev_meta := VoxelBlocks.get_block_meta(tm, vpos)
 		var next_packed := 0
 		var net: Dictionary = {}
 		if removing:
@@ -165,6 +166,8 @@ func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: 
 			"vz": vpos.z,
 			"before_packed": prev_packed,
 			"after_packed": next_packed,
+			"before_meta": prev_meta.duplicate(true),
+			"after_meta": {},
 			"net_materials_spent": net,
 			"receipt": payment.receipt,
 			"op": op_name,
@@ -209,6 +212,7 @@ func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot
 			var vp := item["vpos"] as Vector3i
 			var pk := int(item["packed"])
 			var prev_pk := VoxelBlocks.get_block_v(tm, vp)
+			var prev_md := VoxelBlocks.get_block_meta(tm, vp)
 			var wr := VoxelBlocks.set_block(tm, vp.x, vp.y, vp.z, pk)
 			if not bool(wr.get("ok", false)):
 				continue
@@ -223,7 +227,7 @@ func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot
 				var dac_v := dac as Vector2i
 				if not dirty_acres.has(dac_v):
 					dirty_acres.append(dac_v)
-			entries.append({"vx": vp.x, "vy": vp.y, "vz": vp.z, "before_packed": prev_pk, "after_packed": pk})
+			entries.append({"vx": vp.x, "vy": vp.y, "vz": vp.z, "before_packed": prev_pk, "after_packed": pk, "before_meta": prev_md.duplicate(true)})
 		if entries.is_empty():
 			return {"ok": false, "reason": "unchanged"}
 		return {
@@ -369,6 +373,10 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 					var vp_s := Vector3i(int(be["vx"]), int(be["vy"]), int(be["vz"]))
 					var dest_s := int(be["after_packed"] if forward else be["before_packed"])
 					var wr_s := VoxelBlocks.set_block(tm, vp_s.x, vp_s.y, vp_s.z, dest_s)
+					if dest_s > 0 and not forward:
+						var smd_v: Variant = be.get("before_meta", {})
+						if smd_v is Dictionary and not (smd_v as Dictionary).is_empty():
+							VoxelBlocks.set_block_meta(tm, vp_s, (smd_v as Dictionary).duplicate(true))
 					if bool(wr_s.get("bridge_changed", false)):
 						sea = true
 					if bool(wr_s.get("surface_changed", false)):
@@ -408,6 +416,10 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 				if not bool(wr.get("ok", false)):
 					skipped = wr
 					continue
+				if dest_p > 0:
+					var tmd_v: Variant = rec.get("after_meta", {}) if forward else rec.get("before_meta", {})
+					if tmd_v is Dictionary and not (tmd_v as Dictionary).is_empty():
+						VoxelBlocks.set_block_meta(tm, vpos, (tmd_v as Dictionary).duplicate(true))
 				if bool(wr.get("bridge_changed", false)):
 					sea = true
 				if bool(wr.get("surface_changed", false)):

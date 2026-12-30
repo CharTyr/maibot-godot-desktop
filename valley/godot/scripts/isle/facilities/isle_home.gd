@@ -1055,6 +1055,16 @@ func count_placed_bed_and_light(db: IsleContentDBScript = null) -> int:
 	return (1 if has_bed else 0) + (1 if has_light else 0)
 
 
+static func is_explicitly_user_locked(entry: Dictionary) -> bool:
+	## Explicit user lock only — never blocks displaying gifted/keepsake furniture (`gift_from`) indoors!
+	if entry.is_empty():
+		return false
+	if bool(entry.get("locked", false)):
+		return true
+	var md: Variant = entry.get("meta", null)
+	return (md is Dictionary) and bool((md as Dictionary).get("locked", false))
+
+
 func apply_interior_op(
 	op: Dictionary,
 	pockets: IslePocketsScript,

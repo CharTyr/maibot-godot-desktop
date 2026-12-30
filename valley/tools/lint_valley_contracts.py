@@ -2001,33 +2001,56 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                         strict_consumer=strict_c,
                     )
 
-    # 3. Static Icon Atlas (ICONS_20 / ICONS_12 / EXTRA_PIXEL_ICONS_12 / ICON_DUOTONE),
-    #    IsleNookPhone.APPS, and 24px draw_empty_state anti-mixel integrity gate
+    # 3. Unified /kubai-icons Two-Tier Atlas (ICONS_20 / ICONS_12 / EXTRA_PIXEL_ICONS_12 / ICON_DUOTONE),
+    #    Zero-Fallback Icon Resolution, IsleNookPhone.APPS, and No Direct `.get_icon(` Ratchet
     atlas_p = scripts_dir / "isle/ui/isle_pixel_icon_atlas.gd"
     mtheme_p = scripts_dir / "isle/ui/isle_millennium_theme.gd"
     phone_p = scripts_dir / "isle/ui/isle_nook_phone.gd"
     if not atlas_p.is_file() or not mtheme_p.is_file() or not phone_p.is_file():
         errors.append("Missing icon atlas / millennium theme / nook phone scripts for M6 icon gate")
     else:
-        def _extract_const_dict_keys(src_txt: str, const_name: str) -> Optional[Set[str]]:
+        def _extract_const_dict_body(src_txt: str, const_name: str) -> Optional[str]:
             m_c = re.search(rf"const\s+{const_name}\b[^=]*=\s*\{{(.*?)\n\}}", src_txt, re.S)
-            if not m_c:
+            return m_c.group(1) if m_c else None
+
+        def _extract_const_dict_keys(src_txt: str, const_name: str) -> Optional[Set[str]]:
+            body = _extract_const_dict_body(src_txt, const_name)
+            if body is None:
                 return None
-            return set(re.findall(r'^\t"([a-z0-9_]+)"\s*:', m_c.group(1), re.M))
+            return set(re.findall(r'^\t"([a-z0-9_]+)"\s*:', body, re.M))
 
         atlas_txt = atlas_p.read_text(encoding="utf-8")
         mtheme_txt = mtheme_p.read_text(encoding="utf-8")
         phone_txt = phone_p.read_text(encoding="utf-8")
         icons_20 = _extract_const_dict_keys(atlas_txt, "ICONS_20")
-        icons_12 = _extract_const_dict_keys(atlas_txt, "ICONS_12")
+        icons_12_body = _extract_const_dict_body(atlas_txt, "ICONS_12")
+        icons_12 = set(re.findall(r'^\t"([a-z0-9_]+)"\s*:', icons_12_body, re.M)) if icons_12_body is not None else None
         extra_12 = _extract_const_dict_keys(mtheme_txt, "EXTRA_PIXEL_ICONS_12")
         icon_duo = _extract_const_dict_keys(mtheme_txt, "ICON_DUOTONE")
+        aliases_body = _extract_const_dict_body(mtheme_txt, "ICON_ALIASES") or ""
+        icon_aliases = dict(re.findall(r'"([a-z0-9_]+)"\s*:\s*"([a-z0-9_]+)"', aliases_body))
 
-        if icons_20 is None or icons_12 is None:
+        if icons_20 is None or icons_12 is None or icons_12_body is None:
             errors.append("isle_pixel_icon_atlas.gd: missing const ICONS_20 or ICONS_12")
         if extra_12 is None or icon_duo is None:
             errors.append("isle_millennium_theme.gd: missing const EXTRA_PIXEL_ICONS_12 or ICON_DUOTONE")
-        if icons_20 is not None and icons_12 is not None and extra_12 is not None and icon_duo is not None:
+        if icons_20 is not None and icons_12 is not None and icons_12_body is not None and extra_12 is not None and icon_duo is not None:
+            if len(icons_20) < 84:
+                errors.append(
+                    f"isle_pixel_icon_atlas.gd: ICONS_20 shrunk to {len(icons_20)} sprites (minimum 84 native 20x20 icons)"
+                )
+            if len(icons_12) < 163:
+                errors.append(
+                    f"isle_pixel_icon_atlas.gd: ICONS_12 shrunk to {len(icons_12)} grids (minimum 163 two-tone 12x12 icons)"
+                )
+            # Enforce true two-tone ('#' AND '+') on every ICONS_12 grid (zero 1-bit monochrome fallbacks)
+            for m_grid in re.finditer(r'^\t"([a-z0-9_]+)"\s*:\s*\[([^\]]*)\]', icons_12_body, re.M | re.S):
+                g_key, g_body = m_grid.group(1), m_grid.group(2)
+                joined = "".join(re.findall(r'"([^"]*)"', g_body))
+                if "#" not in joined or "+" not in joined:
+                    errors.append(
+                        f"isle_pixel_icon_atlas.gd: ICONS_12['{g_key}'] must use true two-tone pixels ('#' and '+')"
+                    )
             for ic_k in sorted((icons_20 | icons_12 | extra_12) - icon_duo):
                 errors.append(
                     f"isle_millennium_theme.gd: icon '{ic_k}' exists in atlas/extra sprites but is missing from ICON_DUOTONE"
@@ -2045,23 +2068,185 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                         errors.append(
                             f"isle_nook_phone.gd: APPS icon '{app_ic}' missing color pair in ICON_DUOTONE"
                         )
+
+            all_pixel_sprites = icons_20 | icons_12 | extra_12
+            icon_call_specs: Dict[str, Tuple[int, Optional[int]]] = {
+                "M.get_duotone_icon": (0, 1),
+                "get_duotone_icon": (0, 1),
+                "M.draw_icon": (2, 3),
+                "draw_icon": (2, 3),
+                "M.draw_icon_keycap": (2, None),
+                "draw_icon_keycap": (2, None),
+                "M.draw_stat_tile": (2, None),
+                "draw_stat_tile": (2, None),
+                "M.draw_empty_state": (2, None),
+                "draw_empty_state": (2, None),
+                "ButtonKey.new": (0, None),
+                "MillenniumButton.new": (0, None),
+                "set_icon_and_tip": (0, None),
+            }
+
+            def _extract_returned_icon_literals(expr: str) -> List[str]:
+                e = expr.strip()
+                m1 = re.fullmatch(r'"([a-z0-9_]+)"', e)
+                if m1:
+                    return [m1.group(1)]
+                m2 = re.fullmatch(r'"([a-z0-9_]*)"\s+if\s+.+\s+else\s+"([a-z0-9_]*)"', e)
+                if m2:
+                    return [x for x in (m2.group(1), m2.group(2)) if x]
+                m3 = re.search(r'\.get\s*\(\s*"[^"]*"\s*,\s*"([a-z0-9_]+)"\s*\)', e)
+                if m3:
+                    return [m3.group(1)]
+                return []
+
             for igd in sorted((scripts_dir / "isle/ui").rglob("*.gd")):
                 rel_ig = f"godot/scripts/{igd.relative_to(scripts_dir).as_posix()}"
                 ig_txt = igd.read_text(encoding="utf-8")
-                for cname, lno, arg_str in extract_balanced_calls(ig_txt, ("M.draw_empty_state", "draw_empty_state")):
+                ig_lines = ig_txt.splitlines()
+                # Forbid direct legacy `.get_icon(` fallback calls in scripts/isle/ui/*.gd
+                for lno, raw_ln in enumerate(ig_lines, 1):
+                    code_ln = strip_gdscript_comment(raw_ln)
+                    if ".get_icon(" in code_ln:
+                        errors.append(
+                            f"{rel_ig}:{lno}: direct `.get_icon(` call forbidden in scripts/isle/ui/ — route through IsleMillenniumTheme / IslePixelIconAtlas"
+                        )
+                # Validate every literal icon name & >=20px native sprite resolution
+                for cname, lno, arg_str in extract_balanced_calls(ig_txt, tuple(icon_call_specs.keys())):
+                    if lno <= len(ig_lines) and re.match(r"^\s*(static\s+)?func\s+", ig_lines[lno - 1]):
+                        continue
                     args = split_top_level_args(arg_str)
-                    if len(args) >= 3:
-                        m_ic = re.match(r'^"([a-z0-9_]+)"$', args[2].strip())
-                        if m_ic:
-                            emp_ic = m_ic.group(1)
-                            if emp_ic not in icons_20:
-                                errors.append(
-                                    f"{rel_ig}:{lno}: {cname} renders 24px icon '{emp_ic}' missing native 20x20 sprite in ICONS_20 (would 2x-mixel upscale)"
-                                )
-                            if emp_ic not in icon_duo:
-                                errors.append(
-                                    f"{rel_ig}:{lno}: {cname} icon '{emp_ic}' missing from ICON_DUOTONE"
-                                )
+                    ic_idx, sz_idx = icon_call_specs[cname]
+                    if len(args) <= ic_idx:
+                        continue
+                    for lit_ic in _extract_returned_icon_literals(args[ic_idx]):
+                        resolved_ic = icon_aliases.get(lit_ic, lit_ic)
+                        if resolved_ic not in all_pixel_sprites:
+                            errors.append(
+                                f"{rel_ig}:{lno}: {cname} icon '{lit_ic}' missing from IslePixelIconAtlas (would trigger silent fallback)"
+                            )
+                            continue
+                        if resolved_ic not in icon_duo:
+                            errors.append(
+                                f"{rel_ig}:{lno}: {cname} icon '{lit_ic}' missing from ICON_DUOTONE"
+                            )
+                        need_20 = cname in ("M.draw_empty_state", "draw_empty_state")
+                        if not need_20 and sz_idx is not None and len(args) > sz_idx:
+                            sz_s = args[sz_idx].strip()
+                            if re.fullmatch(r"\d+", sz_s) and int(sz_s) >= 20:
+                                need_20 = True
+                        if need_20 and resolved_ic not in icons_20:
+                            errors.append(
+                                f"{rel_ig}:{lno}: {cname} renders >=20px icon '{lit_ic}' missing native 20x20 sprite in ICONS_20 (would 2x-mixel upscale)"
+                            )
+
+    # 4. Strict {12, 24, 36} Pixel Font-Size Gate across UI draw/font helpers
+    allowed_pixel_font_sizes = {12, 24, 36}
+    font_size_call_arg_idx: Dict[str, int] = {
+        "M.draw_text": 6,
+        "draw_text": 6,
+        "draw_string": 5,
+        "draw_multiline_string": 5,
+        "get_string_size": 3,
+        "get_multiline_string_size": 3,
+        "add_theme_font_size_override": 1,
+        "make_label": 2,
+        "_make_label": 2,
+        "M.measure_text_px": 1,
+        "measure_text_px": 1,
+        "M.fit_text_px": 2,
+        "fit_text_px": 2,
+        "M.wrap_text_px": 2,
+        "wrap_text_px": 2,
+        "M.text_baseline_y": 2,
+        "text_baseline_y": 2,
+        "M.draw_rich_text_line": 5,
+        "draw_rich_text_line": 5,
+        "M.measure_rich_tokens_px": 1,
+        "measure_rich_tokens_px": 1,
+        "M.wrap_rich_tokens": 2,
+        "wrap_rich_tokens": 2,
+        "M.draw_pixel_key_badge": 4,
+        "draw_pixel_key_badge": 4,
+        "M.measure_pixel_key_badge": 1,
+        "measure_pixel_key_badge": 1,
+    }
+    font_audit_files = sorted((scripts_dir / "isle/ui").rglob("*.gd")) + [
+        scripts_dir / "valley_character_studio.gd",
+        scripts_dir / "valley_pocket_ui_theme.gd",
+        scripts_dir / "main_valley_v3.gd",
+    ]
+    for f_gd in font_audit_files:
+        if not f_gd.is_file():
+            continue
+        rel_fs = f"godot/scripts/{f_gd.relative_to(scripts_dir).as_posix()}"
+        fs_txt = f_gd.read_text(encoding="utf-8")
+        fs_lines = fs_txt.splitlines()
+        for cname, lno, arg_str in extract_balanced_calls(fs_txt, tuple(font_size_call_arg_idx.keys())):
+            if lno <= len(fs_lines) and re.match(r"^\s*(static\s+)?func\s+", fs_lines[lno - 1]):
+                continue
+            args = split_top_level_args(arg_str)
+            arg_idx = font_size_call_arg_idx[cname]
+            if len(args) <= arg_idx:
+                continue
+            if cname == "add_theme_font_size_override" and '"font_size"' not in args[0]:
+                continue
+            expr = args[arg_idx].strip()
+            expr_no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', expr)
+            if "snap_font_size" in expr_no_str:
+                continue
+            for m_num in re.finditer(r"(?<![A-Za-z0-9_.\-])(\d+)(?![A-Za-z0-9_.])", expr_no_str):
+                fval = int(m_num.group(1))
+                if 4 <= fval <= 72 and fval not in allowed_pixel_font_sizes:
+                    errors.append(
+                        f"{rel_fs}:{lno}: {cname} uses non-{{12,24,36}} pixel font size {fval} (expr={expr!r})"
+                    )
+
+    # 5. Structural Anti-Slop & MaiValley Brand-Unity Gate
+    project_godot_p = valley_root / "godot/project.godot"
+    if not project_godot_p.is_file() or 'config/name="MaiValley"' not in project_godot_p.read_text(encoding="utf-8"):
+        errors.append('godot/project.godot: must declare config/name="MaiValley" (unified brand title)')
+
+    shell_html_p = valley_root / "web/shell.html"
+    if not shell_html_p.is_file():
+        errors.append("web/shell.html: missing Web shell file for MaiValley brand-unity gate")
+    else:
+        shell_txt = shell_html_p.read_text(encoding="utf-8")
+        if "<title>MaiValley</title>" not in shell_txt:
+            errors.append("web/shell.html: must declare <title>MaiValley</title>")
+        if "麦麦谷" in shell_txt:
+            errors.append('web/shell.html: retired bilingual brand string "麦麦谷" must not appear')
+
+    retired_structural_slop_tokens: Tuple[str, ...] = (
+        "海港 · 单人漫步",
+        "家园提示",
+        "当前无待还房贷",
+        "当前停靠：",
+        "暂无存档",
+        "可新建或导入",
+        "为你的新家园取一个喜欢的名字",
+        "小屋现货 · 即刻带走",
+        "自由混搭今日现货",
+        "揭顶透视",
+        "揭顶开启中",
+        "隐藏屋顶",
+        "定格树形",
+        "恢复生长",
+    )
+    slop_audit_files = sorted((scripts_dir / "isle/ui").rglob("*.gd")) + [
+        scripts_dir / "main_valley_v3.gd",
+        scripts_dir / "isle/core/isle_kernel.gd",
+    ]
+    for s_gd in slop_audit_files:
+        if not s_gd.is_file():
+            continue
+        rel_sl = f"godot/scripts/{s_gd.relative_to(scripts_dir).as_posix()}"
+        for lno, raw_ln in enumerate(s_gd.read_text(encoding="utf-8").splitlines(), 1):
+            code_ln = strip_gdscript_comment(raw_ln)
+            for tok in retired_structural_slop_tokens:
+                if tok in code_ln:
+                    errors.append(
+                        f"{rel_sl}:{lno}: retired structural slop token {tok!r} must not re-enter UI"
+                    )
 
     return errors
 

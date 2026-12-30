@@ -77,7 +77,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int,
 		var pid_s := String(pid_k)
 		if pk == "shrub" or IsleTreesScript.is_tree_kind(pk):
 			var stage := int(p_ro.get("growth_stage", 4))
-			if stage < 4 and not p_ro.get("meta", {}).get("growth_locked", false):
+			if stage < 4:
 				if pk == "shrub" or stage < 3 or not near_large_tree(tile_map, Vector2i(p_ro.cx, p_ro.cz)):
 					var grown := p_ro.duplicate(true)
 					grown.growth_stage = stage + 1
@@ -664,7 +664,6 @@ func shovel_interact(
 			var t_meta := {
 				"tree_kind": kind,
 				"growth_stage": existing.get("growth_stage", 4),
-				"growth_locked": existing.get("meta", {}).get("growth_locked", false),
 				"tree_pid": pid,
 				"subtype": String(existing.get("subtype", "")),
 				"fruit_id": String(existing.get("fruit_id", "")),
@@ -822,7 +821,6 @@ func plant_from_pocket(
 			"id": String(meta.get("tree_pid", "tree_replant_%d_%d_%d" % [dk_use, cell.x, cell.y])),
 			"kind": tk,
 			"growth_stage": meta.get("growth_stage", 4),
-			"meta": {"growth_locked": meta.get("growth_locked", false)},
 			"cx": cell.x,
 			"cz": cell.y,
 			"w": 1,

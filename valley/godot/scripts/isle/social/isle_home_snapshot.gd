@@ -10,8 +10,8 @@ const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const MAX_BLOB_BYTES := 24576
 const ROOMS := ["main","left","right","back","upstairs","basement"]
 const SECTIONS := ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]
-const META := "dir style bridge_id incline_id span locked protected keepsake host_pid host_uid on_rooftop_pid slot surface_slot surface_x surface_z surface_y slot_idx open gate_open gate_mode is_open light_on lit on variant design_id pattern_id box_id tabletop_box_id bp_hash crop_type produce_id stage watered_today watered_days wet wilted dry_days yield_count flower_id color species genes gold_rose sterile sterile_gold growth_locked gyroid_id family_id buried playing volume placed_by"
-const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h bw bh rot variant blocks blocking growth_stage growth_locked fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot house_stage roof_color siding_style door_style"
+const META := "dir style bridge_id incline_id span locked protected keepsake host_pid host_uid on_rooftop_pid slot surface_slot surface_x surface_z surface_y slot_idx open gate_open gate_mode is_open light_on lit on variant design_id pattern_id box_id tabletop_box_id bp_hash crop_type produce_id stage watered_today watered_days wet wilted dry_days yield_count flower_id color species genes gold_rose sterile sterile_gold gyroid_id family_id buried playing volume placed_by"
+const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h bw bh rot variant blocks blocking growth_stage fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot house_stage roof_color siding_style door_style"
 
 
 static var _placement_fields := FIELDS.split(" ")

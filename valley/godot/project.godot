@@ -15,7 +15,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="MaiValley"
-config/version="r33.0-nintendo"
+config/version="1.0.0"
 run/main_scene="uid://maivalleyv3main"
 config/features=PackedStringArray("4.7", "Forward Plus")
 boot_splash/bg_color=Color(0.929412, 0.894118, 0.827451, 1)

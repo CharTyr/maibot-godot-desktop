@@ -812,8 +812,8 @@ func _run_all() -> void:
 	_assert(k.player_actor == null or not k.player_actor.visible, "1.8 0-save Title Screen hides player_actor")
 	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "开启新家园", "1.9 0-save primary CTA is '开启新家园'", ts.get_layout_audit())
 	_assert(ts._saves_btn_label() == "导入存档", "1.10 0-save secondary saves button is '导入存档'")
-	_assert(IsleTitleScreenScript._resolve_release_version_label() == "" and IsleTitleScreenScript._resolve_release_version_label("r33.0-nintendo") == "", "1.10b Pre-release dev version hides terminal version label")
-	_assert(IsleTitleScreenScript._resolve_release_version_label("0.9.0") == "v0.9.0" and IsleTitleScreenScript._resolve_release_version_label("v0.9.0") == "v0.9.0" and IsleTitleScreenScript._resolve_release_version_label("1.0") == "v1.0", "1.10c Clean semantic release version formats with leading 'v'")
+	_assert(IsleTitleScreenScript._resolve_release_version_label("") == "" and IsleTitleScreenScript._resolve_release_version_label("r33.0-nintendo") == "", "1.10b Pre-release dev version hides terminal version label")
+	_assert(IsleTitleScreenScript._resolve_release_version_label() == "v1.0.0" and IsleTitleScreenScript._resolve_release_version_label("0.9.0") == "v0.9.0" and IsleTitleScreenScript._resolve_release_version_label("v0.9.0") == "v0.9.0" and IsleTitleScreenScript._resolve_release_version_label("1.0") == "v1.0", "1.10c Clean semantic release version formats with leading 'v'")
 	var empty_lines: Array[String] = ts._build_terminal_lines()
 	_assert(empty_lines == ["像素视口与光影管线已就绪", "四季天象与环境音景已校准", "本地存档 · 空闲槽位已就绪", "海湾航站 · 实时潮汐已同步"], "1.10d 0-save terminal lines match Option 2 copy", empty_lines)
 

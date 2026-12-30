@@ -1518,6 +1518,8 @@ static func tokenize_rich_text(text: String) -> Array[Dictionary]:
 
 
 static func measure_rich_tokens_px(tokens: Array, font_size: int = 12) -> float:
+	var sz: int = snap_font_size(font_size)
+	var use_f: Font = get_bold_font() if sz >= 24 else get_body_font()
 	var w := 0.0
 	var run := ""
 	for tv in tokens:
@@ -1525,57 +1527,91 @@ static func measure_rich_tokens_px(tokens: Array, font_size: int = 12) -> float:
 		var k := String(t.get("kind", "char"))
 		if k == "key":
 			if not run.is_empty():
-				w += measure_text_px(run, font_size)
+				w += use_f.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x if use_f != null else measure_text_px(run, sz)
 				run = ""
-			w += measure_pixel_key_badge(String(t.get("id", "")), font_size)
+			w += measure_pixel_key_badge(String(t.get("id", "")), sz)
 		elif k == "char":
 			run += String(t.get("text", ""))
 	if not run.is_empty():
-		w += measure_text_px(run, font_size)
+		w += use_f.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x if use_f != null else measure_text_px(run, sz)
 	return w
 
 
 static func wrap_rich_tokens(tokens: Array, max_px: float, font_size: int = 12) -> Array:
-	## Pixel-accurate line wrapper supporting inline pixel keycap badges & CJK Kinsoku punctuation.
+	## Pixel-accurate line wrapper matching draw_rich_text_line (including FontVariation.spacing_glyph),
+	## inline pixel keycap badges, atomic ASCII words, and CJK Kinsoku closing punctuation.
 	var lines: Array = []
 	if tokens.is_empty() or max_px <= 14.0:
 		return lines
 	var kinsoku_tail := "。，！？、；：）》」』.,!?;:)"
-	var cur_line: Array = []
-	var cur_w := 0.0
-	for tv in tokens:
-		var t := tv as Dictionary
-		var k := String(t.get("kind", "char"))
-		if k == "nl":
-			lines.append(cur_line)
-			cur_line = []
-			cur_w = 0.0
+	var ascii_word := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,.-_"
+	var n: int = tokens.size()
+	var pos: int = 0
+	while pos < n:
+		while pos < n and String((tokens[pos] as Dictionary).get("kind", "")) == "char" and String((tokens[pos] as Dictionary).get("text", "")) == " ":
+			pos += 1
+		if pos >= n:
+			break
+		if String((tokens[pos] as Dictionary).get("kind", "")) == "nl":
+			lines.append([])
+			pos += 1
 			continue
-		var tw := measure_pixel_key_badge(String(t.get("id", "")), font_size) if k == "key" else measure_text_px(String(t.get("text", "")), font_size)
-		if cur_line.is_empty() and k == "char" and String(t.get("text", "")) == " ":
-			continue
-		var is_kinsoku := (k == "char" and kinsoku_tail.contains(String(t.get("text", ""))))
-		if not cur_line.is_empty() and (cur_w + tw) > max_px:
-			if is_kinsoku and (cur_w + tw) <= max_px + 6.0:
-				cur_line.append(t)
-				lines.append(cur_line)
-				cur_line = []
-				cur_w = 0.0
-				continue
-			lines.append(cur_line)
-			cur_line = []
-			cur_w = 0.0
-			if k == "char" and String(t.get("text", "")) == " ":
-				continue
-		cur_line.append(t)
-		cur_w += tw
-	if not cur_line.is_empty():
-		lines.append(cur_line)
+		var cur: Array = []
+		var take: int = 0
+		while pos + take < n:
+			var t: Dictionary = tokens[pos + take] as Dictionary
+			if String(t.get("kind", "")) == "nl":
+				break
+			cur.append(t)
+			var w: float = measure_rich_tokens_px(cur, font_size)
+			if take > 0 and w > max_px:
+				cur.pop_back()
+				break
+			take += 1
+		# Keep ASCII words (e.g. "Coding", "WorkBuddy", "Claude", "Codex") atomic across line breaks
+		if pos + take < n and take > 1:
+			var t_end: Dictionary = tokens[pos + take - 1] as Dictionary
+			var t_nxt: Dictionary = tokens[pos + take] as Dictionary
+			if String(t_end.get("kind", "")) == "char" and String(t_nxt.get("kind", "")) == "char":
+				var c_end: String = String(t_end.get("text", ""))
+				var c_nxt: String = String(t_nxt.get("text", ""))
+				if ascii_word.contains(c_end) and ascii_word.contains(c_nxt):
+					var back: int = take
+					while back > 0:
+						var tb: Dictionary = tokens[pos + back - 1] as Dictionary
+						if String(tb.get("kind", "")) == "char" and ascii_word.contains(String(tb.get("text", ""))):
+							back -= 1
+						else:
+							break
+					if back > 0 and back < take:
+						take = back
+						cur = tokens.slice(pos, pos + take)
+		# Avoid stranding a closing punctuation mark at the start of the next line
+		if pos + take < n:
+			var t_k: Dictionary = tokens[pos + take] as Dictionary
+			if String(t_k.get("kind", "")) == "char" and kinsoku_tail.contains(String(t_k.get("text", ""))):
+				var cand_k: Array = cur.duplicate()
+				cand_k.append(t_k)
+				if measure_rich_tokens_px(cand_k, font_size) <= max_px + 6.0:
+					cur = cand_k
+					take += 1
+				elif take > 2:
+					take -= 1
+					cur = tokens.slice(pos, pos + take)
+		# Trim trailing spaces on wrapped line
+		while cur.size() > 1 and String((cur[cur.size() - 1] as Dictionary).get("kind", "")) == "char" and String((cur[cur.size() - 1] as Dictionary).get("text", "")) == " ":
+			cur.pop_back()
+		lines.append(cur)
+		pos += take
+		if pos < n and String((tokens[pos] as Dictionary).get("kind", "")) == "nl":
+			pos += 1
 	return lines
 
 
 static func draw_rich_text_line(ci: CanvasItem, f: Font, pos: Vector2, line_tokens: Array, font_size: int = 12, color: Color = COL_SCREEN_INK) -> void:
 	## Draws a single line of mixed text and inline pixel keycap / mouse button icons.
+	var sz: int = snap_font_size(font_size)
+	var use_f: Font = get_bold_font() if sz >= 24 else get_body_font()
 	var cx := roundf(pos.x)
 	var by := roundf(pos.y)
 	var run := ""
@@ -1584,14 +1620,14 @@ static func draw_rich_text_line(ci: CanvasItem, f: Font, pos: Vector2, line_toke
 		var k := String(t.get("kind", "char"))
 		if k == "key":
 			if not run.is_empty():
-				draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, color)
-				cx += measure_text_px(run, font_size)
+				draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, sz, color)
+				cx += use_f.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x if use_f != null else measure_text_px(run, sz)
 				run = ""
-			cx += draw_pixel_key_badge(ci, String(t.get("id", "")), cx, by, font_size, color.a)
+			cx += draw_pixel_key_badge(ci, String(t.get("id", "")), cx, by, sz, color.a)
 		elif k == "char":
 			run += String(t.get("text", ""))
 	if not run.is_empty():
-		draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, color)
+		draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, sz, color)
 
 
 static func draw_hairline(ci: CanvasItem, x0: float, y0: float, length: float, vertical: bool = false, col: Color = COL_RULE) -> void:

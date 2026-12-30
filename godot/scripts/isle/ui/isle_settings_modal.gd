@@ -11,6 +11,7 @@ class_name IsleSettingsModal
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleAgentHandoffScript = preload("res://scripts/isle/agents/isle_agent_handoff.gd")
 
 signal quality_mode_changed(mode_id: String)
 signal reduced_motion_changed(enabled: bool)
@@ -858,21 +859,16 @@ func _issue_token_for_selected() -> void:
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 		return
-	var rid := _selected_resident_id()
-	var res: Dictionary = resident_gateway.call("issue_credential", rid) as Dictionary
-	if bool(res.get("ok", false)):
-		_ensure_gateway_listening_for_token()
-		var tok := String(res.get("token", ""))
-		var copied := false
-		var is_web := OS.has_feature("web")
-		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
-			DisplayServer.clipboard_set(tok)
-			copied = is_web or DisplayServer.get_name() != "headless"
-		if copied:
-			_feedback_text = "已请求复制" if is_web else "已复制"
-		elif not tok.is_empty() and resident_gateway.has_method("save_local_token_fallback") and bool(resident_gateway.call("save_local_token_fallback", rid, tok)):
+	var rid: String = _selected_resident_id()
+	var rname: String = _resident_display_name(rid)
+	var iname: String = String(onboarding.get("island_name")) if onboarding != null else "MaiValley"
+	var hres: Dictionary = IsleAgentHandoffScript.issue_and_copy_for_resident(resident_gateway, rid, rname, iname)
+	if bool(hres.get("ok", false)):
+		if bool(hres.get("copied", false)):
+			_feedback_text = "已请求复制接入说明" if bool(hres.get("is_web", false)) else "已复制接入说明"
+		elif bool(hres.get("saved_local", false)):
 			_feedback_text = "已存本地目录"
-		elif not tok.is_empty():
+		elif not String(hres.get("token", "")).is_empty():
 			_feedback_text = "剪贴板受限"
 		else:
 			_feedback_text = "签发失败"

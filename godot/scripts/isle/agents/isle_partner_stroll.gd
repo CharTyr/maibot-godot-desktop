@@ -69,12 +69,16 @@ const WHISPER_FINALE := "跟搭档回到广场"
 const DLG_FINALE_BOTH := "这一圈走下来就熟啦！按 [Tab] 打开口袋能帮我的小屋和你的帐篷挑地方安家；按 [P] 打开掌机能看生活印记，也能切到桌宠让我们在桌面上陪你忙别的事。"
 const DLG_FINALE_CABIN := "这一圈走下来就熟啦！按 [Tab] 打开口袋随时能给我的小屋挑地方；按 [P] 打开掌机还能看生活印记，或切到桌宠在桌面上陪你。"
 const DLG_FINALE_TENT := "这一圈走下来就熟啦！按 [Tab] 打开口袋挑块顺眼的草坪就能搭帐篷；按 [P] 打开掌机还能看生活印记，或切到桌宠在桌面上陪你。"
-const DLG_FINALE_AGENT_INVITE := "对了，你也可以试试用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角来体验一下；在「伙伴接入」签发令牌就能连，不连也没关系～"
-const DLG_FINALE_SETTLED_AGENT_INVITE := "沿着岛上走一圈真惬意呀～对了，你也可以试试用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角体验一下，不连也随时能找我玩！"
+const DLG_FINALE_AGENT_INVITE := "对了，你也可以用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角；点下面复制说明发给它就能连上，不连也没关系～"
+const DLG_FINALE_SETTLED_AGENT_INVITE := "走一圈真惬意呀～你也可以用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角，点下面复制说明发给它就能自动连上！"
 const CHOICE_PLACE_CABIN := "现在帮小屋挑个地方"
 const CHOICE_PITCH_TENT := "现在挑块草地搭帐篷"
-const CHOICE_TRY_CODING_AGENT := "去伙伴接入试试"
+const CHOICE_COPY_PARTNER_AGENT := "复制搭档接入说明"
+const CHOICE_COPY_HERO_AGENT := "复制主角接入说明"
 const CHOICE_FINISH_FREE := "好嘞，我自己慢慢逛"
+const TOAST_COPIED_PARTNER_AGENT := "已复制搭档接入说明，发给你的 Agent 即可"
+const TOAST_COPIED_HERO_AGENT := "已复制主角接入说明，发给你的 Agent 即可"
+const BUBBLE_COPIED_AGENT := "接入说明复制好啦，直接发给你的 Agent 就行～"
 const BUBBLE_FINALE_FREE := "好嘞，有事随时找我聊！"
 const BUBBLE_FINALE_SETTLED := "沿着岛上走一圈真惬意呀～那我先去忙啦，想散步随时叫我！"
 
@@ -731,6 +735,8 @@ func stop(k: Node, reason: String = "stopped", speak_goodbye: bool = false) -> v
 	var saved_gen: int = _claim_gen
 	var p_act: ValleyResidentActor = _get_partner_actor(k)
 	_clear_state()
+	if k != null and k.has_method("cancel_resident_activity"):
+		k.call("cancel_resident_activity", MANAGER, "stroll_stop")
 	if k != null and k.has_method("release_villager_for_player"):
 		k.call("release_villager_for_player", MANAGER, saved_gen, HOLD_ID)
 	if speak_goodbye and p_act != null:
@@ -961,6 +967,8 @@ func _complete_finale(k: Node, p_act: ValleyResidentActor) -> void:
 	var tent_p: bool = (k.get("onboarding") != null and bool(k.onboarding.tent_pending))
 	var saved_gen: int = _claim_gen
 	_clear_state()
+	if k.has_method("cancel_resident_activity"):
+		k.call("cancel_resident_activity", MANAGER, "stroll_complete")
 	if k.has_method("release_villager_for_player"):
 		k.call("release_villager_for_player", MANAGER, saved_gen, HOLD_ID)
 	var hero_act: Variant = k.get("player_actor")
@@ -972,9 +980,15 @@ func _complete_finale(k: Node, p_act: ValleyResidentActor) -> void:
 			k.call("_open_partner_cabin_placement", false, false)
 		elif choice_id == "pitch_tent_now":
 			k.call("_activate_pending_kit_from_prompt", "camp_tent_kit")
-		elif choice_id == "try_coding_agent":
-			if k.get("ui_root") != null and k.ui_root.has_method("open_settings"):
-				k.ui_root.call("open_settings", "maibot")
+		elif choice_id == "copy_partner_agent" or choice_id == "copy_hero_agent":
+			var target_rid: String = MANAGER if choice_id == "copy_partner_agent" else HERO
+			var cres: Dictionary = (k.call("copy_coding_agent_connect_prompt", target_rid) as Dictionary) if k.has_method("copy_coding_agent_connect_prompt") else {}
+			if bool(cres.get("ok", false)):
+				if k.get("ui_root") != null and k.ui_root.has_method("show_toast"):
+					k.ui_root.call("show_toast", TOAST_COPIED_PARTNER_AGENT if target_rid == MANAGER else TOAST_COPIED_HERO_AGENT)
+				var pa_c: ValleyResidentActor = _get_partner_actor(k)
+				if pa_c != null:
+					_speak(pa_c, BUBBLE_COPIED_AGENT, 4.8, true)
 		else:
 			var pa_cb: ValleyResidentActor = _get_partner_actor(k)
 			if pa_cb != null:
@@ -992,7 +1006,8 @@ func _complete_finale(k: Node, p_act: ValleyResidentActor) -> void:
 			"speaker_name": k.db.get_npc_name(IsleVillagersScript.MANAGER_ID),
 			"text": DLG_FINALE_SETTLED_AGENT_INVITE,
 			"choices": [
-				{"id": "try_coding_agent", "label": CHOICE_TRY_CODING_AGENT},
+				{"id": "copy_partner_agent", "label": CHOICE_COPY_PARTNER_AGENT},
+				{"id": "copy_hero_agent", "label": CHOICE_COPY_HERO_AGENT},
 				{"id": "finish_free", "label": CHOICE_FINISH_FREE},
 			],
 		}]
@@ -1019,7 +1034,8 @@ func _complete_finale(k: Node, p_act: ValleyResidentActor) -> void:
 			"text": DLG_FINALE_AGENT_INVITE,
 			"choices": [
 				settle_choice,
-				{"id": "try_coding_agent", "label": CHOICE_TRY_CODING_AGENT},
+				{"id": "copy_partner_agent", "label": CHOICE_COPY_PARTNER_AGENT},
+				{"id": "copy_hero_agent", "label": CHOICE_COPY_HERO_AGENT},
 				{"id": "finish_free", "label": CHOICE_FINISH_FREE},
 			],
 		})

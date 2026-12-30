@@ -156,7 +156,7 @@ const TIPS: Array[Dictionary] = [
 	{
 		"id": "tip_coding_agent",
 		"when": "general",
-		"text": "想试试新鲜玩法的话，也能用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角；按 [P] 到「伙伴接入」签发令牌就能体验。",
+		"text": "想试试新玩法的话，也能用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角；在「伙伴接入」点签发令牌发给它就能连上。",
 	},
 ]
 

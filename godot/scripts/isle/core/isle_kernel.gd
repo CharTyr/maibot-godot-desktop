@@ -815,6 +815,25 @@ func get_partner_stroll_whisper() -> String:
 	return String(_partner_stroll.call("get_hud_whisper_text"))
 
 
+func copy_coding_agent_connect_prompt(target_rid: String) -> Dictionary:
+	var handoff_script: Script = load("res://scripts/isle/agents/isle_agent_handoff.gd") as Script
+	if handoff_script == null:
+		return {"ok": false, "reason": "handoff_script_missing"}
+	var rid: String = target_rid.strip_edges().to_lower()
+	if rid.is_empty():
+		rid = "starter_uchi"
+	var rname: String = get_resident_display_name(rid)
+	if rname.strip_edges().is_empty():
+		if rid == "clover" and onboarding != null and not onboarding.player_name.strip_edges().is_empty():
+			rname = onboarding.player_name.strip_edges()
+		elif db != null and db.has_method("get_npc_name"):
+			rname = String(db.call("get_npc_name", rid)).strip_edges()
+	var iname: String = onboarding.island_name.strip_edges() if onboarding != null else ""
+	if iname.is_empty():
+		iname = "MaiValley"
+	return handoff_script.call("issue_and_copy_for_resident", resident_gateway, rid, rname, iname) as Dictionary
+
+
 func _ensure_lighting_preview() -> RefCounted:
 	if _lighting_preview == null:
 		_lighting_preview = _lighting_preview_script().new()

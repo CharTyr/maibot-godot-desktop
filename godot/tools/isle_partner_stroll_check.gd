@@ -8,6 +8,7 @@ const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IslePartnerStrollScript = preload("res://scripts/isle/agents/isle_partner_stroll.gd")
 const IslePartnerSmallTalkScript = preload("res://scripts/isle/social/isle_partner_small_talk.gd")
+const IsleAgentHandoffScript = preload("res://scripts/isle/agents/isle_agent_handoff.gd")
 const ManagerLinesScript = preload("res://scripts/isle/social/isle_manager_lines.gd")
 const CabinScript = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
@@ -67,6 +68,67 @@ func _partner_bubble_text(k: IsleKernelScript) -> String:
 	if pa == null:
 		return ""
 	return String(pa.active_bubble_info.get("full_text", pa.active_bubble_info.get("text", "")))
+
+
+func _measure_line_font_ground_truth(line: Array, fsz: int) -> float:
+	var sz: int = M.snap_font_size(fsz)
+	var use_f: Font = M.get_bold_font() if sz >= 24 else M.get_body_font()
+	var total: float = 0.0
+	var run: String = ""
+	for tv in line:
+		var t: Dictionary = tv as Dictionary
+		var kind_s: String = String(t.get("kind", "char"))
+		if kind_s == "key":
+			if not run.is_empty():
+				total += use_f.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+				run = ""
+			total += M.measure_pixel_key_badge(String(t.get("id", "")), sz)
+		elif kind_s == "char":
+			run += String(t.get("text", ""))
+	if not run.is_empty():
+		total += use_f.get_string_size(run, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
+	return total
+
+
+func _tcp_rpc_call(
+	peer: StreamPeerTCP,
+	gw: Node,
+	read_buf_ref: Array[String],
+	req_id: int,
+	method: String,
+	params: Dictionary,
+	timeout_ms: int = 3000
+) -> Dictionary:
+	var req: Dictionary = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+	var payload: PackedByteArray = (JSON.stringify(req) + "\n").to_utf8_buffer()
+	var put_err: int = peer.put_data(payload)
+	if put_err != OK:
+		return {"_err": "put_data_%d" % put_err}
+	var deadline: int = Time.get_ticks_msec() + timeout_ms
+	while Time.get_ticks_msec() < deadline:
+		gw.call("poll_once")
+		peer.poll()
+		var avail: int = peer.get_available_bytes()
+		if avail > 0:
+			var got: Array = peer.get_partial_data(avail)
+			if int(got[0]) == OK:
+				var bytes: PackedByteArray = got[1] as PackedByteArray
+				read_buf_ref[0] += bytes.get_string_from_utf8()
+		var nl_i: int = read_buf_ref[0].find("\n")
+		while nl_i >= 0:
+			var line_s: String = read_buf_ref[0].substr(0, nl_i).strip_edges()
+			read_buf_ref[0] = read_buf_ref[0].substr(nl_i + 1)
+			if not line_s.is_empty():
+				var parsed: Variant = JSON.parse_string(line_s)
+				if parsed is Dictionary:
+					var msg: Dictionary = parsed as Dictionary
+					if msg.has("id") and int(msg.get("id", -1)) == req_id:
+						if msg.has("result") and msg["result"] is Dictionary:
+							return msg["result"] as Dictionary
+						return {"_err": str(msg.get("error", "rpc_error"))}
+			nl_i = read_buf_ref[0].find("\n")
+		OS.delay_msec(2)
+	return {"_err": "timeout"}
 
 
 func _tick_partner_arrival(k: IsleKernelScript, max_steps: int = 80) -> void:
@@ -295,7 +357,8 @@ func _test_3_full_4_stop_playthrough() -> void:
 	_check(int(k.ui_root.dialogue.get("_page_idx")) == 1, "t3_stop4_advances_to_page1", "page_idx=%d" % int(k.ui_root.dialogue.get("_page_idx")))
 	var fp1_choices: Array = fp1.get("choices", []) as Array
 	var fp1_has_cabin: bool = false
-	var fp1_has_agent: bool = false
+	var fp1_has_copy_partner: bool = false
+	var fp1_has_copy_hero: bool = false
 	var fp1_has_free: bool = false
 	for ch_v in fp1_choices:
 		var ch: Dictionary = ch_v as Dictionary
@@ -303,26 +366,134 @@ func _test_3_full_4_stop_playthrough() -> void:
 		var lbl_s: String = String(ch.get("label", ""))
 		if cid_s == "place_cabin_now":
 			fp1_has_cabin = true
-		elif cid_s == "try_coding_agent" and lbl_s == IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT:
-			fp1_has_agent = true
+		elif cid_s == "copy_partner_agent" and lbl_s == IslePartnerStrollScript.CHOICE_COPY_PARTNER_AGENT:
+			fp1_has_copy_partner = true
+		elif cid_s == "copy_hero_agent" and lbl_s == IslePartnerStrollScript.CHOICE_COPY_HERO_AGENT:
+			fp1_has_copy_hero = true
 		elif cid_s == "finish_free":
 			fp1_has_free = true
-	_check(fp1_choices.size() == 3 and fp1_has_cabin and fp1_has_agent and fp1_has_free, "t3_stop4_page1_choices_exact", str(fp1_choices))
+	_check(
+		fp1_choices.size() == 4 and fp1_has_cabin and fp1_has_copy_partner and fp1_has_copy_hero and fp1_has_free,
+		"t3_stop4_page1_choices_exact",
+		str(fp1_choices)
+	)
 	k.ui_root.dialogue.close_dialogue("finish_free")
 	_check(_partner_bubble_text(k) == IslePartnerStrollScript.BUBBLE_FINALE_FREE, "t3_stop4_finish_free_bubble", _partner_bubble_text(k))
 
-	# Re-trigger finale and choose "try_coding_agent" -> opens Settings Modal Tab 1 ("伙伴接入")
+	# Re-trigger finale and choose "copy_partner_agent" -> generates self-contained handoff prompt & Partner bubble
+	IsleAgentHandoffScript.last_generated_prompt = ""
 	var pa_fin: ValleyResidentActor = k.world_props.get_npc_actor("starter_uchi")
 	st.call("_complete_finale", k, pa_fin)
 	_check(k.ui_root.dialogue.is_open, "t3_stop4_retrigger_opens_dialogue")
-	k.ui_root.dialogue.close_dialogue("try_coding_agent")
+	k.ui_root.dialogue.close_dialogue("copy_partner_agent")
+	var handoff_p: String = IsleAgentHandoffScript.last_generated_prompt
 	_check(
-		bool(k.ui_root.settings_modal.is_open) and int(k.ui_root.settings_modal.get("_active_tab")) == 1,
-		"t3_stop4_try_coding_agent_opens_partner_access_tab",
-		"open=%s tab=%d" % [str(k.ui_root.settings_modal.is_open), int(k.ui_root.settings_modal.get("_active_tab"))]
+		not handoff_p.is_empty()
+		and handoff_p.contains("starter_uchi")
+		and handoff_p.contains("mvr_")
+		and handoff_p.contains("127.0.0.1:")
+		and handoff_p.contains("mai_valley_mcp.py")
+		and handoff_p.contains("session.authenticate")
+		and handoff_p.contains("self.observe")
+		and handoff_p.contains("action.submit"),
+		"t3_stop4_copy_partner_agent_prompt_complete",
+		"len=%d" % handoff_p.length()
 	)
-	k.ui_root.settings_modal.close_modal()
-	_check(not bool(k.ui_root.settings_modal.is_open), "t3_stop4_settings_modal_closed")
+	_check(_partner_bubble_text(k) == IslePartnerStrollScript.BUBBLE_COPIED_AGENT, "t3_stop4_copy_partner_agent_bubble", _partner_bubble_text(k))
+
+	# Verify Settings Modal Tab 1 ("伙伴接入") _issue_token_for_selected() generates handoff prompt AND preserves raw fallback file
+	k.ui_root.open_settings("maibot")
+	var sm: Control = k.ui_root.settings_modal
+	sm.set("_selected_resident_idx", 0)
+	IsleAgentHandoffScript.last_generated_prompt = ""
+	sm.call("_issue_token_for_selected")
+	var raw_clover_tok: String = FileAccess.get_file_as_string(OS.get_user_data_dir().path_join("issued_token_clover.txt")).strip_edges()
+	var sm_fb: String = String(sm.get("_feedback_text"))
+	_check(
+		raw_clover_tok.begins_with("mvr_")
+		and not raw_clover_tok.contains("\n")
+		and IsleAgentHandoffScript.last_generated_prompt.contains(raw_clover_tok)
+		and (sm_fb == "已复制接入说明" or sm_fb == "已存本地目录"),
+		"t3_settings_modal_issue_generates_prompt_and_preserves_raw_token",
+		"fb=%s tok_prefix=%s" % [sm_fb, raw_clover_tok.substr(0, 8)]
+	)
+	sm.call("close_modal")
+	_check(not bool(sm.get("is_open")), "t3_stop4_settings_modal_closed")
+
+	# Real Loopback TCP Socket E2E Proof: extract Python script from copied prompt & execute exact JSON-RPC calls live
+	var gw_live: Node = k.resident_gateway
+	var prev_tcp_dis: bool = bool(gw_live.get("tcp_disabled_by_flag"))
+	gw_live.set("tcp_disabled_by_flag", false)
+	var listen_ok: bool = bool(gw_live.call("start_listening_from_kernel", 0))
+	var live_port: int = int(gw_live.get("active_port"))
+	_check(listen_ok and live_port > 0, "t3_tcp_e2e_gateway_listening", "ok=%s port=%d" % [str(listen_ok), live_port])
+	var cres_live: Dictionary = k.copy_coding_agent_connect_prompt("starter_uchi")
+	var live_prompt: String = String(cres_live.get("prompt", ""))
+	var live_tok: String = String(cres_live.get("token", ""))
+	var py_start: int = live_prompt.find("```python\n")
+	var py_end: int = live_prompt.find("\n```", py_start + 10) if py_start >= 0 else -1
+	var py_code: String = live_prompt.substr(py_start + 10, py_end - (py_start + 10)) if (py_start >= 0 and py_end > py_start) else ""
+	var py_file: String = OS.get_user_data_dir().path_join("handoff_prompt_probe.py")
+	var py_syntax_ok: bool = false
+	if not py_code.is_empty():
+		var pf: FileAccess = FileAccess.open(py_file, FileAccess.WRITE)
+		if pf != null:
+			pf.store_string(py_code + "\n")
+			pf.close()
+			var py_out: Array = []
+			var py_rc: int = OS.execute("python3", PackedStringArray(["-m", "py_compile", py_file]), py_out, true)
+			py_syntax_ok = (py_rc == 0)
+	_check(
+		bool(cres_live.get("ok", false))
+		and int(cres_live.get("port", 0)) == live_port
+		and py_code.contains(live_tok)
+		and py_code.contains("DEFAULT_PORT = %d" % live_port)
+		and py_syntax_ok,
+		"t3_tcp_e2e_extracted_python_compiles",
+		"ok=%s port=%d py_len=%d py_syntax=%s" % [str(cres_live.get("ok", false)), int(cres_live.get("port", 0)), py_code.length(), str(py_syntax_ok)]
+	)
+	var tcp_peer := StreamPeerTCP.new()
+	var conn_err: int = tcp_peer.connect_to_host("127.0.0.1", live_port)
+	var conn_deadline: int = Time.get_ticks_msec() + 3000
+	while conn_err == OK and Time.get_ticks_msec() < conn_deadline:
+		gw_live.call("poll_once")
+		tcp_peer.poll()
+		if tcp_peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			break
+		OS.delay_msec(2)
+	var read_buf: Array[String] = [""]
+	var auth_r: Dictionary = _tcp_rpc_call(tcp_peer, gw_live, read_buf, 1, "session.authenticate", {
+		"char_id": "starter_uchi",
+		"token": live_tok,
+		"lease_ttl_ms": 60000,
+	})
+	var obs_r: Dictionary = _tcp_rpc_call(tcp_peer, gw_live, read_buf, 2, "self.observe", {})
+	var act_r: Dictionary = _tcp_rpc_call(tcp_peer, gw_live, read_buf, 3, "action.submit", {
+		"request_id": "hello_%d_1" % int(obs_r.get("world_epoch", 1)),
+		"epoch": int(obs_r.get("world_epoch", 1)),
+		"lease_id": String(auth_r.get("lease_id", "")),
+		"control_gen": int(obs_r.get("control_gen", 0)),
+		"verb": "react",
+		"args": {"reaction": "happy"},
+	})
+	var rel_r: Dictionary = _tcp_rpc_call(tcp_peer, gw_live, read_buf, 4, "session.release", {
+		"lease_id": String(auth_r.get("lease_id", "")),
+	})
+	tcp_peer.disconnect_from_host()
+	gw_live.call("stop_listening")
+	gw_live.set("tcp_disabled_by_flag", prev_tcp_dis)
+	gw_live.call("revoke_resident", "starter_uchi")
+	gw_live.call("revoke_resident", "clover")
+	_check(
+		bool(auth_r.get("ok", false))
+		and not String(auth_r.get("lease_id", "")).is_empty()
+		and int(obs_r.get("world_epoch", 0)) >= 1
+		and String(obs_r.get("char_id", "")) == "starter_uchi"
+		and bool(act_r.get("ok", false))
+		and bool(rel_r.get("ok", false)),
+		"t3_tcp_e2e_auth_observe_react_release_ok",
+		"auth=%s obs_cid=%s act=%s rel=%s" % [str(auth_r), String(obs_r.get("char_id", "")), str(act_r), str(rel_r)]
+	)
 
 	k.shutdown_kernel()
 	k.queue_free()
@@ -430,11 +601,13 @@ func _test_4_replay_anti_exploit_indoor_and_cancel() -> void:
 	_check(
 		s_pages.size() == 1
 		and String(sp0.get("text", "")) == IslePartnerStrollScript.DLG_FINALE_SETTLED_AGENT_INVITE
-		and sp0_choices.size() == 2
-		and String((sp0_choices[0] as Dictionary).get("id", "")) == "try_coding_agent"
-		and String((sp0_choices[0] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT
-		and String((sp0_choices[1] as Dictionary).get("id", "")) == "finish_free"
-		and String((sp0_choices[1] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_FINISH_FREE,
+		and sp0_choices.size() == 3
+		and String((sp0_choices[0] as Dictionary).get("id", "")) == "copy_partner_agent"
+		and String((sp0_choices[0] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_COPY_PARTNER_AGENT
+		and String((sp0_choices[1] as Dictionary).get("id", "")) == "copy_hero_agent"
+		and String((sp0_choices[1] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_COPY_HERO_AGENT
+		and String((sp0_choices[2] as Dictionary).get("id", "")) == "finish_free"
+		and String((sp0_choices[2] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_FINISH_FREE,
 		"t4_settled_finale_invite_page_and_choices_exact",
 		"pages=%d text=%s choices=%s" % [s_pages.size(), String(sp0.get("text", "")), str(sp0_choices)]
 	)
@@ -600,7 +773,8 @@ func _test_6_offline_partner_small_talk_tips() -> void:
 		"text": IslePartnerStrollScript.DLG_FINALE_AGENT_INVITE,
 		"choices": [
 			{"id": "place_cabin_now", "label": IslePartnerStrollScript.CHOICE_PLACE_CABIN},
-			{"id": "try_coding_agent", "label": IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT},
+			{"id": "copy_partner_agent", "label": IslePartnerStrollScript.CHOICE_COPY_PARTNER_AGENT},
+			{"id": "copy_hero_agent", "label": IslePartnerStrollScript.CHOICE_COPY_HERO_AGENT},
 			{"id": "finish_free", "label": IslePartnerStrollScript.CHOICE_FINISH_FREE},
 		],
 	})
@@ -608,15 +782,30 @@ func _test_6_offline_partner_small_talk_tips() -> void:
 		"id": "finale_settled_agent_invite",
 		"text": IslePartnerStrollScript.DLG_FINALE_SETTLED_AGENT_INVITE,
 		"choices": [
-			{"id": "try_coding_agent", "label": IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT},
+			{"id": "copy_partner_agent", "label": IslePartnerStrollScript.CHOICE_COPY_PARTNER_AGENT},
+			{"id": "copy_hero_agent", "label": IslePartnerStrollScript.CHOICE_COPY_HERO_AGENT},
+			{"id": "finish_free", "label": IslePartnerStrollScript.CHOICE_FINISH_FREE},
+		],
+	})
+	audit_entries.append({
+		"id": "finale_both",
+		"text": IslePartnerStrollScript.DLG_FINALE_BOTH,
+		"choices": [
+			{"id": "place_cabin_now", "label": IslePartnerStrollScript.CHOICE_PLACE_CABIN},
 			{"id": "finish_free", "label": IslePartnerStrollScript.CHOICE_FINISH_FREE},
 		],
 	})
 	var layout_ok_count: int = 0
 	var layout_fail_detail: String = ""
+	var width_ok_count: int = 0
+	var width_fail_detail: String = ""
 	for sz: Vector2 in tier_sizes:
 		dlg.size = sz
-		var max_lines: int = 3 if (sz.x >= 960.0 and sz.y >= 600.0) else 4
+		var is_hi_raw: bool = (sz.x >= 960.0 and sz.y >= 600.0)
+		var fsz: int = 24 if is_hi_raw else 12
+		var pad_x: float = 16.0 if fsz == 24 else 12.0
+		var lcd_pad_x: float = 14.0 if fsz == 24 else 10.0
+		var max_lines: int = 3 if is_hi_raw else 4
 		var bounds := Rect2(Vector2.ZERO, sz)
 		for a_entry: Dictionary in audit_entries:
 			var tid: String = String(a_entry.get("id", ""))
@@ -632,15 +821,38 @@ func _test_6_offline_partner_small_talk_tips() -> void:
 			var lines: Array = dlg.get("_cached_rich_lines") as Array
 			var box_r: Rect2 = dlg.get("_box_rect") as Rect2
 			var ch_r: Rect2 = dlg.get("_choices_panel_rect") as Rect2
+			var lcd_w: float = box_r.size.x - lcd_pad_x * 2.0
+			var max_inner_px: float = lcd_w - pad_x * 2.0 - 4.0
 			var lines_ok: bool = (not lines.is_empty()) and lines.size() <= max_lines
 			var ch_in_bounds: bool = ch_r.has_area() and ch_r.position.x >= -0.5 and ch_r.position.y >= -0.5 and ch_r.end.x <= bounds.end.x + 0.5 and ch_r.end.y <= bounds.end.y + 0.5
 			var no_overlap: bool = not ch_r.intersects(box_r)
+			var all_lines_width_ok: bool = true
+			for li in range(lines.size()):
+				var ln_toks: Array = lines[li] as Array
+				var m_px: float = M.measure_rich_tokens_px(ln_toks, fsz)
+				var font_px: float = _measure_line_font_ground_truth(ln_toks, fsz)
+				if font_px > max_inner_px or absf(m_px - font_px) > 1.0:
+					all_lines_width_ok = false
+					if width_fail_detail.is_empty():
+						width_fail_detail = "%s@%dx%d line[%d] m_px=%.1f font_px=%.1f max_inner=%.1f" % [tid, int(sz.x), int(sz.y), li, m_px, font_px, max_inner_px]
+					break
+			if all_lines_width_ok:
+				width_ok_count += 1
 			if lines_ok and ch_in_bounds and no_overlap:
 				layout_ok_count += 1
 			elif layout_fail_detail.is_empty():
 				layout_fail_detail = "%s@%dx%d lines=%d/%d box=%s ch=%s" % [tid, int(sz.x), int(sz.y), lines.size(), max_lines, str(box_r), str(ch_r)]
 		dlg.call("close_dialogue", "end_talk")
-	_check(layout_ok_count == 31 * tier_sizes.size(), "t6_all_31_prompts_fit_5_viewport_tiers", "ok=%d/%d %s" % [layout_ok_count, 31 * tier_sizes.size(), layout_fail_detail])
+	_check(
+		layout_ok_count == audit_entries.size() * tier_sizes.size(),
+		"t6_all_32_prompts_fit_5_viewport_tiers",
+		"ok=%d/%d %s" % [layout_ok_count, audit_entries.size() * tier_sizes.size(), layout_fail_detail]
+	)
+	_check(
+		width_ok_count == audit_entries.size() * tier_sizes.size(),
+		"t6_all_32_prompts_pixel_exact_right_edge_5_tiers",
+		"ok=%d/%d %s" % [width_ok_count, audit_entries.size() * tier_sizes.size(), width_fail_detail]
+	)
 
 	# 2. Dialogue Menu & Multi-Turn Cycling ("随便聊聊" -> "再聊两句" x 15 -> "先聊到这")
 	_check(k.get("_interior_stage") == null, "t6_interior_stage_unbuilt_before_dialogue")

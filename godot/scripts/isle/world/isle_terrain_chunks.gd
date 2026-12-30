@@ -1590,14 +1590,6 @@ func invalidate_acre(ax: int, az: int, rebuild_if_visible: bool = true) -> void:
 		_invalidate_chunk_visuals(key)
 
 
-func invalidate_acres(acres: Array, rebuild_if_visible: bool = true) -> void:
-	_pregen_complete_valid = false
-	for ac_v in acres:
-		if ac_v is Vector2i:
-			var ac := ac_v as Vector2i
-			invalidate_acre(ac.x, ac.y, rebuild_if_visible)
-
-
 func invalidate_hidden_chunks() -> void:
 	_pregen_complete_valid = false
 	for ak in _chunks.keys():
@@ -1608,17 +1600,6 @@ func invalidate_hidden_chunks() -> void:
 
 func is_predictive_pregen_in_cooldown() -> bool:
 	return _pregen_cooldown_frames > 0
-
-
-func get_predictive_lookahead_state() -> Dictionary:
-	return {
-		"has_last_pos": _pregen_has_last_pos,
-		"last_dir_xz": _pregen_last_dir_xz,
-		"last_look_acre": _pregen_last_look_acre,
-		"lookahead_m": PREGEN_DEFAULT_LOOKAHEAD_M,
-		"in_cooldown": _pregen_cooldown_frames > 0,
-		"cooldown_frames": _pregen_cooldown_frames,
-	}
 
 
 func get_pregen_stats() -> Dictionary:
@@ -3124,24 +3105,6 @@ func _emit_cliff_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y
 		_emit_outward_quad(st, mid_a, mid_b, foot_b, foot_a, (seg_n * 0.88 + Vector3.UP * 0.46).normalized(), uv_deep)
 
 
-func _emit_oriented_box(st: SurfaceTool, center: Vector3, fwd_ax: Vector3, sz: Vector3, uv: Vector2) -> void:
-	# Strictly right-handed basis (right_ax = UP x fwd_ax) so all faces have CW front winding!
-	var f_n := Vector3(fwd_ax.x, 0.0, fwd_ax.z).normalized()
-	var r_n := Vector3.UP.cross(f_n).normalized()
-	var rx := r_n * (sz.x * 0.5)
-	var uy := Vector3.UP * (sz.y * 0.5)
-	var fz := f_n * (sz.z * 0.5)
-	var v000 := center - rx - uy - fz; var v100 := center + rx - uy - fz
-	var v110 := center + rx + uy - fz; var v010 := center - rx + uy - fz
-	var v001 := center - rx - uy + fz; var v101 := center + rx - uy + fz
-	var v111 := center + rx + uy + fz; var v011 := center - rx + uy + fz
-	_q(st, v010, v110, v111, v011, Vector3.UP, uv)
-	_q(st, v011, v111, v101, v001, f_n, uv)
-	_q(st, v110, v010, v000, v100, -f_n, uv)
-	_q(st, v111, v110, v100, v101, r_n, uv)
-	_q(st, v010, v011, v001, v000, -r_n, uv)
-
-
 func _emit_grass_quad(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y: float, col: Color) -> void:
 	_acre_has_grass = true
 	st.set_color(col)
@@ -3367,18 +3330,6 @@ func _emit_waterfall_curtain(
 		st_mist.set_uv(Vector2(0.0, 0.0)); st_mist.add_vertex(mtl)
 		st_mist.set_uv(Vector2(1.0, 1.0)); st_mist.add_vertex(mbr)
 		st_mist.set_uv(Vector2(0.0, 1.0)); st_mist.add_vertex(mbl)
-
-
-func _emit_cliff_face(st: SurfaceTool, mid_xz: Vector3, span: float, y_top: float, y_bot: float, nrm: Vector3, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2) -> void:
-	var h := maxf(0.18, y_top - y_bot)
-	var is_z := absf(nrm.z) > 0.5
-	var sz_wall := Vector3(span, h, 0.14) if is_z else Vector3(0.14, h, span)
-	var c_wall := Vector3(mid_xz.x, y_bot + h * 0.5, mid_xz.z) - nrm * 0.06
-	_emit_box(st, c_wall, sz_wall, uv_earth if h < 1.8 else uv_deep)
-	# Overhanging grass/snow lip
-	var sz_lip := Vector3(span + 0.06, LIP_THICK, 0.18 + LIP_OVERHANG) if is_z else Vector3(0.18 + LIP_OVERHANG, LIP_THICK, span + 0.06)
-	var c_lip := Vector3(mid_xz.x, y_top - LIP_THICK * 0.45, mid_xz.z) + nrm * (LIP_OVERHANG * 0.4)
-	_emit_box(st, c_lip, sz_lip, uv_lip)
 
 
 func _emit_ramp(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_base: float, rise: float, dir: String, style: String, is_winter: bool, uv_lip: Vector2, uv_earth: Vector2, uv_stone_a: Vector2, uv_stone_b: Vector2, emit_side_a: bool = true, emit_side_b: bool = true) -> void:

@@ -42,7 +42,6 @@ const NO_PLACE_RECTS: Array[Dictionary] = [
 ]
 
 const HARBOR_CAFE_CELL: Vector2i = Vector2i(54, 50)
-const HARBOR_CAFE_DOOR_CELL: Vector2i = Vector2i(56, 54)
 const HARBOR_CLOCK_TOWER_CELL: Vector2i = Vector2i(59, 49)
 
 ## Split-wing 3-tier open-air Harbor Group Photo Stage ("合影台", 2 wings x 3 tiers x 8 slots = 48 synced stand spots).
@@ -270,11 +269,6 @@ static func _south_coast_z(cx: int) -> int:
 
 static var _cached_harbor_state: Dictionary = {}
 static var _cached_harbor_db_sig: String = ""
-
-
-static func clear_harbor_map_cache() -> void:
-	_cached_harbor_state.clear()
-	_cached_harbor_db_sig = ""
 
 
 static func generate_harbor_map(db: Variant = null) -> Dictionary:

@@ -329,6 +329,14 @@ EXTENDED_ISLE_CHECKS=(
   isle_web_runtime_check
   nature_check
 )
+SWARM_ISLE_CHECKS=(
+  isle_swarm_property_invariants_check
+  isle_craft_six_pillars_check
+  isle_swarm_10k_chaos_bots_check
+  isle_swarm_1000_rat_matches_check
+  isle_swarm_loot_visit_invariants_check
+  isle_plaza_200_firework_carts_bench
+)
 
 BUILD_ALL_JOBS="${BUILD_ALL_JOBS:-4}"
 if ! [[ "$BUILD_ALL_JOBS" =~ ^[0-9]+$ ]] || [ "$BUILD_ALL_JOBS" -lt 1 ]; then
@@ -337,7 +345,7 @@ fi
 
 is_serial_isle_check() {
   case "$1" in
-    isle_perf_smoke_check|isle_nintendo_pathfinding_check|isle_hud_phone_dblclick_r34_check|isle_staged_startup_check)
+    isle_perf_smoke_check|isle_nintendo_pathfinding_check|isle_hud_phone_dblclick_r34_check|isle_staged_startup_check|isle_plaza_200_firework_carts_bench|isle_craft_six_pillars_check)
       return 0
       ;;
     *)
@@ -346,12 +354,25 @@ is_serial_isle_check() {
   esac
 }
 
+check_timeout_secs() {
+  case "$1" in
+    isle_swarm_10k_chaos_bots_check|isle_swarm_1000_rat_matches_check|isle_swarm_loot_visit_invariants_check|isle_plaza_200_firework_carts_bench)
+      echo 240
+      ;;
+    *)
+      echo 120
+      ;;
+  esac
+}
+
 run_isle_check() {
   local script_name="$1"
   local log_file="$WORK_TMP/${script_name}.log"
+  local secs
+  secs="$(check_timeout_secs "$script_name")"
   LAST_LOG="$log_file"
   echo "  -> $script_name"
-  run_isolated "$script_name" 120 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${script_name}.gd" -- --no-resident-gateway > "$log_file" 2>&1
+  run_isolated "$script_name" "$secs" "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${script_name}.gd" -- --no-resident-gateway > "$log_file" 2>&1
   LAST_LOG=""
   echo "  [PASS] $script_name"
 }
@@ -442,7 +463,9 @@ run_isle_batch() {
       LAST_LOG="$slg"
       echo "  -> $t (serial)"
       local src=0
-      run_isolated "$t" 120 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${t}.gd" -- --no-resident-gateway > "$slg" 2>&1 || src=$?
+      local t_secs
+      t_secs="$(check_timeout_secs "$t")"
+      run_isolated "$t" "$t_secs" "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${t}.gd" -- --no-resident-gateway > "$slg" 2>&1 || src=$?
       if [ "$src" -ne 0 ]; then
         echo "  [FAIL] $t (rc=$src)" >&2
         failed_name="$t"
@@ -462,8 +485,10 @@ run_isle_batch() {
     fi
     local lg="$log_dir/${t}.log"
     echo "  -> $t"
+    local p_secs
+    p_secs="$(check_timeout_secs "$t")"
     (
-      run_isolated "$t" 120 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${t}.gd" -- --no-resident-gateway
+      run_isolated "$t" "$p_secs" "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${t}.gd" -- --no-resident-gateway
     ) > "$lg" 2>&1 &
     active_pids+=("$!")
     active_names+=("$t")
@@ -487,6 +512,7 @@ run_isolated "desktop_pet_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy
 if [ "$FULL_SUITE" -eq 1 ]; then
   run_isle_batch "extra" "${EXTRA_ISLE_CHECKS[@]}"
   run_isle_batch "extended" "${EXTENDED_ISLE_CHECKS[@]}"
+  run_isle_batch "swarm" "${SWARM_ISLE_CHECKS[@]}"
   run_isolated "isle_full_day_check" 120 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/isle_full_day_check.gd -- --no-resident-gateway
   run_isolated "character_maker_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/character_maker_check.gd -- --no-resident-gateway
   run_isolated "midi_sequencer_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/midi_sequencer_check.gd -- --no-resident-gateway

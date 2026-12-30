@@ -165,9 +165,6 @@ var _bubble_base_y: float = 2.98
 var _bubble_pages: Array[String] = []
 var _bubble_page_idx: int = 0
 var _bubble_page_dur: float = 2.6
-var light_touch_count: int = 0
-var last_touch_perception: Dictionary = {}
-var recent_perceptions: Array[Dictionary] = []
 
 # --- r18: 手持 3D 像素道具挂点节点 ---
 var prop_socket: Node3D
@@ -231,7 +228,6 @@ var _travel_speed := 0.0
 var _heading := Vector2.ZERO
 var _walk_speed: float = 4.4
 var _walk_facing_back: bool = false
-var _footstep_dist_m: float = 0.0
 var _last_foot_strike_half: int = -1
 var _footstep_phase_rad: float = PI * 0.56
 var _footstep_next_right: bool = false
@@ -247,7 +243,7 @@ var footstep_emit_count: int = 0
 const ARRIVAL_HEIGHT_M := 0.14
 var _walk_stuck_accum: float = 0.0
 
-# --- 6 阶段垂钓角色与 3D 鱼竿编舞状态 + 轻触情境连击 ---
+# --- 6 阶段垂钓角色与 3D 鱼竿编舞状态 ---
 var _fishing_phase: String = ""
 var _fishing_charge_ratio: float = 0.0
 var _fishing_phase_t: float = 0.0
@@ -257,8 +253,10 @@ var _fishing_bite_hop_timer: float = 0.0
 var _fishing_celebrate_timer: float = 0.0
 var _fishing_trophy_node: Node3D = null
 var _fishing_trophy_timer: float = 0.0
-var _last_touch_ms: int = 0
-var _touch_combo: int = 0
+var _rig_cached_nf: Color = Color(-1, -1, -1, -1)
+var _rig_cached_wl: float = -1.0
+var _rig_cached_wy: float = -10000.0
+var _rig_cached_sm: float = -1.0
 
 # --- 3D 体素工具与节庆手持挥动/浇水/射击/跃河/攀爬动作状态 ---
 var _tool_action_kind: String = ""
@@ -708,67 +706,6 @@ func get_state_name() -> String:
 	return "unknown"
 
 
-func react_to_light_touch(context_hint: Dictionary = {}) -> Dictionary:
-	var now_ms: int = Time.get_ticks_msec()
-	if _last_touch_ms > 0 and (now_ms - _last_touch_ms) <= 2200:
-		_touch_combo += 1
-	else:
-		_touch_combo = 1
-	_last_touch_ms = now_ms
-
-	var feedback: String = "icon"
-	if state == State.STANDING:
-		_greet_hop_dur = 0.29 if (_touch_combo >= 3 and _fishing_phase.is_empty()) else 0.24
-		trigger_greet_hop()
-		feedback = "hop_and_icon"
-	else:
-		_forced_blink_timer = maxf(_forced_blink_timer, 0.16)
-
-	var chosen_emote: String = "heart"
-	var act_kind: String = String(context_hint.get("activity_kind", "")).to_lower()
-	var role_kind: String = String(context_hint.get("role", "")).to_lower()
-	if _fishing_phase == "biting":
-		chosen_emote = "alert"
-	elif _fishing_phase in ["waiting", "nibbling", "reeling"]:
-		chosen_emote = "think"
-	elif equipped_prop_id == "book" or act_kind == "reading":
-		chosen_emote = "book" if _touch_combo == 1 else "heart"
-	elif equipped_prop_id in ["coffee_cup", "tea_cup", "croissant", "pastry"] or active_activity_posture in ["tea", "cooking"]:
-		chosen_emote = "coffee" if _touch_combo == 1 else "happy"
-	elif equipped_prop_id == "music_sheet" or role_kind == "musical_stage":
-		chosen_emote = "music"
-	elif equipped_prop_id in ["watering_can", "flower_bouquet", "apple_fruit"] or active_activity_posture in ["watering", "foraging"]:
-		chosen_emote = "leaf"
-	elif bool(context_hint.get("is_wet_or_cold", false)):
-		chosen_emote = "sweat"
-	elif bool(context_hint.get("is_hungry", false)):
-		chosen_emote = "coffee"
-	elif bool(context_hint.get("is_sleepy", false)):
-		chosen_emote = "think"
-	elif _touch_combo == 2:
-		chosen_emote = "happy"
-	elif _touch_combo >= 3:
-		chosen_emote = "music" if (_touch_combo % 2 == 1) else "chat"
-
-	show_pixel_bubble(chosen_emote, "", 1.8)
-	light_touch_count += 1
-	var perception := {
-		"seq": light_touch_count,
-		"kind": "player_light_touch",
-		"char_id": char_id,
-		"state": get_state_name(),
-		"feedback": feedback,
-		"emote": chosen_emote,
-		"combo": _touch_combo,
-		"ticks_msec": now_ms
-	}
-	last_touch_perception = perception.duplicate(true)
-	recent_perceptions.append(perception)
-	if recent_perceptions.size() > 16:
-		recent_perceptions.pop_front()
-	return last_touch_perception
-
-
 static func _get_or_build_selection_ring_texture() -> ImageTexture:
 	if _selection_ring_tex_cache != null:
 		return _selection_ring_tex_cache
@@ -798,15 +735,6 @@ static func _get_or_build_selection_ring_texture() -> ImageTexture:
 				img.set_pixel(x, y, col_ring)
 	_selection_ring_tex_cache = ImageTexture.create_from_image(img)
 	return _selection_ring_tex_cache
-
-
-func set_player_selected(selected: bool) -> void:
-	is_player_selected = selected
-	if selection_ring_mi != null:
-		selection_ring_mi.visible = selected
-		selection_ring_mi.scale = Vector3.ONE
-		selection_ring_mi.rotation = Vector3.ZERO
-		_sync_selection_ring_position(0.0)
 
 
 func _sync_selection_ring_position(hop_y: float = 0.0) -> void:
@@ -1275,18 +1203,6 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 			prop_socket.visible = true
 
 
-func get_fishing_rod_tip_world_pos(fallback_wp: Vector3 = Vector3.ZERO) -> Vector3:
-	if equipped_prop_id.begins_with("fishing_rod") and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
-		var tip_n: Node3D = equipped_prop_node.get_node_or_null("RodTipAnchor") as Node3D
-		if tip_n != null and tip_n.is_inside_tree():
-			return tip_n.global_position
-	var base_p: Vector3 = global_position if is_inside_tree() else current_anchor_pos
-	var dir_w: Vector3 = fallback_wp - base_p
-	dir_w.y = 0.0
-	var fwd: Vector3 = dir_w.normalized() if dir_w.length_squared() > 0.01 else Vector3.FORWARD
-	return base_p + fwd * 1.18 + Vector3(0.0, 1.56, 0.0)
-
-
 func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.ZERO, extra: Dictionary = {}) -> void:
 	var ph: String = phase.strip_edges().to_lower()
 	if water_world_pos != Vector3.ZERO:
@@ -1687,14 +1603,6 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	_sync_attachments_transform(0.0)
 	emit_signal("prop_changed", char_id, equipped_prop_id)
 	return {"ok": true, "char_id": char_id, "equipped_prop": equipped_prop_id}
-
-
-func equip_held_item(catalog: ValleyCatalog, p_item_id: String, prop_id: String, hand_side_override: int = 0) -> Dictionary:
-	var res: Dictionary = equip_handheld_prop(catalog, prop_id, hand_side_override)
-	if bool(res.get("ok", false)):
-		held_item_id = p_item_id.strip_edges()
-		res["held_item_id"] = held_item_id
-	return res
 
 
 func unequip_handheld_prop(emit_ev: bool = true) -> void:
@@ -2187,12 +2095,6 @@ func _seat_claim_error() -> String:
 	return ""
 
 
-func reserved_socket_uid() -> String:
-	if state != State.WALKING or not active_nav_meta.has("reserved_socket"):
-		return ""
-	return active_nav_meta.reserved_socket if _seat_claim_error().is_empty() else ""
-
-
 func cancel_navigation(reason: String = "interrupted") -> void:
 	if state == State.DRIVEN:
 		_apply_camera_orientation(0.0)
@@ -2283,17 +2185,6 @@ func follow_nav_waypoints(
 	shadow_mi.visible = true
 
 
-func get_remaining_nav_polyline() -> Array[Vector3]:
-	var pts: Array[Vector3] = []
-	if state == State.WALKING and not active_nav_waypoints.is_empty():
-		pts.append(current_anchor_pos)
-		for i in range(_nav_wp_idx, active_nav_waypoints.size()):
-			pts.append(active_nav_waypoints[i])
-	elif last_completed_nav_path.size() >= 2:
-		pts = last_completed_nav_path.duplicate()
-	return pts
-
-
 func _update_standing_facing_from_world() -> void:
 	if _world_facing_xz.length_squared() < 0.0004:
 		return
@@ -2350,13 +2241,6 @@ func trigger_greet_hop() -> void:
 	if state == State.STANDING:
 		_greet_hop_timer = _greet_hop_dur
 		_forced_blink_timer = 0.16
-
-
-func set_force_blink_preview(enabled: bool) -> void:
-	_force_blink_override = enabled
-	_rig_dirty = true
-	_refresh_sprite_texture()
-	_sync_voxel_rig(0.0, true)
 
 
 var _cam_angles_synced_once: bool = false
@@ -2475,28 +2359,12 @@ func end_driven_control() -> void:
 		_refresh_sprite_texture()
 
 
-func get_foot_contact_state() -> Dictionary:
-	## 模块化双脚踩地接触状态（供草地露珠/沙滩脚印/涉水涟漪/脚步声按单脚触地精确采样）。
-	var moving_now: bool = ((state == State.WALKING) or (state == State.DRIVEN and _driven_moving)) and _stride.is_active()
-	var sup: int = _stride.active_support_foot() if moving_now else -1
-	var l_lift: int = _stride.foot_lift_px(0) if moving_now else 0
-	var r_lift: int = _stride.foot_lift_px(1) if moving_now else 0
-	return {
-		"moving": moving_now,
-		"pose_index": _stride.pose_index() if moving_now else 0,
-		"support_foot": sup,
-		"left_grounded": l_lift == 0,
-		"right_grounded": r_lift == 0,
-		"left_lift_px": l_lift,
-		"right_lift_px": r_lift,
-	}
-
-
 func _active_arm_hold_mode() -> int:
 	if equipped_prop_id.is_empty() or state == State.SITTING:
 		return Limbs.ArmMode.IDLE
-	if equipped_prop_id in ["umbrella", "rain_umbrella", "spring_lantern_hand", "glow_lightstick", "star_wand", "bug_net", "bug_net_flimsy", "bug_net_golden"]:
-		return Limbs.ArmMode.HOLD_HIGH
+	match equipped_prop_id:
+		"umbrella", "rain_umbrella", "spring_lantern_hand", "glow_lightstick", "star_wand", "bug_net", "bug_net_flimsy", "bug_net_golden":
+			return Limbs.ArmMode.HOLD_HIGH
 	return Limbs.ArmMode.HOLD
 
 
@@ -2866,14 +2734,6 @@ func _emit_surface_footstep(ctx_d: Dictionary, is_right: bool, run_ratio: float,
 		is_landing
 	)
 
-
-func _emit_soft_footstep() -> void:
-	var ctx_d := resolve_footstep_context_at(current_anchor_pos)
-	_footstep_next_right = not _footstep_next_right
-	_emit_surface_footstep(ctx_d, _footstep_next_right, _voxel_run_ratio, _locomotion_sneaking, false)
-
-
-var _last_sprite_sig: int = 0
 
 func _refresh_sprite_texture() -> void:
 	if sprite_mat == null or _is_2d_sprite_hidden():
@@ -3321,7 +3181,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		if not voxel_rig.visible and not instant:
 			return
 		var act_travel_off := Vector3.ZERO
-		if tool_active and _tool_action_kind in ["vault_river", "climb_cliff"]:
+		if tool_active and (_tool_action_kind == "vault_river" or _tool_action_kind == "climb_cliff"):
 			var u_tr := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
 			act_travel_off = _tool_motion().eval_vault_or_climb_offset(_tool_action_kind, u_tr, _tool_action_delta_world)
 		var want_rig_pos := Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z) + act_travel_off
@@ -3332,14 +3192,21 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	if sprite_mat != null:
 		var nf: Variant = sprite_mat.get_shader_parameter("night_ambient_floor")
 		if nf is Color:
-			voxel_rig.set_night_ambient_floor(nf as Color)
+			var nfc := nf as Color
+			if nfc != _rig_cached_nf:
+				_rig_cached_nf = nfc
+				voxel_rig.set_night_ambient_floor(nfc)
 		var wl_v: Variant = sprite_mat.get_shader_parameter("swim_waterline_uv")
 		var sm_v: Variant = sprite_mat.get_shader_parameter("swim_submerge_mix")
 		var wl := float(wl_v) if (wl_v is float or wl_v is int) else 1.0
 		var sm := float(sm_v) if (sm_v is float or sm_v is int) else 0.0
 		in_water = (wl < 0.99 or sm > 0.01)
 		var water_world_y := (global_position.y if is_inside_tree() else current_anchor_pos.y) + 1.02 if wl < 0.99 else -999.0
-		voxel_rig.set_swim_shader_params(wl, water_world_y, sm)
+		if not is_equal_approx(wl, _rig_cached_wl) or not is_equal_approx(water_world_y, _rig_cached_wy) or not is_equal_approx(sm, _rig_cached_sm):
+			_rig_cached_wl = wl
+			_rig_cached_wy = water_world_y
+			_rig_cached_sm = sm
+			voxel_rig.set_swim_shader_params(wl, water_world_y, sm)
 
 	var seated := _uses_sitting_pose()
 	var napping_ground := (state == State.DRIVEN and not _driven_moving and active_activity_posture == "napping")
@@ -3419,7 +3286,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	var reading_book := (equipped_prop_id == "book" and seated and not resting_on_bed and (active_activity_posture == "reading" or is_getting_up()))
 	var hold_k_now := 0 if prop_hand_side >= 0 else 1
 	var has_handheld_prop := not equipped_prop_id.is_empty() and equipped_prop_node != null and is_instance_valid(equipped_prop_node)
-	var is_holding_umb := equipped_prop_id in ["umbrella", "rain_umbrella"]
+	var is_holding_umb := equipped_prop_id == "umbrella" or equipped_prop_id == "rain_umbrella"
 	var umb_side_open := (
 		sin(clampf((rel_yaw_deg * float(prop_hand_side) - 8.0) / 72.0, 0.0, 1.0) * PI)
 		if is_holding_umb else 0.0
@@ -3481,7 +3348,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	)
 	if can_skip_idle:
 		if has_handheld_prop and equipped_prop_node.has_meta("voxel_tool_3d"):
-			if is_holding_umb or equipped_prop_id in ["spring_lantern_hand", "lantern", "hand_lantern"]:
+			if is_holding_umb or equipped_prop_id == "spring_lantern_hand" or equipped_prop_id == "lantern" or equipped_prop_id == "hand_lantern":
 				_sync_voxel_tool_attachment(0.0)
 		return
 

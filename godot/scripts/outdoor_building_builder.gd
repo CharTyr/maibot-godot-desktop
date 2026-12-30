@@ -164,19 +164,6 @@ static func get_roof_group(bldg_node: Node3D) -> Node3D:
 	return bldg_node.get_node_or_null(ROOF_GROUP_NAME) as Node3D
 
 
-static func next_wing_mode(cur_mode: String) -> String:
-	var idx: int = WING_MODES.find(cur_mode)
-	return WING_MODES[(idx + 1) % WING_MODES.size()]
-
-
-static func wing_label_zh(w_mode: String) -> String:
-	match w_mode:
-		"left_l": return "左L副翼"
-		"right_l": return "右L副翼"
-		"rear_t": return "后T附楼"
-		_: return "无副翼"
-
-
 static func _resolve_depth_z(spec: Dictionary) -> float:
 	var min_d: float = 1.15 if bool(spec.get("pass_through_arch", false)) else 2.0
 	return clampf(float(spec.get("depth_m", 3.0)), min_d, 16.0)
@@ -190,7 +177,7 @@ static func compute_wing_world_xz(origin_xz: Vector2, rot_y_rad: float, local_of
 
 static func compute_wing_layout(spec: Dictionary) -> Dictionary:
 	var w_mode: String = String(spec.get("wing_mode", "none"))
-	if not (w_mode in ["left_l", "right_l", "rear_t"]):
+	if w_mode != "left_l" and w_mode != "right_l" and w_mode != "rear_t":
 		return {"active": false, "mode": "none"}
 	var width_x: float = clampf(float(spec.get("width_m", 4.0)), 2.0, 18.0)
 	var depth_z: float = _resolve_depth_z(spec)
@@ -233,32 +220,6 @@ static func next_theme_id(cur_id: String) -> String:
 		if String(OUTDOOR_THEMES[i]["id"]) == cur_id:
 			return String(OUTDOOR_THEMES[(i + 1) % OUTDOOR_THEMES.size()]["id"])
 	return String(OUTDOOR_THEMES[0]["id"])
-
-
-static func next_roof_type(cur_roof: String) -> String:
-	var idx: int = ROOF_TYPES.find(cur_roof)
-	return ROOF_TYPES[(idx + 1) % ROOF_TYPES.size()]
-
-
-static func roof_label_zh(roof_type: String) -> String:
-	match roof_type:
-		"gable":
-			return "正向人字山墙顶"
-		"gable_wide":
-			return "横向宽坡街景顶"
-		"shed":
-			return "单坡层叠石板顶"
-		"mansard":
-			return "四坡折线阁楼顶"
-		"gambrel":
-			return "荷式折线谷仓顶"
-		"hip_pavilion":
-			return "四阿攒尖凉亭顶"
-		"flat_parapet":
-			return "女墙雉堞平顶露台"
-		"dome_kasbah":
-			return "砂岩八角穹顶塔"
-	return roof_type
 
 
 static func compute_front_wall_local_z(spec: Dictionary, floor_idx: int = 0) -> float:
@@ -1576,10 +1537,6 @@ static func _build_mansard_roof(st: SurfaceTool, fw: float, fd: float, y0: float
 			continue
 		var rail_x: float = (cx0 + 0.02) if fx_s < 0.0 else (cx1 - 0.02)
 		_add_box(st, Vector3(0.09, 0.16, maxf(0.4, cap_d - 0.22)), Vector3(rail_x, y0 + rh + 0.18, 0.0), uv_accent)
-
-
-static func _add_frustum_box(st: SurfaceTool, w0: float, d0: float, w1: float, d1: float, y0: float, y1: float, uv_side: Vector2, uv_cap: Vector2) -> void:
-	_add_asym_frustum_box(st, -w0 * 0.5, w0 * 0.5, d0, -w1 * 0.5, w1 * 0.5, d1, y0, y1, uv_side, uv_cap)
 
 
 static func _add_asym_frustum_box(st: SurfaceTool, x0_bot: float, x1_bot: float, d0: float, x0_top: float, x1_top: float, d1: float, y0: float, y1: float, uv_side: Vector2, uv_cap: Vector2) -> void:

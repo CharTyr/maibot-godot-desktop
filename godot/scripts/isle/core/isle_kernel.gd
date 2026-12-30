@@ -85,6 +85,7 @@ static func _home_eval_script() -> Script: return load("res://scripts/isle/meta/
 static func _companion_moment_script() -> Script: return load("res://scripts/isle/agents/isle_companion_moment.gd") as Script
 static func _duo_micro_events_script() -> Script: return load("res://scripts/isle/agents/isle_duo_micro_events.gd") as Script
 static func _partner_stroll_script() -> Script: return load("res://scripts/isle/agents/isle_partner_stroll.gd") as Script
+static func _partner_small_talk_script() -> Script: return load("res://scripts/isle/social/isle_partner_small_talk.gd") as Script
 static func _lighting_preview_script() -> Script: return load("res://scripts/valley_lighting_preview.gd") as Script
 static func _bubble_layout_script() -> Script: return load("res://scripts/bubble_layout.gd") as Script
 
@@ -317,6 +318,10 @@ var _partner_stroll: RefCounted = null
 var partner_stroll: RefCounted:
 	get: return _ensure_partner_stroll()
 	set(v): _partner_stroll = v
+var _partner_small_talk: RefCounted = null
+var partner_small_talk: RefCounted:
+	get: return _ensure_partner_small_talk()
+	set(v): _partner_small_talk = v
 var camera_rig: IsleCameraRigScript
 var player_controller: IslePlayerControllerScript
 var player_actor: ValleyResidentActor = null
@@ -798,6 +803,12 @@ func _ensure_partner_stroll() -> RefCounted:
 	return _partner_stroll
 
 
+func _ensure_partner_small_talk() -> RefCounted:
+	if _partner_small_talk == null:
+		_partner_small_talk = _partner_small_talk_script().new()
+	return _partner_small_talk
+
+
 func get_partner_stroll_whisper() -> String:
 	if _partner_stroll == null:
 		return ""
@@ -1083,6 +1094,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	_companion_moment = null
 	_duo_micro_events = null
 	_partner_stroll = null
+	_partner_small_talk = null
 	_gateway_module_proxy = _DeferredGatewayModule.new(self)
 	_rebind_resident_and_home_aliases()
 
@@ -3642,6 +3654,8 @@ func _on_session_world_imported() -> void:
 		_duo_micro_events.reset_runtime()
 	if _partner_stroll != null:
 		_partner_stroll.call("reset_runtime", self)
+	if _partner_small_talk != null:
+		_partner_small_talk.call("reset_runtime")
 	_sync_exhibition_season_runtime()
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
@@ -13530,7 +13544,10 @@ func _open_partner_dialogue() -> void:
 			choices.append({"id": "stroll_stop", "label": "先逛到这儿吧"})
 		if villagers.cabin_pending:
 			choices.append({"id": "place_cabin", "label": "搭档小屋选址"})
-		choices.append({"id": "greet", "label": "打个招呼"})
+		if _is_partner_live_ai_online():
+			choices.append({"id": "greet", "label": "打个招呼"})
+		else:
+			choices.append({"id": "small_talk", "label": "随便聊聊"})
 		if not sit_act.is_empty():
 			choices.append({"id": "sit_together", "label": "一起坐下"})
 		if not stroll_on and not is_away_from_main_island():
@@ -13572,6 +13589,8 @@ func _open_partner_dialogue() -> void:
 			_open_partner_cabin_placement(false, false)
 		elif cid == "greet":
 			_talk_to_npc(vid)
+		elif cid == "small_talk":
+			_open_partner_small_talk(true)
 		elif cid == "sit_together" and not sit_act.is_empty():
 			_dispatch_rimworld_action(sit_act)
 		elif cid == "gift":
@@ -13586,6 +13605,77 @@ func _open_partner_dialogue() -> void:
 			_open_profiles()
 		elif cid.begins_with("seasonal:"):
 			_handle_seasonal_choice(vid, cid.substr("seasonal:".length()))
+	)
+
+
+func _is_partner_live_ai_online() -> bool:
+	var vid: String = IsleVillagersScript.MANAGER_ID
+	if is_resident_ai_online_fast(vid):
+		return true
+	if _maibot_companion != null and is_instance_valid(_maibot_companion):
+		if String(_maibot_companion.get("bound_resident_id")) == vid and bool(_maibot_companion.call("is_ready")):
+			return true
+	return false
+
+
+func _open_partner_small_talk(first_turn: bool = true) -> void:
+	if not villagers.manager_only or is_visiting_home() or is_away_from_main_island() or _is_partner_live_ai_online():
+		return
+	var vid: String = IsleVillagersScript.MANAGER_ID
+	if first_turn:
+		if session != null and not session.read_only:
+			var gr: Dictionary = session.commit_op("player", "partner_small_talk", func() -> Dictionary:
+				return villagers.talk_to_villager(vid, clock.get_current_day_key(), db, session.world_seed, nook_miles)
+			)
+			if not bool(gr.get("ok", false)) and ui_root != null:
+				ui_root.show_toast("互动记录保存失败，请检查存档状态")
+		elif session != null and session.read_only and ui_root != null:
+			ui_root.show_toast("当前处于只读恢复模式，互动进度未写入存档")
+	if game != null and game.is_inside_tree():
+		ValleyToyboxSfxScript.play_resident_chirp(vid, game)
+	elif is_inside_tree():
+		ValleyToyboxSfxScript.play_resident_chirp(vid, self)
+	if is_interior_active() and _interior_stage != null and _interior_stage._indoor_npc_actors.has(vid):
+		var in_act: ValleyResidentActor = _interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
+		if in_act != null and is_instance_valid(in_act):
+			if player_actor != null:
+				player_actor.face_towards_world_pos(in_act.current_anchor_pos)
+				if in_act.is_seated_or_seating():
+					in_act.look_at_curiosity(player_actor.current_anchor_pos + Vector3(0.0, 1.35, 0.0), 4.0, true)
+				else:
+					in_act.face_towards_world_pos(player_actor.current_anchor_pos)
+					if first_turn:
+						in_act.trigger_greet_hop()
+			in_act.show_pixel_bubble("happy" if first_turn else "sparkle", "", 1.8)
+	elif world_props != null and world_props._npc_actors.has(vid):
+		var out_act: ValleyResidentActor = world_props._npc_actors[vid] as ValleyResidentActor
+		if out_act != null and is_instance_valid(out_act):
+			if player_actor != null:
+				player_actor.face_towards_world_pos(out_act.current_anchor_pos)
+				if out_act.is_seated_or_seating():
+					out_act.look_at_curiosity(player_actor.current_anchor_pos + Vector3(0.0, 1.35, 0.0), 4.0, true)
+				else:
+					out_act.face_towards_world_pos(player_actor.current_anchor_pos)
+					if first_turn:
+						out_act.trigger_greet_hop()
+			out_act.show_pixel_bubble("happy" if first_turn else "sparkle", "", 1.8)
+			if autonomy != null and player_actor != null:
+				autonomy.pause_for_conversation(vid, out_act, player_actor)
+	var tip: Dictionary = partner_small_talk.call("pick_next_tip", self, first_turn) as Dictionary
+	var tip_text: String = String(tip.get("text", ""))
+	if tip_text.is_empty() or ui_root == null:
+		return
+	ui_root.open_dialogue([{
+		"speaker_id": vid,
+		"speaker_name": db.get_npc_name(vid),
+		"text": tip_text,
+		"choices": [
+			{"id": "more_talk", "label": "再聊两句"},
+			{"id": "end_talk", "label": "先聊到这"},
+		],
+	}], func(choice_id: String) -> void:
+		if choice_id == "more_talk":
+			_open_partner_small_talk(false)
 	)
 
 
@@ -20071,6 +20161,8 @@ func shutdown_kernel() -> void:
 		_duo_micro_events.reset_runtime()
 	if _partner_stroll != null:
 		_partner_stroll.call("reset_runtime", self)
+	if _partner_small_talk != null:
+		_partner_small_talk.call("reset_runtime")
 	_free_stashed_main_terrain_chunks()
 	_invalidate_live_atmos_cache()
 	if _active_midi_dialog != null and is_instance_valid(_active_midi_dialog):

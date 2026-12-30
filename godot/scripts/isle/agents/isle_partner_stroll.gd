@@ -69,8 +69,11 @@ const WHISPER_FINALE := "跟搭档回到广场"
 const DLG_FINALE_BOTH := "这一圈走下来就熟啦！按 [Tab] 打开口袋能帮我的小屋和你的帐篷挑地方安家；按 [P] 打开掌机能看生活印记，也能切到桌宠让我们在桌面上陪你忙别的事。"
 const DLG_FINALE_CABIN := "这一圈走下来就熟啦！按 [Tab] 打开口袋随时能给我的小屋挑地方；按 [P] 打开掌机还能看生活印记，或切到桌宠在桌面上陪你。"
 const DLG_FINALE_TENT := "这一圈走下来就熟啦！按 [Tab] 打开口袋挑块顺眼的草坪就能搭帐篷；按 [P] 打开掌机还能看生活印记，或切到桌宠在桌面上陪你。"
+const DLG_FINALE_AGENT_INVITE := "对了，你也可以试试用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角来体验一下；在「伙伴接入」签发令牌就能连，不连也没关系～"
+const DLG_FINALE_SETTLED_AGENT_INVITE := "沿着岛上走一圈真惬意呀～对了，你也可以试试用常用的 Coding Agent（如 WorkBuddy、Claude Code、Codex）连上我或主角体验一下，不连也随时能找我玩！"
 const CHOICE_PLACE_CABIN := "现在帮小屋挑个地方"
 const CHOICE_PITCH_TENT := "现在挑块草地搭帐篷"
+const CHOICE_TRY_CODING_AGENT := "去伙伴接入试试"
 const CHOICE_FINISH_FREE := "好嘞，我自己慢慢逛"
 const BUBBLE_FINALE_FREE := "好嘞，有事随时找我聊！"
 const BUBBLE_FINALE_SETTLED := "沿着岛上走一圈真惬意呀～那我先去忙啦，想散步随时叫我！"
@@ -182,6 +185,29 @@ static func _hero_holding_rod(k: Node) -> bool:
 	var eq: Dictionary = k.pockets.call("get_equipped_item") as Dictionary
 	var iid: String = String(eq.get("id", ""))
 	return ROD_IDS.has(iid)
+
+
+static func _has_any_agent_experience(k: Node) -> bool:
+	if k == null:
+		return false
+	if k.has_method("is_resident_ai_online_fast"):
+		if bool(k.call("is_resident_ai_online_fast", HERO)) or bool(k.call("is_resident_ai_online_fast", MANAGER)):
+			return true
+	var rg: Object = k.get("_resident_gateway") as Object
+	if rg != null and is_instance_valid(rg):
+		var rids: Array[String] = [HERO, MANAGER]
+		for rid: String in rids:
+			if (
+				(rg.has_method("has_credential") and bool(rg.call("has_credential", rid)))
+				or (rg.has_method("is_agent_online") and bool(rg.call("is_agent_online", rid)))
+				or (rg.has_method("is_resident_ai_online") and bool(rg.call("is_resident_ai_online", rid)))
+				or (rg.has_method("has_companion_credential") and bool(rg.call("has_companion_credential", rid)))
+			):
+				return true
+	var mb: Object = k.get("_maibot_companion") as Object
+	if mb != null and is_instance_valid(mb) and mb.has_method("is_ready") and bool(mb.call("is_ready")):
+		return true
+	return false
 
 
 static func _get_partner_actor(k: Node) -> ValleyResidentActor:
@@ -940,36 +966,75 @@ func _complete_finale(k: Node, p_act: ValleyResidentActor) -> void:
 	var hero_act: Variant = k.get("player_actor")
 	if p_act != null and is_instance_valid(hero_act) and hero_act is Node3D:
 		p_act.face_towards_world_pos((hero_act as Node3D).global_position)
+	var has_agent_exp: bool = _has_any_agent_experience(k)
+	var on_finale_choice: Callable = func(choice_id: String) -> void:
+		if choice_id == "place_cabin_now":
+			k.call("_open_partner_cabin_placement", false, false)
+		elif choice_id == "pitch_tent_now":
+			k.call("_activate_pending_kit_from_prompt", "camp_tent_kit")
+		elif choice_id == "try_coding_agent":
+			if k.get("ui_root") != null and k.ui_root.has_method("open_settings"):
+				k.ui_root.call("open_settings", "maibot")
+		else:
+			var pa_cb: ValleyResidentActor = _get_partner_actor(k)
+			if pa_cb != null:
+				_speak(pa_cb, BUBBLE_FINALE_FREE, 4.2, true)
 	if not cabin_p and not tent_p:
-		_speak(p_act, BUBBLE_FINALE_SETTLED, 5.5, true)
+		if has_agent_exp:
+			_speak(p_act, BUBBLE_FINALE_SETTLED, 5.5, true)
+			return
+		if p_act != null:
+			p_act.show_pixel_bubble("heart", "", 2.0)
+		if k.get("autonomy") != null and p_act != null and is_instance_valid(hero_act):
+			k.autonomy.call("pause_for_conversation", MANAGER, p_act, hero_act)
+		var settled_pages: Array[Dictionary] = [{
+			"speaker_id": IsleVillagersScript.MANAGER_ID,
+			"speaker_name": k.db.get_npc_name(IsleVillagersScript.MANAGER_ID),
+			"text": DLG_FINALE_SETTLED_AGENT_INVITE,
+			"choices": [
+				{"id": "try_coding_agent", "label": CHOICE_TRY_CODING_AGENT},
+				{"id": "finish_free", "label": CHOICE_FINISH_FREE},
+			],
+		}]
+		if k.get("ui_root") != null:
+			k.ui_root.open_dialogue(settled_pages, on_finale_choice)
 		return
 	if p_act != null:
 		p_act.show_pixel_bubble("heart", "", 2.0)
 	if k.get("autonomy") != null and p_act != null and is_instance_valid(hero_act):
 		k.autonomy.call("pause_for_conversation", MANAGER, p_act, hero_act)
 	var msg: String = DLG_FINALE_BOTH if (cabin_p and tent_p) else (DLG_FINALE_CABIN if cabin_p else DLG_FINALE_TENT)
-	var choices: Array[Dictionary] = []
-	if cabin_p:
-		choices.append({"id": "place_cabin_now", "label": CHOICE_PLACE_CABIN})
-	else:
-		choices.append({"id": "pitch_tent_now", "label": CHOICE_PITCH_TENT})
-	choices.append({"id": "finish_free", "label": CHOICE_FINISH_FREE})
-	if k.get("ui_root") != null:
-		k.ui_root.open_dialogue([{
+	var settle_choice: Dictionary = {"id": "place_cabin_now", "label": CHOICE_PLACE_CABIN} if cabin_p else {"id": "pitch_tent_now", "label": CHOICE_PITCH_TENT}
+	var speaker_name: String = String(k.db.get_npc_name(IsleVillagersScript.MANAGER_ID))
+	var pages: Array[Dictionary] = []
+	if not has_agent_exp:
+		pages.append({
 			"speaker_id": IsleVillagersScript.MANAGER_ID,
-			"speaker_name": k.db.get_npc_name(IsleVillagersScript.MANAGER_ID),
+			"speaker_name": speaker_name,
 			"text": msg,
-			"choices": choices,
-		}], func(choice_id: String) -> void:
-			if choice_id == "place_cabin_now":
-				k.call("_open_partner_cabin_placement", false, false)
-			elif choice_id == "pitch_tent_now":
-				k.call("_activate_pending_kit_from_prompt", "camp_tent_kit")
-			else:
-				var pa_cb: ValleyResidentActor = _get_partner_actor(k)
-				if pa_cb != null:
-					_speak(pa_cb, BUBBLE_FINALE_FREE, 4.2, true)
-		)
+		})
+		pages.append({
+			"speaker_id": IsleVillagersScript.MANAGER_ID,
+			"speaker_name": speaker_name,
+			"text": DLG_FINALE_AGENT_INVITE,
+			"choices": [
+				settle_choice,
+				{"id": "try_coding_agent", "label": CHOICE_TRY_CODING_AGENT},
+				{"id": "finish_free", "label": CHOICE_FINISH_FREE},
+			],
+		})
+	else:
+		pages.append({
+			"speaker_id": IsleVillagersScript.MANAGER_ID,
+			"speaker_name": speaker_name,
+			"text": msg,
+			"choices": [
+				settle_choice,
+				{"id": "finish_free", "label": CHOICE_FINISH_FREE},
+			],
+		})
+	if k.get("ui_root") != null:
+		k.ui_root.open_dialogue(pages, on_finale_choice)
 
 
 func tick(k: Node, delta: float) -> void:

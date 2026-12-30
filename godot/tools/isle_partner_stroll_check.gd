@@ -7,12 +7,21 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IslePartnerStrollScript = preload("res://scripts/isle/agents/isle_partner_stroll.gd")
+const IslePartnerSmallTalkScript = preload("res://scripts/isle/social/isle_partner_small_talk.gd")
 const ManagerLinesScript = preload("res://scripts/isle/social/isle_manager_lines.gd")
 const CabinScript = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 var _pass: int = 0
 var _fail: int = 0
+
+
+class _FakeMaiBotCompanion extends Node:
+	var bound_resident_id: String = "starter_uchi"
+	var ready_flag: bool = true
+
+	func is_ready() -> bool:
+		return ready_flag
 
 
 func _check(cond: bool, name_s: String, detail: String = "") -> void:
@@ -34,6 +43,7 @@ func _run_all() -> void:
 	await _test_3_full_4_stop_playthrough()
 	await _test_4_replay_anti_exploit_indoor_and_cancel()
 	await _test_5_rich_keycap_rendering_tiers()
+	await _test_6_offline_partner_small_talk_tips()
 
 	print("[SUMMARY] isle_partner_stroll_check: passed=%d failed=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)
@@ -274,10 +284,45 @@ func _test_3_full_4_stop_playthrough() -> void:
 	_check(not bool(st.call("is_active")), "t3_stop4_stroll_completed")
 	_check(k.autonomy.get_owner("starter_uchi") == "autonomy", "t3_stop4_partner_released_to_autonomy", k.autonomy.get_owner("starter_uchi"))
 	_check(k.ui_root.dialogue.is_open, "t3_stop4_unsettled_opens_closing_dialogue")
-	var fp0: Dictionary = (k.ui_root.dialogue._pages as Array)[0] as Dictionary
+	var f_pages: Array = k.ui_root.dialogue._pages as Array
+	_check(f_pages.size() == 2, "t3_stop4_unsettled_2_pages_without_agent", "pages=%d" % f_pages.size())
+	var fp0: Dictionary = f_pages[0] as Dictionary
+	var fp1: Dictionary = f_pages[1] as Dictionary
 	_check(String(fp0.get("text", "")) == IslePartnerStrollScript.DLG_FINALE_BOTH, "t3_stop4_closing_text_both", String(fp0.get("text", "")))
+	_check(String(fp1.get("text", "")) == IslePartnerStrollScript.DLG_FINALE_AGENT_INVITE, "t3_stop4_page1_agent_invite_verbatim", String(fp1.get("text", "")))
+	k.ui_root.dialogue.finish_reveal_immediately()
+	k.ui_root.dialogue.advance_or_select()
+	_check(int(k.ui_root.dialogue.get("_page_idx")) == 1, "t3_stop4_advances_to_page1", "page_idx=%d" % int(k.ui_root.dialogue.get("_page_idx")))
+	var fp1_choices: Array = fp1.get("choices", []) as Array
+	var fp1_has_cabin: bool = false
+	var fp1_has_agent: bool = false
+	var fp1_has_free: bool = false
+	for ch_v in fp1_choices:
+		var ch: Dictionary = ch_v as Dictionary
+		var cid_s: String = String(ch.get("id", ""))
+		var lbl_s: String = String(ch.get("label", ""))
+		if cid_s == "place_cabin_now":
+			fp1_has_cabin = true
+		elif cid_s == "try_coding_agent" and lbl_s == IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT:
+			fp1_has_agent = true
+		elif cid_s == "finish_free":
+			fp1_has_free = true
+	_check(fp1_choices.size() == 3 and fp1_has_cabin and fp1_has_agent and fp1_has_free, "t3_stop4_page1_choices_exact", str(fp1_choices))
 	k.ui_root.dialogue.close_dialogue("finish_free")
 	_check(_partner_bubble_text(k) == IslePartnerStrollScript.BUBBLE_FINALE_FREE, "t3_stop4_finish_free_bubble", _partner_bubble_text(k))
+
+	# Re-trigger finale and choose "try_coding_agent" -> opens Settings Modal Tab 1 ("伙伴接入")
+	var pa_fin: ValleyResidentActor = k.world_props.get_npc_actor("starter_uchi")
+	st.call("_complete_finale", k, pa_fin)
+	_check(k.ui_root.dialogue.is_open, "t3_stop4_retrigger_opens_dialogue")
+	k.ui_root.dialogue.close_dialogue("try_coding_agent")
+	_check(
+		bool(k.ui_root.settings_modal.is_open) and int(k.ui_root.settings_modal.get("_active_tab")) == 1,
+		"t3_stop4_try_coding_agent_opens_partner_access_tab",
+		"open=%s tab=%d" % [str(k.ui_root.settings_modal.is_open), int(k.ui_root.settings_modal.get("_active_tab"))]
+	)
+	k.ui_root.settings_modal.close_modal()
+	_check(not bool(k.ui_root.settings_modal.is_open), "t3_stop4_settings_modal_closed")
 
 	k.shutdown_kernel()
 	k.queue_free()
@@ -371,13 +416,44 @@ func _test_4_replay_anti_exploit_indoor_and_cancel() -> void:
 	st.call("tick", k, 1.7)
 	_check(String(st.call("get_step")) == IslePartnerStrollScript.STEP_FINALE, "t4_non_rod_fallback_advances_to_finale", String(st.call("get_step")))
 
-	# Settled homestead Stop 4 finishes via bubble only (NO modal dialogue!)
+	# Settled homestead Stop 4:
+	# (a) Without any Agent experience yet -> opens 1-page DLG_FINALE_SETTLED_AGENT_INVITE
+	_check(not IslePartnerStrollScript._has_any_agent_experience(k), "t4_settled_no_agent_exp_initially")
 	st.call("_enter_step", k, IslePartnerStrollScript.STEP_FINALE, false)
 	_tick_partner_arrival(k)
 	k.teleport_player_to_cell(plan["finale_partner_cell"] as Vector2i)
 	st.call("tick", k, 0.25)
-	_check(not bool(st.call("is_active")) and not k.ui_root.dialogue.is_open, "t4_settled_finale_no_modal_dialogue")
+	_check(not bool(st.call("is_active")) and bool(k.ui_root.dialogue.is_open), "t4_settled_finale_no_agent_opens_invite_dialogue")
+	var s_pages: Array = k.ui_root.dialogue._pages as Array
+	var sp0: Dictionary = s_pages[0] as Dictionary if not s_pages.is_empty() else {}
+	var sp0_choices: Array = sp0.get("choices", []) as Array
+	_check(
+		s_pages.size() == 1
+		and String(sp0.get("text", "")) == IslePartnerStrollScript.DLG_FINALE_SETTLED_AGENT_INVITE
+		and sp0_choices.size() == 2
+		and String((sp0_choices[0] as Dictionary).get("id", "")) == "try_coding_agent"
+		and String((sp0_choices[0] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT
+		and String((sp0_choices[1] as Dictionary).get("id", "")) == "finish_free"
+		and String((sp0_choices[1] as Dictionary).get("label", "")) == IslePartnerStrollScript.CHOICE_FINISH_FREE,
+		"t4_settled_finale_invite_page_and_choices_exact",
+		"pages=%d text=%s choices=%s" % [s_pages.size(), String(sp0.get("text", "")), str(sp0_choices)]
+	)
+	k.ui_root.dialogue.close_dialogue("finish_free")
+	_check(_partner_bubble_text(k) == IslePartnerStrollScript.BUBBLE_FINALE_FREE, "t4_settled_finale_invite_finish_free_bubble", _partner_bubble_text(k))
+
+	# (b) With an Agent credential issued -> finishes via bubble only (NO modal dialogue!)
+	k.resident_gateway.call("issue_credential", "starter_uchi")
+	_check(IslePartnerStrollScript._has_any_agent_experience(k), "t4_settled_credential_sets_agent_exp")
+	st.call("start", k, false)
+	st.call("_enter_step", k, IslePartnerStrollScript.STEP_FINALE, false)
+	_tick_partner_arrival(k)
+	var plan_settled_2: Dictionary = st.call("get_plan") as Dictionary
+	k.teleport_player_to_cell(plan_settled_2["finale_partner_cell"] as Vector2i)
+	st.call("tick", k, 0.25)
+	_check(not bool(st.call("is_active")) and not k.ui_root.dialogue.is_open, "t4_settled_finale_with_agent_no_modal_dialogue")
 	_check(_partner_bubble_text(k) == IslePartnerStrollScript.BUBBLE_FINALE_SETTLED, "t4_settled_finale_bubble", _partner_bubble_text(k))
+	k.resident_gateway.call("revoke_resident", "starter_uchi")
+	_check(not IslePartnerStrollScript._has_any_agent_experience(k), "t4_settled_revoke_restores_clean_state")
 
 	# Mid-stroll Partner dialogue remind + stop
 	st.call("start", k, false)
@@ -445,4 +521,303 @@ func _test_5_rich_keycap_rendering_tiers() -> void:
 
 	k.shutdown_kernel()
 	k.queue_free()
+	await process_frame
+
+
+func _find_small_talk_tip_by_text(text_s: String) -> String:
+	for entry: Dictionary in IslePartnerSmallTalkScript.TIPS:
+		if String(entry.get("text", "")) == text_s:
+			return String(entry.get("id", ""))
+	return ""
+
+
+func _find_small_talk_entry_by_id(tip_id: String) -> Dictionary:
+	for entry: Dictionary in IslePartnerSmallTalkScript.TIPS:
+		if String(entry.get("id", "")) == tip_id:
+			return entry
+	return {}
+
+
+func _dialogue_has_choice(dlg: Control, choice_id: String, expected_label: String = "") -> bool:
+	var pages: Array = dlg.get("_pages") as Array
+	if pages.is_empty():
+		return false
+	var p0: Dictionary = pages[0] as Dictionary
+	var choices: Array = p0.get("choices", []) as Array
+	for ch_v in choices:
+		var ch: Dictionary = ch_v as Dictionary
+		if String(ch.get("id", "")) == choice_id:
+			if expected_label.is_empty() or String(ch.get("label", "")) == expected_label:
+				return true
+	return false
+
+
+func _test_6_offline_partner_small_talk_tips() -> void:
+	# 1. Catalog & 5-Tier UI Layout Audit
+	var tips: Array[Dictionary] = IslePartnerSmallTalkScript.TIPS
+	_check(tips.size() == 29, "t6_catalog_has_29_tips", "size=%d" % tips.size())
+	_check(
+		IslePartnerSmallTalkScript.CHOICE_SMALL_TALK_ID == "small_talk"
+		and IslePartnerSmallTalkScript.CHOICE_SMALL_TALK_LABEL == "随便聊聊"
+		and IslePartnerSmallTalkScript.CHOICE_MORE_ID == "more_talk"
+		and IslePartnerSmallTalkScript.CHOICE_MORE_LABEL == "再聊两句"
+		and IslePartnerSmallTalkScript.CHOICE_END_ID == "end_talk"
+		and IslePartnerSmallTalkScript.CHOICE_END_LABEL == "先聊到这",
+		"t6_choice_constants_verbatim"
+	)
+	var uniq_ids: Dictionary = {}
+	var all_non_empty: bool = true
+	for entry: Dictionary in tips:
+		var tid: String = String(entry.get("id", ""))
+		var txt: String = String(entry.get("text", ""))
+		if tid.is_empty() or txt.is_empty() or uniq_ids.has(tid):
+			all_non_empty = false
+		uniq_ids[tid] = true
+	_check(all_non_empty and uniq_ids.size() == 29, "t6_all_29_ids_unique_and_non_empty", "uniq=%d" % uniq_ids.size())
+
+	var k: IsleKernelScript = _boot_fresh_checkin("small_talk_isl", false, 0)
+	k.ui_root.dialogue.close_dialogue("skip_stroll")
+	var dlg: Control = k.ui_root.dialogue
+	var tier_sizes: Array[Vector2] = [
+		Vector2(1320, 828),
+		Vector2(660, 414),
+		Vector2(640, 360),
+		Vector2(540, 360),
+		Vector2(440, 276),
+	]
+	var audit_entries: Array[Dictionary] = []
+	for entry: Dictionary in tips:
+		audit_entries.append({
+			"id": String(entry.get("id", "")),
+			"text": String(entry.get("text", "")),
+			"choices": [
+				{"id": "more_talk", "label": "再聊两句"},
+				{"id": "end_talk", "label": "先聊到这"},
+			],
+		})
+	audit_entries.append({
+		"id": "finale_agent_invite",
+		"text": IslePartnerStrollScript.DLG_FINALE_AGENT_INVITE,
+		"choices": [
+			{"id": "place_cabin_now", "label": IslePartnerStrollScript.CHOICE_PLACE_CABIN},
+			{"id": "try_coding_agent", "label": IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT},
+			{"id": "finish_free", "label": IslePartnerStrollScript.CHOICE_FINISH_FREE},
+		],
+	})
+	audit_entries.append({
+		"id": "finale_settled_agent_invite",
+		"text": IslePartnerStrollScript.DLG_FINALE_SETTLED_AGENT_INVITE,
+		"choices": [
+			{"id": "try_coding_agent", "label": IslePartnerStrollScript.CHOICE_TRY_CODING_AGENT},
+			{"id": "finish_free", "label": IslePartnerStrollScript.CHOICE_FINISH_FREE},
+		],
+	})
+	var layout_ok_count: int = 0
+	var layout_fail_detail: String = ""
+	for sz: Vector2 in tier_sizes:
+		dlg.size = sz
+		var max_lines: int = 3 if (sz.x >= 960.0 and sz.y >= 600.0) else 4
+		var bounds := Rect2(Vector2.ZERO, sz)
+		for a_entry: Dictionary in audit_entries:
+			var tid: String = String(a_entry.get("id", ""))
+			k.ui_root.open_dialogue([{
+				"speaker_id": "starter_uchi",
+				"speaker_name": k.db.get_npc_name("starter_uchi"),
+				"text": String(a_entry.get("text", "")),
+				"choices": a_entry.get("choices", []) as Array,
+			}])
+			dlg.call("finish_reveal_immediately")
+			dlg.queue_redraw()
+			await process_frame
+			var lines: Array = dlg.get("_cached_rich_lines") as Array
+			var box_r: Rect2 = dlg.get("_box_rect") as Rect2
+			var ch_r: Rect2 = dlg.get("_choices_panel_rect") as Rect2
+			var lines_ok: bool = (not lines.is_empty()) and lines.size() <= max_lines
+			var ch_in_bounds: bool = ch_r.has_area() and ch_r.position.x >= -0.5 and ch_r.position.y >= -0.5 and ch_r.end.x <= bounds.end.x + 0.5 and ch_r.end.y <= bounds.end.y + 0.5
+			var no_overlap: bool = not ch_r.intersects(box_r)
+			if lines_ok and ch_in_bounds and no_overlap:
+				layout_ok_count += 1
+			elif layout_fail_detail.is_empty():
+				layout_fail_detail = "%s@%dx%d lines=%d/%d box=%s ch=%s" % [tid, int(sz.x), int(sz.y), lines.size(), max_lines, str(box_r), str(ch_r)]
+		dlg.call("close_dialogue", "end_talk")
+	_check(layout_ok_count == 31 * tier_sizes.size(), "t6_all_31_prompts_fit_5_viewport_tiers", "ok=%d/%d %s" % [layout_ok_count, 31 * tier_sizes.size(), layout_fail_detail])
+
+	# 2. Dialogue Menu & Multi-Turn Cycling ("随便聊聊" -> "再聊两句" x 15 -> "先聊到这")
+	_check(k.get("_interior_stage") == null, "t6_interior_stage_unbuilt_before_dialogue")
+	k._open_partner_dialogue()
+	_check(bool(dlg.get("is_open")), "t6_partner_dialogue_opened_offline")
+	_check(k.get("_interior_stage") == null, "t6_partner_dialogue_keeps_interior_stage_lazy_outdoors")
+	_check(_dialogue_has_choice(dlg, "small_talk", "随便聊聊") and not _dialogue_has_choice(dlg, "greet"), "t6_offline_menu_has_small_talk_no_greet")
+	var chats_before: int = int(k.nook_miles.stats.get("partner_chats", 0))
+	k.partner_small_talk.call("reset_runtime")
+	k.partner_small_talk.call("seed_for_test", 20260404)
+	dlg.call("close_dialogue", "small_talk")
+	var chats_after_start: int = int(k.nook_miles.stats.get("partner_chats", 0))
+	_check(chats_after_start == chats_before + 1, "t6_small_talk_increments_partner_chats_once", "before=%d after=%d" % [chats_before, chats_after_start])
+	_check(
+		bool(dlg.get("is_open"))
+		and _dialogue_has_choice(dlg, "more_talk", "再聊两句")
+		and _dialogue_has_choice(dlg, "end_talk", "先聊到这"),
+		"t6_small_talk_opens_with_more_and_end_choices"
+	)
+	_check(_partner_bubble_text(k).is_empty(), "t6_small_talk_overhead_bubble_symbol_only_turn0", _partner_bubble_text(k))
+	var seen_ids: Dictionary = {}
+	var first_tid: String = _find_small_talk_tip_by_text(String(dlg.get("_full_text")))
+	_check(not first_tid.is_empty(), "t6_turn0_matches_verbatim_catalog")
+	if not first_tid.is_empty():
+		seen_ids[first_tid] = true
+	var bubble_silent_all: bool = true
+	for _turn in range(15):
+		dlg.call("close_dialogue", "more_talk")
+		if not _partner_bubble_text(k).is_empty():
+			bubble_silent_all = false
+		var tid_i: String = _find_small_talk_tip_by_text(String(dlg.get("_full_text")))
+		if not tid_i.is_empty():
+			seen_ids[tid_i] = true
+	_check(seen_ids.size() == 16, "t6_16_turns_distinct_non_repeating_tips", "seen=%d" % seen_ids.size())
+	_check(int(k.nook_miles.stats.get("partner_chats", 0)) == chats_before + 1, "t6_more_talk_does_not_reincrement_partner_chats", "chats=%d" % int(k.nook_miles.stats.get("partner_chats", 0)))
+	_check(bubble_silent_all, "t6_all_15_more_turns_symbol_only_bubble")
+	dlg.call("close_dialogue", "end_talk")
+	_check(not bool(dlg.get("is_open")), "t6_end_talk_closes_dialogue_cleanly")
+
+	# 3. Contextual Biome / Weather / Settlement Filtering
+	var st: RefCounted = k.partner_small_talk
+	var e_sea: Dictionary = _find_small_talk_entry_by_id("tip_island_sea")
+	var e_lake: Dictionary = _find_small_talk_entry_by_id("tip_lake_region")
+	var e_rain: Dictionary = _find_small_talk_entry_by_id("tip_rain")
+	var e_morn: Dictionary = _find_small_talk_entry_by_id("tip_morning")
+	var e_night: Dictionary = _find_small_talk_entry_by_id("tip_night")
+	var e_cabin: Dictionary = _find_small_talk_entry_by_id("tip_cabin_fitting")
+	var e_reloc: Dictionary = _find_small_talk_entry_by_id("tip_free_relocate")
+	var e_tent: Dictionary = _find_small_talk_entry_by_id("tip_renovation_reserve")
+	var e_house: Dictionary = _find_small_talk_entry_by_id("tip_rowhouse_facade")
+
+	_check(
+		bool(st.call("is_tip_eligible", e_sea, k)) and not bool(st.call("is_tip_eligible", e_lake, k)),
+		"t6_biome_sea_island_only"
+	)
+
+	# Time-of-day & rain predicates via real IsleClock sim_now_utc_override
+	var orig_utc: int = k.clock.sim_now_utc_override
+	var day_base_utc: int = orig_utc - posmod(orig_utc + k.clock.timezone_offset_sec, 86400)
+	k.clock.sim_now_utc_override = day_base_utc + 7 * 3600
+	_check(bool(st.call("is_tip_eligible", e_morn, k)) and not bool(st.call("is_tip_eligible", e_night, k)), "t6_time_morning_eligible_night_false")
+	k.clock.sim_now_utc_override = day_base_utc + 14 * 3600
+	_check(not bool(st.call("is_tip_eligible", e_morn, k)) and not bool(st.call("is_tip_eligible", e_night, k)), "t6_time_afternoon_neither_morning_nor_night")
+	k.clock.sim_now_utc_override = day_base_utc + 21 * 3600
+	_check(bool(st.call("is_tip_eligible", e_night, k)) and not bool(st.call("is_tip_eligible", e_morn, k)), "t6_time_night_eligible_morning_false")
+
+	var found_rain: bool = false
+	var found_dry: bool = false
+	var rain_utc: int = orig_utc
+	var dry_utc: int = orig_utc
+	for h_off in range(0, 240):
+		var cand_utc: int = day_base_utc + h_off * 3600
+		k.clock.sim_now_utc_override = cand_utc
+		var is_r: bool = k.is_currently_raining_liquid()
+		if is_r and not found_rain:
+			found_rain = true
+			rain_utc = cand_utc
+		elif (not is_r) and not found_dry:
+			found_dry = true
+			dry_utc = cand_utc
+		if found_rain and found_dry:
+			break
+	if found_rain:
+		k.clock.sim_now_utc_override = rain_utc
+		_check(bool(st.call("is_tip_eligible", e_rain, k)), "t6_rain_predicate_true_when_raining")
+	else:
+		_check(false, "t6_rain_predicate_true_when_raining", "no rain hour found in 240h scan")
+	if found_dry:
+		k.clock.sim_now_utc_override = dry_utc
+		_check(not bool(st.call("is_tip_eligible", e_rain, k)), "t6_rain_predicate_false_when_dry")
+	else:
+		_check(false, "t6_rain_predicate_false_when_dry", "no dry hour found in 240h scan")
+	k.clock.sim_now_utc_override = orig_utc
+
+	# Settlement predicates: unsettled -> tent+cabin -> upgraded house
+	_check(
+		bool(st.call("is_tip_eligible", e_reloc, k))
+		and not bool(st.call("is_tip_eligible", e_cabin, k))
+		and not bool(st.call("is_tip_eligible", e_tent, k))
+		and not bool(st.call("is_tip_eligible", e_house, k)),
+		"t6_settlement_unsettled_predicates"
+	)
+	k.villagers.cabin_pending = false
+	k.onboarding.tent_pending = false
+	k.home.stage = 0
+	_check(
+		not bool(st.call("is_tip_eligible", e_reloc, k))
+		and bool(st.call("is_tip_eligible", e_cabin, k))
+		and bool(st.call("is_tip_eligible", e_tent, k))
+		and not bool(st.call("is_tip_eligible", e_house, k)),
+		"t6_settlement_tent_and_cabin_open_predicates"
+	)
+	k.home.stage = 1
+	_check(
+		not bool(st.call("is_tip_eligible", e_tent, k))
+		and bool(st.call("is_tip_eligible", e_house, k)),
+		"t6_settlement_has_house_predicates"
+	)
+	# Restore unsettled flags so subsequent commits/ticks stay save-valid without warnings
+	k.home.stage = 0
+	k.onboarding.tent_pending = true
+	k.villagers.cabin_pending = true
+
+	# 4. Live Agent / MaiBot Yield & Offline Silence Preservation
+	var gw: Node = k.resident_gateway
+	var creds: Dictionary = gw.call("issue_credential", "starter_uchi") as Dictionary
+	var cd: Dictionary = {"id": 901}
+	var auth: Dictionary = gw.call("_handle_authenticate", cd, {"char_id": "starter_uchi", "token": String(creds.get("token", "")), "lease_ttl_ms": 60000}, Time.get_ticks_msec()) as Dictionary
+	_check(bool(auth.get("ok", false)) and k._is_partner_live_ai_online(), "t6_gateway_lease_sets_live_ai_online", str(auth))
+	k._open_partner_dialogue()
+	_check(
+		_dialogue_has_choice(dlg, "greet", "打个招呼") and not _dialogue_has_choice(dlg, "small_talk"),
+		"t6_gateway_online_yields_small_talk_to_greet"
+	)
+	dlg.call("close_dialogue", "")
+	k._open_partner_small_talk(true)
+	_check(not bool(dlg.get("is_open")), "t6_gateway_online_small_talk_is_noop")
+	gw.call("revoke_resident", "starter_uchi")
+	_check(not k._is_partner_live_ai_online(), "t6_gateway_revoke_restores_offline")
+	k._open_partner_dialogue()
+	_check(_dialogue_has_choice(dlg, "small_talk", "随便聊聊") and not _dialogue_has_choice(dlg, "greet"), "t6_gateway_revoke_restores_small_talk")
+	dlg.call("close_dialogue", "")
+
+	var fake_mb := _FakeMaiBotCompanion.new()
+	fake_mb.bound_resident_id = "starter_uchi"
+	fake_mb.ready_flag = true
+	k._maibot_companion = fake_mb
+	_check(k._is_partner_live_ai_online(), "t6_maibot_ready_bound_partner_sets_live_ai_online")
+	k._open_partner_dialogue()
+	_check(_dialogue_has_choice(dlg, "greet", "打个招呼") and not _dialogue_has_choice(dlg, "small_talk"), "t6_maibot_online_yields_small_talk_to_greet")
+	dlg.call("close_dialogue", "")
+	k._open_partner_small_talk(true)
+	_check(not bool(dlg.get("is_open")), "t6_maibot_online_small_talk_is_noop")
+	fake_mb.bound_resident_id = "clover"
+	_check(not k._is_partner_live_ai_online(), "t6_maibot_bound_to_other_resident_keeps_partner_offline")
+	fake_mb.bound_resident_id = "starter_uchi"
+	fake_mb.ready_flag = false
+	_check(not k._is_partner_live_ai_online(), "t6_maibot_not_ready_keeps_partner_offline")
+	k._maibot_companion = null
+	fake_mb.free()
+
+	# Direct world quick-wave ("打招呼") stays non-modal symbol-only
+	k._talk_to_npc("starter_uchi")
+	_check(not bool(dlg.get("is_open")) and _partner_bubble_text(k).is_empty(), "t6_direct_world_wave_stays_non_modal_symbol_only")
+
+	k.shutdown_kernel()
+	k.queue_free()
+	await process_frame
+
+	# Lake biome check
+	var k_lake: IsleKernelScript = _boot_fresh_checkin("small_talk_lake", true, 1)
+	k_lake.ui_root.dialogue.close_dialogue("skip_stroll")
+	var st_lake: RefCounted = k_lake.partner_small_talk
+	_check(
+		bool(st_lake.call("is_tip_eligible", e_lake, k_lake)) and not bool(st_lake.call("is_tip_eligible", e_sea, k_lake)),
+		"t6_biome_lake_region_only"
+	)
+	k_lake.shutdown_kernel()
+	k_lake.queue_free()
 	await process_frame

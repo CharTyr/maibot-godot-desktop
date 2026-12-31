@@ -305,7 +305,7 @@ def outdoors(page, direct, minute=False, inspect_pan=False, profile=False, idle_
                 .map(m => [m.name.slice(3), Math.round(m.startTime - start)]));
         }""")
     for step_idx in range(5):
-        raf_turns = 8 if step_idx == 4 else 4
+        raf_turns = 10 if step_idx >= 3 else 4
         page.evaluate("""turns => new Promise(r => {
             const next = n => n <= 0 ? r() : requestAnimationFrame(() => next(n - 1));
             next(turns);

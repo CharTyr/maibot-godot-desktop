@@ -753,7 +753,7 @@ func _check_5_ui_three_residents_and_cap(ctx: Dictionary) -> void:
 					overlap = true
 		for th in vm._tile_hits:
 			var tr: Rect2 = th["rect"] as Rect2
-			if not vm._lcd_rect.grow(1.0).encloses(tr):
+			if not vm._lcd_rect.grow(1.0).encloses(tr) or not tr.encloses(th["portrait"]) or not th["portrait"].has_area() or not (th["texture"] is Texture2D):
 				inside = false
 		check(hits.is_empty() and inside and not overlap, "VillagerModal 3-resident layout crisp at %dx%d (zero truncation/overlap)" % [int(vp.x), int(vp.y)], {"hits": hits, "inside": inside, "overlap": overlap, "tiles": vm._tile_hits.size()})
 
@@ -1807,7 +1807,7 @@ func _check_9_round1_adversarial_regressions(ctx: Dictionary) -> void:
 	vm8.setup(k.db, k.villagers, k.clock, k.autonomy, k.resident_gateway, k.thumb_baker, k.world_props.catalog, k.onboarding, k)
 	check(vm8.BODY_FS >= 12 and M.snap_font_size(8) >= 12, "P2-05 VillagerModal strictly enforces >= 12px pixel-font floor", [vm8.BODY_FS, M.snap_font_size(8)])
 	vm8.open_modal(cid3)
-	for vp8 in [Vector2(1320, 828), Vector2(540, 360)]:
+	for vp8 in [Vector2(1320, 828), Vector2(540, 360), Vector2(440, 276)]:
 		vm8.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		vm8.position = Vector2.ZERO
 		vm8.size = vp8
@@ -1834,8 +1834,16 @@ func _check_9_round1_adversarial_regressions(ctx: Dictionary) -> void:
 			for j8 in range(i8 + 1, rects8.size()):
 				if rects8[j8].has_area() and r8.grow(-0.5).intersects(rects8[j8].grow(-0.5)):
 					ov8 = true
+		var portrait_size := Vector2.ZERO
 		for th8 in vm8._tile_hits:
 			var tr8: Rect2 = th8["rect"] as Rect2
+			var art: Rect2 = th8["portrait"]
+			if not (th8["texture"] is Texture2D) or not art.has_area() or not tr8.encloses(art) or (portrait_size != Vector2.ZERO and art.size != portrait_size):
+				in8 = false
+			portrait_size = art.size
+			for other in vm8._tile_hits:
+				if other.vid != th8.vid and tr8.intersects(other.rect):
+					ov8 = true
 			if not vm8._lcd_rect.grow(1.0).encloses(tr8):
 				in8 = false
 			if tr8.grow(-0.5).intersects(vm8._page_prev_rect.grow(-0.5)) or tr8.grow(-0.5).intersects(vm8._page_next_rect.grow(-0.5)):

@@ -756,11 +756,9 @@ func is_plaza_landmark_cell(cx: int, cz: int) -> bool:
 	## When landmarks["open_plaza_center"] is enabled (partner mode), only the flanking terminal (po.x+1)
 	## and workbench (po.x+4) columns are blocked, leaving the center 2x2 (po.x+2..3, po.y..po.y+1) open
 	## so the player can either place Partner's Cabin right on the plaza center or keep it an open square!
-	if is_harbor_bay():
+	if get_ground(cx, cz) != Ground.PLAZA or is_harbor_bay():
 		return false
 	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
-		return false
-	if get_ground(cx, cz) != Ground.PLAZA:
 		return false
 	if bool(landmarks.get("plaza_props_movable", false)):
 		return false
@@ -1259,6 +1257,8 @@ func is_harbor_bay() -> bool:
 
 
 func is_boundary_ridge(cx: int, cz: int) -> bool:
+	if cz >= 6 and cx >= 6 and cx < WIDTH - 6:
+		return false
 	if is_lake():
 		return mini(cz, mini(cx, WIDTH - 1 - cx)) < 6 and not is_water_cell(cx, cz)
 	if is_harbor_bay():
@@ -1336,22 +1336,18 @@ func is_runtime_blocked_cell(cx: int, cz: int) -> bool:
 func get_walkable_land(cx: int, cz: int) -> bool:
 	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_plaza_landmark_cell(cx, cz):
 		return false
-	if is_bridge_cell(cx, cz):
+	# Reuse one index across the occupancy layers. Bridges override ground blockers,
+	# rooftop furniture has its own layer, and a voxel deck may cover water.
+	var i := idx(cx, cz)
+	if _bridge_cells.has(i):
 		return true
-	if has_rooftop_surface(cx, cz):
-		var ci_r := idx(cx, cz)
-		if _rooftop_occ_by_cell.has(ci_r) or is_runtime_blocked_cell(cx, cz):
-			return false
-		return true
-	if has_voxel_surface(cx, cz):
-		if is_cell_blocked_by_placement(cx, cz) or is_runtime_blocked_cell(cx, cz):
-			return false
-		return true
-	if is_water_cell(cx, cz):
+	if _runtime_blocked_by_idx.has(i):
 		return false
-	if is_cell_blocked_by_placement(cx, cz) or is_runtime_blocked_cell(cx, cz):
+	if _rooftop_surface_by_idx.has(i):
+		return not _rooftop_occ_by_cell.has(i)
+	if _is_water_ground(ground_arr[i]) and not _voxel_surface_by_idx.has(i):
 		return false
-	return true
+	return not _occ_by_cell.has(i) or not is_cell_blocked_by_placement(cx, cz)
 
 
 func has_rooftop_surface(cx: int, cz: int) -> bool:

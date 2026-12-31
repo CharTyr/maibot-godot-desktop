@@ -29,7 +29,8 @@
     window.addEventListener('blur', lostFocus);
     document.addEventListener('visibilitychange', lostFocus);
 
-    bench.observeCanvas = () => {
+    bench.observeCanvas = (profile = false) => {
+        bench.profile = profile;
         const gl = document.querySelector('#canvas').getContext('webgl2');
         let target = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
         const bind = gl.bindFramebuffer;
@@ -47,6 +48,10 @@
             const draw = gl[method];
             gl[method] = function() {
                 draw.apply(this, arguments);
+                if (sample && profile) {
+                    if (method === 'blitFramebuffer') sample.resources.blits++;
+                    else sample.resources.draws++;
+                }
                 if (sample && target === null &&
                     (method !== 'blitFramebuffer' || (arguments[8] & gl.COLOR_BUFFER_BIT))) {
                     lastDraw = performance.now();
@@ -56,12 +61,17 @@
     };
     bench.start = () => {
         sample = {raf: [], webgl: [], focused: document.hasFocus() && !document.hidden};
+        if (bench.profile) sample.resources = {draws: 0, blits: 0};
         lastDraw = null;
     };
     bench.stop = () => {
         const result = sample;
         sample = null;
         if (lastDraw !== null) result.webgl.push(lastDraw);
+        if (result.resources) {
+            const bytes = window._mvEngine?.rtenv?.HEAPU8?.byteLength;
+            if (bytes) result.resources.wasm_capacity_mib = bytes / 1048576;
+        }
         return result;
     };
 })();

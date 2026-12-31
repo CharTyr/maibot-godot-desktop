@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Measure local Web release startup and outdoor motion on macOS/Linux.
+"""Measure local Web release startup and outdoor motion (Windows also needs psutil).
 
 Build with build_web_pages.py first. Requires Playwright, Chromium and Pillow.
 Cold and warm loads use the same empty selector. By default, check in on the
 warm page. For repeatable routes, --seed 20261223 starts a third page directly
 at check-in with fixed Godot user arguments. All pages use a disposable profile.
---startup-only ends after these loads, before any check-in clicks.
+--startup-only ends after these loads. --title-only measures the unmodified default launch instead.
+--profile adds renderer/GPU-process CPU time, renderer RSS and WebGL work counters.
 --check-pan inspects Chrome composited images in a separate run from frame timing.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
@@ -39,7 +40,7 @@ class ReleaseHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def renderer_rss(page):
+def renderer_pid(page):
     # Trace one page-local mark outside the timed samples. Chromium can keep
     # spare renderers and a previous tab alive in the same browser process.
     cdp = page.context.new_cdp_session(page)
@@ -59,8 +60,41 @@ def renderer_rss(page):
     if not complete or complete[0].get("dataLossOccurred") or len(pids) != 1:
         raise RuntimeError(f"Cannot identify this page's renderer: {pids}, trace={complete}")
     pid, = pids
+    return pid
+
+
+def rss_mib(pid):
+    if sys.platform == "win32":
+        import psutil
+        return round(psutil.Process(pid).memory_info().rss / 1048576, 1)
     rss = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True)
     return round(int(rss) / 1024, 1)
+
+
+def renderer_rss(page):
+    return rss_mib(renderer_pid(page))
+
+
+class ProcessProbe:
+    """CPU seconds for this renderer and the disposable browser's GPU process, not GPU time."""
+
+    def __init__(self, page):
+        self.pid = renderer_pid(page)
+        self.cdp = page.context.browser.new_browser_cdp_session()
+
+    def snapshot(self):
+        procs = self.cdp.send("SystemInfo.getProcessInfo")["processInfo"]
+        return {p["id"]: p["cpuTime"] for p in procs if p["id"] == self.pid or p["type"] == "GPU"}
+
+    def metrics(self, before, duration):
+        after = self.snapshot()
+        if before.keys() != after.keys() or self.pid not in after:
+            raise RuntimeError("Browser process changed during measurement")
+        cpu = {pid: (after[pid] - before[pid]) * 100000 / duration for pid in after}
+        row = {"renderer_cpu_pct": round(cpu.pop(self.pid), 2), "rss_mib": rss_mib(self.pid)}
+        if cpu:
+            row["gpu_process_cpu_pct"] = round(sum(cpu.values()), 2)
+        return row
 
 
 def load(page, url, warm):
@@ -68,7 +102,7 @@ def load(page, url, warm):
     page.wait_for_function("""() => {
         const error = document.querySelector('#mv-notice.is-visible');
         if (error) throw Error(error.textContent);
-        return mvBench.startup.ms > 0 && !document.querySelector('#mv-loader');
+        return mvBench.startup.ms > 0 && mvBench.startup.input_ms > 0 && !document.querySelector('#mv-loader');
     }""", timeout=90000)
     startup, chunks, expected, display = page.evaluate("""() => {
         const gl = document.querySelector('#canvas').getContext('webgl2');
@@ -101,11 +135,21 @@ def clip(page, x, y, width, height):
 
 
 def check_selector(page):
-    # All three empty slots show the amber "new homestead" star.
-    strip = clip(page, 970, 224, 16, 370)
-    stars = [strip.getpixel((8, y))[:3] for y in (10, 184, 358)]
-    if not all(r - b > 100 and g - b > 55 for r, g, b in stars):
-        raise RuntimeError(f"Expected three empty slots: {stars}")
+    # Three horizontal cards each show the same centered empty-slot glyphs.
+    screen = clip(page, 0, 0, VIEWPORT["width"], VIEWPORT["height"])
+    labels = [screen.crop((x - 50, 410, x + 50, 436)).convert("L").point(
+        lambda v: 255 if v < 126 else 0) for x in (296, 658, 1020)]
+    r, g, b = screen.getpixel((120, 708))[:3]  # New homestead key
+    if not (r - g > 60 and g - b > 25 and labels[0].getbbox()
+            and all(label.tobytes() == labels[0].tobytes() for label in labels[1:])):
+        raise RuntimeError("Expected three empty slots and the new homestead key")
+
+
+def stroll_choice_visible(page):
+    choices = clip(page, 935, 447, 1, 62)
+    r, g, b = choices.getpixel((0, 0))[:3]
+    cr, cg, cb = choices.getpixel((0, 61))[:3]
+    return g - r > 45 and g - b > 25 and min(cr, cg, cb) > 215
 
 
 def hud_visible(page, following):
@@ -127,8 +171,10 @@ def summarize(stamps, minimum_ms):
     n = len(gaps)
     peak = gaps.index(ordered[-1])
     span = stamps[-1] - stamps[0]
+    slow_count = ceil(n / 100)
     return {
         "intervals": n, "duration_ms": round(span, 2), "fps": round(1000 * n / span, 2),
+        "low_1pct_fps": round(1000 * slow_count / sum(ordered[-slow_count:]), 2),
         **{f"p{p}_ms": round(ordered[ceil(n * p / 100) - 1], 2) for p in (50, 95, 99)},
         "max_ms": round(ordered[-1], 2),
         "over_25ms": sum(g > 25 for g in gaps), "over_50ms": sum(g > 50 for g in gaps),
@@ -137,10 +183,13 @@ def summarize(stamps, minimum_ms):
     }
 
 
-def measure(page, scene):
+def measure(page, scene, probe=None, idle_seconds=3):
+    if probe:
+        before = probe.snapshot()
+        start = monotonic()
     page.evaluate("mvBench.start()")
     if scene == "idle":
-        duration = 3000
+        duration = idle_seconds * 1000
         page.wait_for_timeout(duration)
     elif scene in ("pan", "replay", "sustained"):
         duration = 60000 if scene == "sustained" else 7200
@@ -158,9 +207,13 @@ def measure(page, scene):
     else:
         raise ValueError(scene)
     data = page.evaluate("mvBench.stop()")
+    counters = probe.metrics(before, (monotonic() - start) * 1000) if probe else {}
     if not data["focused"] or not hud_visible(page, scene == "idle"):
         raise RuntimeError(f"{scene}: lost focus or HUD")
-    return {source: summarize(data[source], duration - 200) for source in ("raf", "webgl")}
+    result = {source: summarize(data[source], duration - 200) for source in ("raf", "webgl")}
+    if probe:
+        result["resources"] = {**counters, **data["resources"]}
+    return result
 
 
 def pan_motion(frames, key):
@@ -237,7 +290,7 @@ def check_pan(page):
     return {k: pan_motion(batch, k) for k, batch in frames.items()}
 
 
-def outdoors(page, direct, minute=False, inspect_pan=False):
+def outdoors(page, direct, minute=False, inspect_pan=False, profile=False, idle_seconds=3):
     page.evaluate("mvBench.stalls = []")
     result = {}
     if not direct:
@@ -254,38 +307,44 @@ def outdoors(page, direct, minute=False, inspect_pan=False):
         page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
         page.mouse.click(1090, 728)
         page.wait_for_timeout(600)
-    # A click during text reveal only finishes that page's text. Each of the
-    # two pages can need two clicks. Stop as soon as the HUD appears.
+    # Advance the dialogue, then decline the optional guided stroll before timing manual pans.
     for attempt in range(5):
         page.wait_for_timeout(1600 if attempt == 0 else 500)
         if hud_visible(page, True):
             break
         if attempt == 4:
             raise RuntimeError("No outdoor HUD after check-in dialogue")
-        page.mouse.click(800, 700)
+        if stroll_choice_visible(page):
+            page.mouse.click(1040, 516)
+        else:
+            page.mouse.click(800, 700)
     result["checkin_max_task_ms"] = page.evaluate("Math.max(0, ...mvBench.stalls)")
     page.mouse.move(780, 360)
     if inspect_pan:
         result["motion"] = check_pan(page)
         return result
-    page.evaluate("mvBench.observeCanvas()")
-    for scene in ("idle", "pan", "replay", "zoom"):
-        result[scene] = measure(page, scene)
-    if minute:
-        result["sustained"] = measure(page, "sustained")
+    page.evaluate("profile => mvBench.observeCanvas(profile)", profile)
+    probe = ProcessProbe(page) if profile else None
+    try:
+        for scene in ["idle", "pan", "replay", "zoom"] + (["sustained"] if minute else []):
+            result[scene] = measure(page, scene, probe, idle_seconds)
+    finally:
+        if probe:
+            probe.cdp.detach()
     return result
 
 
 def sample(context, url, args):
     context.add_init_script(path=PROBE)
     errors = []
-    row = {}
+    title = getattr(args, "title_only", False)
+    row = {"entry": "title" if title else "selector"}
 
     def report_error(message):
         print(message, file=sys.stderr)
         errors.append(message)
 
-    def open_page():
+    def open_page(user_args):
         page = context.new_page()
         page.on("pageerror", lambda error: report_error(str(error)))
         page.on("console", lambda msg: report_error(msg.text[:300]) if msg.type == "error" else None)
@@ -294,14 +353,27 @@ def sample(context, url, args):
         session.send("Network.emulateNetworkConditions", {
             "offline": False, "latency": 40, "downloadThroughput": 6250000, "uploadThroughput": 1250000,
         })
+        if user_args is None:
+            return page
+        page.add_init_script("""Object.defineProperty(window, '_mvEngine', {
+            configurable: true, set(engine) {
+                engine.config.args = %s;
+                Object.defineProperty(window, '_mvEngine', {value: engine, writable: true});
+            }
+        });""" % json.dumps(user_args))
         return page
 
     for phase in ("cold", "warm"):
-        page = open_page()
+        # The default launch now opens the title sequence. Keep this benchmark on the selector.
+        page = open_page(None if title else ["--", "--isle-save-select"])
         timing, display = load(page, url, phase == "warm")
         if errors:
             raise RuntimeError(f"{phase}: {errors}")
-        check_selector(page)
+        if title:
+            if not page.evaluate("performance.getEntriesByName('mv:title_mounted').length > 0"):
+                raise RuntimeError("Default title did not mount")
+        else:
+            check_selector(page)
         if display["dpr"] != args.dpr or (phase == "warm" and display != row["display"]):
             raise RuntimeError(f"{phase}: unexpected display or build: {display}")
         row["display"] = display
@@ -309,21 +381,15 @@ def sample(context, url, args):
         if phase == "cold":
             page.close()
 
-    row["selector_rss_mib"] = renderer_rss(page)
+    row[row["entry"] + "_rss_mib"] = renderer_rss(page)
     direct = args.seed is not None
     if direct:
         # New-slot clicks generate a fresh seed inside Main. Go directly to
         # slot_1 in a separate page to keep the startup pair unchanged.
         page.close()
-        page = open_page()
         user_args = ["--", "--isle-slot=slot_1", f"--isle-seed={args.seed}",
                      f"--isle-sim-utc={args.sim_utc}", "--isle-hemi=north"]
-        page.add_init_script("""Object.defineProperty(window, '_mvEngine', {
-            configurable: true, set(engine) {
-                engine.config.args = %s;
-                Object.defineProperty(window, '_mvEngine', {value: engine, writable: true});
-            }
-        });""" % json.dumps(user_args))
+        page = open_page(user_args)
         timing, direct_display = load(page, url, True)
         if direct_display != row["display"] or not page.evaluate(
                 "args => args.every(arg => _mvEngine.config.args.includes(arg))", user_args):
@@ -331,7 +397,12 @@ def sample(context, url, args):
         row.update(seed=args.seed, sim_utc=args.sim_utc)
         row.update({f"direct_{key}": value for key, value in timing.items()})
     if not args.startup_only:
-        row.update(outdoors(page, direct, args.minute, args.check_pan))
+        if args.play_cpu_rate > 1:
+            throttle = context.new_cdp_session(page)
+            throttle.send("Emulation.setCPUThrottlingRate", {"rate": args.play_cpu_rate})
+        row["play_cpu_rate"] = args.play_cpu_rate
+        row.update(outdoors(page, direct, args.minute, args.check_pan,
+                            getattr(args, "profile", False), getattr(args, "idle_seconds", 3)))
         row["outdoor_rss_mib"] = renderer_rss(page)
     page.close()
     if errors:
@@ -342,6 +413,10 @@ def sample(context, url, args):
 def main():
     from playwright.sync_api import sync_playwright
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", action="store_true", help="Sample outdoor process and rendering counters")
+    parser.add_argument("--idle-seconds", type=int, default=3, help="Length of initial outdoor idle sample")
+    parser.add_argument("--play-cpu-rate", type=int, default=1,
+                        help="Chromium CPU slowdown factor after load, from check-in through outdoor play")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--dpr", type=int, choices=(1, 2), default=1)
     parser.add_argument("--dist", type=Path, default=DIST)
@@ -350,12 +425,21 @@ def main():
     parser.add_argument("--chromium", help="Path to a full Chromium executable")
     parser.add_argument("--headed", action="store_true", help="Use a visible browser on the target display")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--title-only", action="store_true", help="Cold and warm default title launches only")
     mode.add_argument("--startup-only", action="store_true", help="End before check-in and camera movement")
     mode.add_argument("--minute", action="store_true", help="Continue the outdoor camera route for 60 seconds")
     mode.add_argument("--check-pan", action="store_true", help="Check composited scenery for reverse motion")
     args = parser.parse_args()
+    if args.title_only:
+        if args.seed is not None:
+            parser.error("--title-only uses the default launch without --seed")
+        args.startup_only = True
+    if args.idle_seconds < 1 or ((args.profile or args.idle_seconds != 3) and (args.startup_only or args.check_pan)):
+        parser.error("--profile and --idle-seconds >= 1 require outdoor timing")
     if args.runs < 1 or not (args.dist / "chunks-manifest.json").is_file():
         parser.error("Require --runs >= 1 and a built Web release")
+    if args.play_cpu_rate < 1 or (args.startup_only and args.play_cpu_rate != 1):
+        parser.error("--play-cpu-rate must be positive and requires gameplay")
     if args.sim_utc is not None and (args.seed is None or args.sim_utc < 1):
         parser.error("--sim-utc requires --seed and positive UTC seconds")
     if args.sim_utc is None:
@@ -387,7 +471,7 @@ def main():
             scenes.append("sustained")
         for scene in scenes:
             for source in ("raf", "webgl"):
-                for key in ("fps", "p50_ms", "p95_ms", "p99_ms", "max_ms", "over_25ms", "over_50ms"):
+                for key in ("fps", "low_1pct_fps", "p50_ms", "p95_ms", "p99_ms", "max_ms", "over_25ms", "over_50ms"):
                     values = [row[scene][source][key] for row in rows]
                     print(f"{scene}.{source}.{key}: {median(values)} [{min(values)}, {max(values)}]")
 

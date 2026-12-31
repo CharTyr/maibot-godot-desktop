@@ -919,13 +919,83 @@ static func _midi_to_hz(midi: int) -> float:
 	return 440.0 * pow(2.0, (float(midi) - 69.0) / 12.0)
 
 
+# Fixed-size PCM only. A different browser math result falls back to the reference
+# loop below before the sample reaches the mixer. Indexed by ZONE_ROOT_MIDIS.
+const ZONE_PCM_HASHES := {
+	"felt_piano": [437389530, 1679942582, 3277198725, 3915397679, 817356581],
+	"spruce_guitar": [1400362167, 521728552, 3599809341, 109425376, 1949714380],
+	"celesta_box": [2427023388, 1286111277, 10258303, 3309154955, 3650791029],
+	"warm_strings": [1186300545, 2005330938, 2332784346, 3709418410, 935717508],
+	"woodwind_flute": [1031746187, 463322678, 3959300052, 1365314707, 71358002],
+	"kalimba_noteblock": [2496734346, 1787233755, 2586781856, 2302790468, 555752635],
+	"acoustic_bass": [2641617593, 3735231240, 791384421, 3221532612, 2631976586],
+}
+
+# Run the hot sample loop in the browser JIT. Godot owns all pitch, looping,
+# lifetime and playback decisions. Only built-in numeric parameters enter JS.
+const WEB_ZONE_PCM_JS := """
+((patch, n, f0, rate, octave, attack, loopSamples) => {
+    const {sin, exp, min, max, floor, abs, sign} = Math;
+    const pcm = new Int16Array(n);
+    const tau = 2 * Math.PI, dt = 1 / rate, tail = 1 / (0.025 * rate);
+    const loop = max(0.05, loopSamples * dt);
+    const lerp = (a,b) => a + (b-a) * octave;
+    const body = lerp(1.8,4.2), mid = lerp(4.2,8.8), hi = lerp(11,22);
+    const strike = lerp(34,58), guitar = lerp(3,5.6);
+    for (let i = 0; i < n; i++) {
+        const t = i * dt, p = tau * f0 * t;
+        let s;
+        switch (patch) {
+            case 0: {
+                const h1 = sin(p)*0.64, h2 = sin(p*2+0.25)*0.26*(1-0.25*octave);
+                const h3 = sin(p*3+0.70)*0.115*exp(-t*mid);
+                const h4 = sin(p*4+1.15)*0.052*exp(-t*hi);
+                const h5 = sin(p*5+0.40)*0.028*exp(-t*strike);
+                const thump = sin(p*0.5)*exp(-t*95)*0.025*(1-0.5*octave);
+                s = ((h1+h2)*exp(-t*body)+h3+h4+h5+thump)*min(1,t/0.0045)*0.54;
+                break;
+            }
+            case 1:
+                s = (sin(p)*0.66 + sin(p*2+0.4)*0.25*exp(-t*1.8) +
+                     (sin(p*3)*0.10+sin(p*4)*0.045)*exp(-t*16))*exp(-t*guitar)*min(1,t/0.0035)*0.52;
+                break;
+            case 2: {
+                const bell = sin(p*4+0.6)*0.14*exp(-t*24) + sin(p*6)*0.06*exp(-t*38);
+                const base = (sin(p)*0.75 + sin(p*2)*0.18*exp(-t*7) + sin(p*3)*0.07*exp(-t*12))*exp(-t*4);
+                s = (base+bell)*min(1,t/0.0025)*0.46;
+                break;
+            }
+            case 3: {
+                const a = min(1,t/(attack*dt)), mod = 1+0.08*sin(tau*t/loop);
+                s = (sin(p)*0.56 + sin(p*2+0.5)*0.24*mod + sin(p*3+1.1)*0.12 +
+                     sin(p*4+1.9)*0.055*(2-mod))*(a*a*(3-2*a))*0.34;
+                break;
+            }
+            case 4:
+                s = (sin(p)*0.80 + sin(p*2+0.3)*0.12 + sin(p*3)*0.07)*(1+0.07*sin(tau*t/loop))*min(1,t/(attack*dt))*0.36;
+                break;
+            case 5:
+                s = ((sin(p)*0.78 + sin(p*2)*0.15 + sin(p*3)*0.06*exp(-t*18))*exp(-t*8.4) +
+                     sin(p*4)*0.14*exp(-t*48))*min(1,t/0.0022)*0.50;
+                break;
+            case 6:
+                s = (sin(p)*0.74 + sin(p*2)*0.22*exp(-t*3.2) + sin(p*3)*0.06*exp(-t*7.5))*exp(-t*2.7)*min(1,t/0.007)*0.58;
+                break;
+        }
+        if (!loopSamples) s *= min(1, (n-1-i)*tail);
+        pcm[i] = sign(s)*floor(min(abs(s),0.92)*32767+0.5);
+    }
+    return new Uint8Array(pcm.buffer);
+})
+"""
+
+
 static func _bake_swar_zone(patch: String, zone_midi: int) -> Dictionary:
 	var target_hz: float = _midi_to_hz(zone_midi)
 	var is_looped: bool = patch in ["warm_strings", "woodwind_flute"]
 
 	var period_samples: int = maxi(16, int(roundf(float(SAMPLE_RATE) / target_hz)))
 	var f0: float = (float(SAMPLE_RATE) / float(period_samples)) if is_looped else target_hz
-	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
 
 	var loop_cycles: int = maxi(12, int(roundf(0.32 * f0)))
 	var attack_samples: int = int(roundf(0.24 * float(SAMPLE_RATE)))
@@ -946,10 +1016,41 @@ static func _bake_swar_zone(patch: String, zone_midi: int) -> Dictionary:
 			dur_sec = 1.85
 
 	var total_n: int = (loop_end + period_samples) if is_looped else int(roundf(dur_sec * float(SAMPLE_RATE)))
+	var oct_u: float = clampf(float(zone_midi - 36) / 48.0, 0.0, 1.0)
+	var pcm := PackedByteArray()
+	if OS.has_feature("web") and ZONE_PCM_HASHES.has(patch) and zone_midi in ZONE_ROOT_MIDIS:
+		var params := [SOUNDBANK_PATCHES.find(patch), total_n, f0, SAMPLE_RATE, oct_u, attack_samples, loop_end - loop_start if is_looped else 0]
+		var result: Variant = JavaScriptBridge.eval(WEB_ZONE_PCM_JS + "(..." + JSON.stringify(params, "", true, true) + ")")
+		if result is PackedByteArray and result.size() == total_n * 2 and hash(result) == ZONE_PCM_HASHES[patch][ZONE_ROOT_MIDIS.find(zone_midi)]:
+			pcm = result
+	if pcm.is_empty():
+		pcm = _render_zone_pcm(patch, total_n, f0, oct_u, is_looped, attack_samples, period_samples, loop_cycles)
+
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SAMPLE_RATE
+	wav.stereo = false
+	if is_looped:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_begin = loop_start
+		wav.loop_end = loop_end
+	wav.data = pcm
+
+	return {
+		"wav": wav,
+		"base_hz": f0,
+		"zone_midi": zone_midi,
+		"looped": is_looped,
+		"loop_start": loop_start,
+		"loop_end": loop_end,
+	}
+
+
+static func _render_zone_pcm(patch: String, total_n: int, f0: float, oct_u: float, is_looped: bool, attack_samples: int, period_samples: int, loop_cycles: int) -> PackedByteArray:
+	var inv_sr: float = 1.0 / float(SAMPLE_RATE)
 	var pcm := PackedByteArray()
 	pcm.resize(total_n * 2)
 
-	var oct_u: float = clampf(float(zone_midi - 36) / 48.0, 0.0, 1.0)
 	var inv_tail: float = 1.0 / (0.025 * float(SAMPLE_RATE))
 	for i in range(total_n):
 		var t: float = float(i) * inv_sr
@@ -1019,25 +1120,7 @@ static func _bake_swar_zone(patch: String, zone_midi: int) -> Dictionary:
 		var u: int = q & 0xFFFF
 		pcm[i * 2] = u & 0xFF
 		pcm[i * 2 + 1] = (u >> 8) & 0xFF
-
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = SAMPLE_RATE
-	wav.stereo = false
-	if is_looped:
-		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		wav.loop_begin = loop_start
-		wav.loop_end = loop_end
-	wav.data = pcm
-
-	return {
-		"wav": wav,
-		"base_hz": f0,
-		"zone_midi": zone_midi,
-		"looped": is_looped,
-		"loop_start": loop_start,
-		"loop_end": loop_end,
-	}
+	return pcm
 
 
 # ==============================================================================

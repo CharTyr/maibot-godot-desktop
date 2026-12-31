@@ -760,6 +760,61 @@ def _prepare_isolated_export_env(tpl_dir: Path, tpl_ver: str, iso_root: Path) ->
     return env
 
 
+def _patch_boot_buffers(src: str) -> str:
+    """Adapt the Godot 4.7 Web preloader. Leave unfamiliar templates intact."""
+    # With unloadAfterInit the second branch of Response.clone() is never read.
+    # Keep Godot's MIME override and its reusable response for multi-init clients.
+    wasm = "const cloned = new Response(response.clone().body,"
+    if src.count(wasm) == 1:
+        src = src.replace(wasm, "const cloned = new Response((me.config.unloadAfterInit ? response : response.clone()).body,")
+
+    # Stream into one pack-sized allocation. Use the export's size only when the
+    # response agrees (old cached HTML, HTTP compression and custom exports can differ).
+    tracked = "const tr = getTrackedResponse(response, tracker[file]);"
+    read_pack = """if (!raw && file === 'index.pck' && response.body &&
+                    Number.isSafeInteger(fileSize) && fileSize > 0 &&
+                    Number(response.headers.get('content-length')) === fileSize) {
+                return (async function (status) {
+                    const bytes = new Uint8Array(fileSize);
+                    const reader = response.body.getReader();
+                    try {
+                        for (;;) {
+                            const {done, value} = await reader.read();
+                            if (done) break;
+                            if (value.byteLength > fileSize - status.loaded) {
+                                reader.cancel().catch(() => {});
+                                throw new Error('Oversized index.pck');
+                            }
+                            bytes.set(value, status.loaded);
+                            status.loaded += value.byteLength;
+                        }
+                        if (status.loaded !== fileSize) throw new Error('Incomplete index.pck');
+                        return bytes.buffer;
+                    } finally {
+                        reader.releaseLock();
+                        status.done = true;
+                    }
+                })(tracker[file]);
+            }
+            """
+    # Pass ownership only from the URL preload branch. Caller-provided buffers,
+    # drag-and-drop, public copyToFS and IDBFS writes retain their copy semantics.
+    edits = {
+        tracked: read_pack + tracked,
+        "path: destPath || pathOrBuffer,": "path: destPath || pathOrBuffer, canOwn: pathOrBuffer === 'index.pck',",
+        "me.rtenv['copyToFS'](file.path, file.buffer);":
+            "me.rtenv['copyToFS'](file.path, file.buffer, file.canOwn === true);",
+        "copy_to_fs:function(path,buffer){": "copy_to_fs:function(path,buffer,canOwn=false){",
+        "FS.writeFile(path,new Uint8Array(buffer))": "FS.writeFile(path,new Uint8Array(buffer),{canOwn})",
+    }
+    if all(src.count(anchor) == 1 for anchor in edits):
+        for anchor, replacement in edits.items():
+            src = src.replace(anchor, replacement, 1)
+    else:
+        print("  [Post] Unrecognized pack loader. Keeping the template's PCK handling.")
+    return src
+
+
 def _patch_exported_index_js(index_js_path: Path) -> bool:
     """Wraps `GodotFS.sync` in a single coalescing sync queue and exposes `Module["syncFS"]`."""
     if not index_js_path.is_file():
@@ -794,6 +849,7 @@ def _patch_exported_index_js(index_js_path: Path) -> bool:
         'Module["isPersistent"]=function(){return GodotFS.is_persistent();};'
         '})();'
     )
+    src = _patch_boot_buffers(src)
     index_js_path.write_text(src.replace(anchor, hook, 1), encoding="utf-8")
     return True
 

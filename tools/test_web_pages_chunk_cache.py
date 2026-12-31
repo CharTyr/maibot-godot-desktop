@@ -137,6 +137,78 @@ def _write_mock_export(out_dir: Path, wasm_bytes: bytes, pck_bytes: bytes) -> No
 
 
 class TestWebPagesChunkCache(unittest.TestCase):
+    def test_boot_buffers_are_single_use_only_for_owned_downloads(self) -> None:
+        # Small executable slice of the 4.7 template, including both preload sources.
+        loader = """
+function wasm(response, me) {
+    const cloned = new Response(response.clone().body, {headers: {'content-type':'application/wasm'}});
+    return cloned;
+}
+function load(response, file, fileSize, tracker, raw = false) {
+    tracker[file] = {loaded: 0, done: false};
+    const tr = getTrackedResponse(response, tracker[file]);
+    return raw ? tr : tr.arrayBuffer();
+}
+const GodotFS = {copy_to_fs:function(path,buffer){FS.writeFile(path,new Uint8Array(buffer))}};
+function mount(pathOrBuffer, destPath, buf) {
+    const file = typeof pathOrBuffer === 'string'
+        ? {path: destPath || pathOrBuffer, buffer: buf}
+        : {path: destPath, buffer: pathOrBuffer};
+    const me = {rtenv: {copyToFS: GodotFS.copy_to_fs}};
+    me.rtenv['copyToFS'](file.path, file.buffer);
+}
+"""
+        patched = bwp._patch_boot_buffers(loader)
+        self.assertEqual(bwp._patch_boot_buffers(patched), patched)
+        unknown = loader.replace("copy_to_fs:function", "other:function")
+        self.assertNotIn("canOwn", bwp._patch_boot_buffers(unknown))
+        script = patched + """
+const assert = require('node:assert/strict');
+const FS = {writeFile(path, bytes, options) {
+    this.bytes = options.canOwn ? bytes : bytes.slice();
+}};
+let fallback = 0;
+function getTrackedResponse(response) { fallback++; return response; }
+function pack(parts, size = 5) {
+    return new Response(new ReadableStream({start(c) {
+        for (const part of parts) c.enqueue(Uint8Array.from(part));
+        c.close();
+    }}), {headers: {'content-length': String(size)}});
+}
+(async () => {
+    for (const unloadAfterInit of [true, false]) {
+        const source = new Response('wasm');
+        const result = wasm(source, {config: {unloadAfterInit}});
+        assert.equal(result.headers.get('content-type'), 'application/wasm');
+        assert.equal(await result.text(), 'wasm');
+        assert.equal(source.bodyUsed, unloadAfterInit);
+        if (!unloadAfterInit) assert.equal(await source.text(), 'wasm');
+    }
+    const key = 'index.pck', tracker = {};
+    const buf = await load(pack([[1], [], [2,3], [4,5]]), key, 5, tracker);
+    assert.deepEqual(tracker[key], {loaded: 5, done: true});
+    assert.equal(fallback, 0);
+    mount(key, key, buf);
+    assert.equal(FS.bytes.buffer, buf);
+    assert.deepEqual([...FS.bytes], [1,2,3,4,5]);
+    mount(buf, key);
+    assert.notEqual(FS.bytes.buffer, buf);
+    mount('other.pck', key, buf);
+    assert.notEqual(FS.bytes.buffer, buf);
+    GodotFS.copy_to_fs(key, buf);
+    assert.notEqual(FS.bytes.buffer, buf);
+    await assert.rejects(load(pack([[1,2]]), key, 5, tracker), /Incomplete/);
+    await assert.rejects(load(pack([[1,2,3], [4,5,6]]), key, 5, tracker), /Oversized/);
+    const broken = pack([[1]]);
+    broken.body.getReader = () => ({read: async () => { throw Error('offline'); }, releaseLock() {}});
+    await assert.rejects(load(broken, key, 5, tracker), /offline/);
+    assert.equal((await load(pack([[9]], 1), key, 5, tracker)).byteLength, 1);
+    await load(pack([[7]], 1), 'other.pck', 1, tracker);
+    assert.equal(fallback, 2);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, timeout=10)
+
     def test_shell_startup(self) -> None:
         subprocess.run(["node", str(TOOLS_DIR / "web_shell_check.cjs")], check=True, timeout=15)
 

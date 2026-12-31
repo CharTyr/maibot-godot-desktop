@@ -83,16 +83,18 @@ class BenchmarkTests(unittest.TestCase):
         page = Mock()
         page.evaluate.side_effect = [None, None, None, {
             "marks": {"title_mounted": 500, "preview_ready": 8000, "title_settled": 9300,
-                      "enter": 9350, "slot_ready": 11500},
+                      "enter": 9350, "slot_ready": 11500, "slot_frame_ready": 12450},
             "links": [[1800, 50], [9500, 700]], "lost": False,
-            "tasks": [[0, 120], [3000, 1800], [9400, 2100]]}]
+            "tasks": [[0, 120], [3000, 1800], [9400, 2100], [11520, 930]]}]
         with patch.object(bench, "ProcessProbe") as probe, patch.object(bench, "rss_mib", return_value=20):
             probe.return_value.pid = 2
             probe.return_value.snapshot.return_value = {2: 0, 3: 0}
             row = bench.title_timing(page, True)
         page.keyboard.press.assert_called_once_with("Enter")
+        self.assertIn("slot_frame_ready", page.wait_for_function.call_args.args[0])
         self.assertEqual((row["max_task_ms"], row["link_status_ms"]), (1800, 50))
-        self.assertEqual((row["enter_to_slot_ms"], row["enter_max_task_ms"]), (2150, 2100))
+        self.assertEqual((row["enter_to_slot_ms"], row["enter_to_frame_ms"], row["enter_max_task_ms"]),
+                         (2150, 3100, 2100))
 
     def test_both_startups_precede_checkin(self):
         events = []

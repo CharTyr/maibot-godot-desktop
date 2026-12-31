@@ -1080,7 +1080,12 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 				_report_boot_failure(recovery)
 	else:
 		if OS.has_feature("web") and DisplayServer.get_name() != "headless":
-			RenderingServer.frame_post_draw.connect(func() -> void: _set_web_busy_status(false), CONNECT_ONE_SHOT)
+			RenderingServer.frame_post_draw.connect(func() -> void:
+				_set_web_busy_status(false)
+				_mark_boot_stage("slot_frame_ready")
+			, CONNECT_ONE_SHOT)
+		else:
+			_mark_boot_stage("slot_frame_ready")
 		_mark_boot_stage("slot_ready")
 	return result
 

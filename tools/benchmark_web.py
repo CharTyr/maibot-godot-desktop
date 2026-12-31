@@ -304,16 +304,21 @@ def outdoors(page, direct, minute=False, inspect_pan=False, profile=False, idle_
                 .filter(m => m.name.startsWith('mv:'))
                 .map(m => [m.name.slice(3), Math.round(m.startTime - start)]));
         }""")
-    for _ in range(5):
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
+    for step_idx in range(5):
+        raf_turns = 8 if step_idx == 4 else 4
+        page.evaluate("""turns => new Promise(r => {
+            const next = n => n <= 0 ? r() : requestAnimationFrame(() => next(n - 1));
+            next(turns);
+        })""", raf_turns)
         page.mouse.click(1090, 728)
         page.wait_for_timeout(600)
     # Advance the dialogue, then decline the optional guided stroll before timing manual pans.
-    for attempt in range(5):
+    for attempt in range(8):
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
         page.wait_for_timeout(1600 if attempt == 0 else 500)
         if hud_visible(page, True):
             break
-        if attempt == 4:
+        if attempt == 7:
             raise RuntimeError("No outdoor HUD after check-in dialogue")
         if stroll_choice_visible(page):
             page.mouse.click(1040, 516)
@@ -351,7 +356,10 @@ def title_timing(page, enter):
     if enter:
         page.evaluate("() => { performance.mark('mv:enter'); }")
         page.keyboard.press("Enter")
-        page.wait_for_function("performance.getEntriesByName('mv:slot_ready').length > 0", timeout=120000)
+        page.wait_for_function(
+            "['mv:slot_ready', 'mv:slot_frame_ready'].every(k => performance.getEntriesByName(k).length > 0)",
+            timeout=120000,
+        )
         page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
     data = page.evaluate("""() => ({
         marks: Object.fromEntries(performance.getEntriesByType('mark').filter(e => e.name.startsWith('mv:'))
@@ -371,6 +379,8 @@ def title_timing(page, enter):
         result["wasm_capacity_mib"] = data["wasm"] / 1048576
     if enter:
         result["enter_to_slot_ms"] = marks["slot_ready"] - marks["enter"]
+        if "slot_frame_ready" in marks:
+            result["enter_to_frame_ms"] = marks["slot_frame_ready"] - marks["enter"]
         result["enter_max_task_ms"] = max((dt for t, dt in data["tasks"] if t >= end), default=0)
     return result
 
@@ -474,6 +484,7 @@ def main():
     parser.add_argument("--seed", type=int, help="Open a fixed-seed check-in page after the startup pair")
     parser.add_argument("--sim-utc", type=int, help="Fixed UTC seconds with --seed (default 1798257600)")
     parser.add_argument("--chromium", help="Path to a full Chromium executable")
+    parser.add_argument("--host", default="127.0.0.1", help="Loopback address for the local release HTTP server")
     parser.add_argument("--headed", action="store_true", help="Use a visible browser on the target display")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--title-only", action="store_true", help="Cold and warm default title launches only")
@@ -499,16 +510,17 @@ def main():
         args.sim_utc = 1798257600
     rows = []
     handler = partial(ReleaseHandler, directory=str(args.dist))
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+    channel = None if args.chromium else "chromium"
+    with ThreadingHTTPServer((args.host, 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             for i in range(args.runs):
                 # Incognito may not retain large .gzp entries.
                 with pw.chromium.launch_persistent_context(
-                    "", channel="chromium", executable_path=args.chromium, args=["--enable-gpu"],
+                    "", channel=channel, executable_path=args.chromium, args=["--enable-gpu"],
                     viewport=VIEWPORT, device_scale_factor=args.dpr, headless=not args.headed,
                 ) as context:
-                    row = sample(context, f"http://127.0.0.1:{server.server_port}/", args)
+                    row = sample(context, f"http://{args.host}:{server.server_port}/", args)
                     rows.append(row)
                     print(json.dumps({"run": i + 1, "headed": args.headed, "chrome": context.browser.version,
                                       "system": platform.platform(), **row}), flush=True)

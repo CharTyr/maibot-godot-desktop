@@ -373,7 +373,8 @@ def title_timing(page, enter):
     tasks = sorted((t for t in data["tasks"] if t[0] < end), key=lambda t: -t[1])
     links = [ms for t, ms in data["links"] if t < end]
     result = {**rss, "marks_ms": marks, "longest_tasks_ms": tasks[:10],
-              "link_status_ms": round(sum(links), 1), "max_link_status_ms": round(max(links, default=0), 1),
+              "link_status_queries": len(links), "link_status_ms": round(sum(links), 1),
+              "max_link_status_ms": round(max(links, default=0), 1),
               "max_task_ms": max((dt for _, dt in tasks), default=0)}
     if data.get("wasm"):
         result["wasm_capacity_mib"] = data["wasm"] / 1048576
@@ -381,6 +382,11 @@ def title_timing(page, enter):
         result["enter_to_slot_ms"] = marks["slot_ready"] - marks["enter"]
         if "slot_frame_ready" in marks:
             result["enter_to_frame_ms"] = marks["slot_frame_ready"] - marks["enter"]
+            # Exclude links from the two extra animation frames used to drain the observer.
+            entry_links = [ms for t, ms in data["links"] if end <= t <= marks["slot_frame_ready"]]
+            result["enter_link_status_queries"] = len(entry_links)
+            result["enter_link_status_ms"] = round(sum(entry_links), 1)
+            result["enter_max_link_status_ms"] = round(max(entry_links, default=0), 1)
         result["enter_max_task_ms"] = max((dt for t, dt in data["tasks"] if t >= end), default=0)
     return result
 

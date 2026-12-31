@@ -84,7 +84,7 @@ class BenchmarkTests(unittest.TestCase):
         page.evaluate.side_effect = [None, None, None, {
             "marks": {"title_mounted": 500, "preview_ready": 8000, "title_settled": 9300,
                       "enter": 9350, "slot_ready": 11500, "slot_frame_ready": 12450},
-            "links": [[1800, 50], [9500, 700]], "lost": False,
+            "links": [[1800, 50], [9350, 1], [9500, 700], [11520, 23], [12460, 900]], "lost": False,
             "tasks": [[0, 120], [3000, 1800], [9400, 2100], [11520, 930]]}]
         with patch.object(bench, "ProcessProbe") as probe, patch.object(bench, "rss_mib", return_value=20):
             probe.return_value.pid = 2
@@ -93,6 +93,8 @@ class BenchmarkTests(unittest.TestCase):
         page.keyboard.press.assert_called_once_with("Enter")
         self.assertIn("slot_frame_ready", page.wait_for_function.call_args.args[0])
         self.assertEqual((row["max_task_ms"], row["link_status_ms"]), (1800, 50))
+        self.assertEqual((row["link_status_queries"], row["enter_link_status_queries"]), (1, 3))
+        self.assertEqual((row["enter_link_status_ms"], row["enter_max_link_status_ms"]), (724, 700))
         self.assertEqual((row["enter_to_slot_ms"], row["enter_to_frame_ms"], row["enter_max_task_ms"]),
                          (2150, 3100, 2100))
 

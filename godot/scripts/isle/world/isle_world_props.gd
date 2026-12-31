@@ -359,7 +359,8 @@ var _bug_shadow_plane_norm: PlaneMesh = null
 var _bug_shadow_plane_swarm: PlaneMesh = null
 var _shared_box_meshes: Dictionary = {} # "w|h|d" -> BoxMesh
 var _shared_box_mats: Dictionary = {} # "rgba|em" -> StandardMaterial3D
-var _shared_merged_std_mats: Dictionary = {} # "em" -> StandardMaterial3D (vertex-colored)
+# Two read-only variants (lit/unlit). All landmark colors live in the mesh vertices.
+static var _shared_merged_std_mats: Dictionary = {}
 var _chimney_smoke_mat: ShaderMaterial = null
 var _chimney_smoke_quads: Dictionary = {} # "%.2f" -> QuadMesh
 var _tf_mat_line: StandardMaterial3D = null
@@ -479,7 +480,6 @@ func _exit_tree() -> void:
 	_fish_shadow_mesh_cache.clear()
 	_shared_box_meshes.clear()
 	_shared_box_mats.clear()
-	_shared_merged_std_mats.clear()
 	_chimney_smoke_quads.clear()
 	_m8_fw_design_tex_cache.clear()
 	_design_mat_cache.clear()
@@ -1718,7 +1718,8 @@ func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 	sync_tour_crate_visual(null)
 
 
-var _island_flag_shader: Shader = null
+# The program is identical across worlds. Each flag binds its own texture on its material.
+static var _island_flag_shader: Shader = null
 
 
 func outdoor_material_samples() -> Array[Material]:

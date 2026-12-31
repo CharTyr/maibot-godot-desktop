@@ -6,6 +6,10 @@ class_name IsleTerrainChunks
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+# Keep the compiled programs across the gap between the dock preview and slot creation.
+# Each terrain still owns its material parameters, ripple state and map textures.
+const WaterShader = preload("res://shaders/acnh_water.gdshader")
+const MistShader = preload("res://shaders/cliff_waterfall_mist.gdshader")
 
 const CHAMFER_CUT: float = 0.78
 const WATER_CORNER_CUT: float = 0.72
@@ -150,7 +154,7 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	reset_predictive_pregen(true)
 	mat_cliff = catalog.get_surface_material("palette", "warm", {}, false) if catalog != null else null
 	mat_water = ShaderMaterial.new()
-	mat_water.shader = load("res://shaders/acnh_water.gdshader")
+	mat_water.shader = WaterShader
 	mat_water.set_shader_parameter("chamfer_banks", true)
 	mat_water.set_shader_parameter("chamfer_cut_m", CHAMFER_CUT)
 	mat_water.set_shader_parameter("fillet_cut_m", WATER_CORNER_CUT)
@@ -161,7 +165,7 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	mat_water.set_shader_parameter("tide_level", 0.0)
 	mat_water.set_shader_parameter("moon_glow_mix", 0.0)
 	mat_mist = ShaderMaterial.new()
-	mat_mist.shader = load("res://shaders/cliff_waterfall_mist.gdshader")
+	mat_mist.shader = MistShader
 	if mat_ground != null:
 		mat_ground.set_shader_parameter("grid_mode", true)
 		mat_ground.set_shader_parameter("grid_surf_step", 28.0)

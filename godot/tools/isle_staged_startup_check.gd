@@ -107,11 +107,27 @@ func _run() -> void:
 	_check(picker.get_slot_cache_stats().disk_reads == reads and picker.save_store == host.isle_kernel.save_store, "No second summary scan")
 	_check(host.isle_kernel._startup_select_mode and host.isle_kernel.tile_map.is_lake() and host.isle_kernel._startup_preview_hemi == "south", "Live preview honors selection made during startup")
 	_check(host.isle_kernel.world_props != null and host.isle_kernel.terrain_chunks != null and host.isle_kernel.camera_rig != null, "Preview contains the complete outdoor scene")
+	# IDs only. Holding the preview resources here would mask an unload/recompile on handoff.
+	var water_id: int = host.isle_kernel.terrain_chunks.mat_water.shader.get_instance_id()
+	var mist_id: int = host.isle_kernel.terrain_chunks.mat_mist.shader.get_instance_id()
+	var water_mat_id: int = host.isle_kernel.terrain_chunks.mat_water.get_instance_id()
+	var mist_mat_id: int = host.isle_kernel.terrain_chunks.mat_mist.get_instance_id()
+	var flag_id: int = host.isle_kernel.world_props._get_island_flag_shader().get_instance_id()
+	var lit_id: int = host.isle_kernel.world_props._get_shared_merged_std_mat(false).get_instance_id()
+	var unlit_id: int = host.isle_kernel.world_props._get_shared_merged_std_mat(true).get_instance_id()
 	picker._activate_hit("imp_back")
 	picker.select_slot_by_id("slot_2")
 	picker._activate_hit("primary_cta")
 	await process_frame
 	_check(host._startup_ui == null and host.boot_count == 2 and host.isle_kernel.session.slot_name == "slot_2", "Preview hands slot dispatch to the kernel once")
+	var terrain = host.isle_kernel.terrain_chunks
+	var props = host.isle_kernel.world_props
+	_check(terrain.mat_water.shader.get_instance_id() == water_id and terrain.mat_mist.shader.get_instance_id() == mist_id
+		and props._get_island_flag_shader().get_instance_id() == flag_id, "Slot retains dock water, mist and flag shaders")
+	_check(terrain.mat_water.get_instance_id() != water_mat_id and terrain.mat_mist.get_instance_id() != mist_mat_id,
+		"Slot owns fresh terrain uniforms and texture bindings")
+	_check(lit_id != unlit_id and props._get_shared_merged_std_mat(false).get_instance_id() == lit_id
+		and props._get_shared_merged_std_mat(true).get_instance_id() == unlit_id, "Slot reuses both vertex-colored landmark variants")
 	host.free()
 	await process_frame
 

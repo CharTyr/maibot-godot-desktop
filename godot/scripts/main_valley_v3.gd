@@ -134,6 +134,9 @@ func _exit_tree() -> void:
 
 
 func _ready() -> void:
+	_mark_boot_stage("main_ready")
+	if Engine.has_meta(&"mv_web_boot_pins"):
+		Engine.remove_meta(&"mv_web_boot_pins")
 	var u_args_init := OS.get_cmdline_user_args()
 	_detect_dev_mode_flags(u_args_init)
 
@@ -176,7 +179,9 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	# callbacks and validated summaries while the island is assembled behind them.
 	_sync_root_content_scale()
 	_apply_saved_audio_settings()
+	_mark_boot_stage("selector_begin")
 	var ui_sc := load("res://scripts/isle/ui/isle_ui_root.gd") as Script
+	_mark_boot_stage("ui_root_compiled")
 	if ui_sc == null or not ui_sc.can_instantiate():
 		_report_boot_failure({"reason": "selector_load_failed"})
 		return
@@ -191,9 +196,11 @@ func _start_with_selector(args: PackedStringArray) -> void:
 			focus_slot = arg.trim_prefix("--isle-focus-slot=")
 	var staged_title := "--isle-title" in args
 	var skip_boot := "--isle-title-skip-boot" in args
+	_mark_boot_stage("save_store_ready")
 	_startup_ui = ui_sc.new()
 	_startup_ui.name = "IsleUiRoot"
 	add_child(_startup_ui)
+	_mark_boot_stage("ui_root_added")
 	_startup_ui.save_create_new_slot_requested.connect(_choose_new_slot)
 	_startup_ui.save_enter_slot_requested.connect(_choose_existing_slot)
 	_startup_ui.settings_quality_changed.connect(set_performance_tier)
@@ -211,6 +218,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		if not _startup_ui.is_modal_open("save_manager_modal") or not _startup_ui.is_processing_input():
 			_report_boot_failure({"reason": "selector_input_unavailable"})
 			return
+	_mark_boot_stage("title_mounted")
 	_schedule_web_first_frame_notify()
 	# Finish the opening animation before the first synchronous script load.
 	var tree := get_tree()
@@ -244,6 +252,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 			_report_boot_failure({"reason": "warmup_failed %s" % path.get_file()})
 			return
 		pins.append(leaf)
+		_mark_boot_stage("leaf_%s" % path.get_file().get_basename())
 		if Time.get_ticks_usec() - slice_t0 >= slice_budget_us:
 			_report_staged_progress(0.06 + 0.36 * float(idx + 1) / float(warm_total), "加载核心模块", 0)
 			if not await _next_startup_turn(tree) or _commit_startup_choice():
@@ -254,6 +263,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	if not await _next_startup_turn(tree) or _commit_startup_choice():
 		pins.clear()
 		return
+	_mark_boot_stage("leaves_loaded")
 	_kernel_script = load("res://scripts/isle/core/isle_kernel.gd") as Script
 	pins.clear()
 	if _kernel_script == null or not _kernel_script.can_instantiate():
@@ -287,6 +297,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
 			return
 		isle_kernel.prepare_startup_preview_scene(visuals)
+		_mark_boot_stage("preview_scene_prepared")
 		var stream_step := 0
 		while _startup_active() and isle_kernel != null and is_instance_valid(isle_kernel) and isle_kernel.step_startup_preview_stream(14000):
 			stream_step += 1
@@ -302,7 +313,9 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		if _startup_ui.settings_audio_changed.is_connected(apply_live_audio_levels):
 			_startup_ui.settings_audio_changed.disconnect(apply_live_audio_levels)
 		var do_web_shader_warm := OS.has_feature("web") and DisplayServer.get_name() != "headless"
+		_mark_boot_stage("preview_stream_done")
 		result = isle_kernel.finish_startup_preview(_startup_ui, visuals, true, do_web_shader_warm)
+		_mark_boot_stage("preview_finished")
 		_apply_saved_audio_settings()
 		sync_viewport_aspect()
 		if result.get("ok", false) and do_web_shader_warm:
@@ -376,6 +389,22 @@ static func _warmup_material_key(mat: Material) -> String:
 			int(st.disable_fog), st.texture_filter
 		]
 	return "mat:%s:%d" % [mat.get_class(), mat.get_instance_id()]
+
+
+static func _warmup_slice_tag(sl: Dictionary) -> String:
+	var mat: Material = sl.get("mat") as Material
+	var tag := "std"
+	if mat is ShaderMaterial and (mat as ShaderMaterial).shader != null:
+		tag = (mat as ShaderMaterial).shader.resource_path.get_file().get_basename()
+	if tag.is_empty():
+		tag = "inline"
+	if bool(sl.get("inst", false)):
+		tag += "_mm"
+	if bool(sl.get("shadow_only", false)):
+		tag += "_shadow"
+	if bool(sl.get("omni", false)):
+		tag += "_omni"
+	return tag.replace("'", "")
 
 
 static func _warmup_slice_weight(mat: Material) -> int:
@@ -603,6 +632,7 @@ func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
 	if isle_kernel == null or not is_instance_valid(isle_kernel):
 		return false
 	var slices := _collect_startup_shader_slices()
+	_mark_boot_stage("warm_slices_collected")
 	if slices.is_empty():
 		return true
 
@@ -700,6 +730,7 @@ func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
 			warm_vp.add_child(mi)
 			active_node = mi
 		warm_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_mark_boot_stage("warm_%02d_%s" % [i, _warmup_slice_tag(sl)])
 		var sh_lbl := "编译光影 (%d/%d)" % [i + 1, slices.size()]
 		_report_staged_progress(0.80 + 0.15 * float(i + 1) / float(slices.size()), sh_lbl, 3)
 		if not await _next_startup_turn(tree) or _commit_startup_choice():

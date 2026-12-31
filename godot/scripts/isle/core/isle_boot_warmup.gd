@@ -104,6 +104,23 @@ const WEB_FRAME_ORDER: Array[String] = [
 	"res://scripts/isle/ui/isle_ui_root.gd",
 	"res://scripts/isle/world/isle_item_thumb_baker.gd",
 	"res://scripts/valley_midi_sequencer.gd",
+	# Remaining scripts isle_kernel.gd would otherwise compile inside its own load.
+	"res://scripts/isle/activities/isle_build_materials.gd",
+	"res://scripts/isle/activities/isle_sky_gifts.gd",
+	"res://scripts/isle/activities/isle_terraform_strokes.gd",
+	"res://scripts/isle/agents/isle_island_tourists.gd",
+	"res://scripts/isle/agents/isle_personal_life.gd",
+	"res://scripts/isle/agents/isle_resident_team.gd",
+	"res://scripts/isle/facilities/isle_cafe.gd",
+	"res://scripts/isle/facilities/isle_infrastructure.gd",
+	"res://scripts/isle/facilities/isle_construction.gd",
+	"res://scripts/isle/facilities/isle_tailor.gd",
+	"res://scripts/isle/meta/isle_island_eval.gd",
+	"res://scripts/isle/meta/isle_starlight.gd",
+	"res://scripts/isle/ui/isle_frontend_pcm.gd",
+	"res://scripts/isle/ui/isle_frontend_sfx.gd",
+	"res://scripts/isle/ui/isle_save_manager_modal.gd",
+	"res://scripts/isle/ui/isle_yard_overlay.gd",
 ]
 
 var _pinned: Array = []

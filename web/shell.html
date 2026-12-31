@@ -1350,7 +1350,13 @@
 	window._mvBootFailed = function (reason) {
 		showError('家园初始化失败（' + reason + '）', true);
 	};
-	window._mvNotifyFirstFrame = function () {
+	window._mvBootCompileProgress = function (done, total) {
+		if (bootEnded || !(total > 0)) return;
+		const pct = Math.max(0, Math.min(100, Math.round(done / total * 100)));
+		setTextIfChanged(statusTextEl, '正在准备游戏脚本 ' + pct + '%');
+		if (progressEl) progressEl.value = pct;
+	};
+		window._mvNotifyFirstFrame = function () {
 		if (bootEnded) return;
 		window._mvFirstFrameReady = true;
 		finishBootIfReady();

@@ -23,7 +23,8 @@ def export(root, godot, templates):
     shutil.copyfile(project / "tools/home_visit_web_probe.gd", project / "probe.gd")
     (project / "probe.tscn").write_text('[gd_scene load_steps=2 format=3]\n[ext_resource type="Script" path="res://probe.gd" id="1"]\n[node name="Probe" type="Node"]\nscript = ExtResource("1")\n')
     cfg = project / "project.godot"
-    cfg.write_text(cfg.read_text().replace('run/main_scene="uid://maivalleyv3main"', 'run/main_scene="res://probe.tscn"'))
+    cfg.write_text(cfg.read_text().replace('run/main_scene="uid://maivalleyv3main"', 'run/main_scene="res://probe.tscn"')
+                   .replace('run/main_scene.web="res://scenes/web_boot.tscn"\n', ''))
     preset = web._build_export_presets_cfg(out / "index.html", web.DEFAULT_SHELL_HTML,
                                            templates / "web_nothreads_release.zip", templates / "web_nothreads_debug.zip")
     (project / "export_presets.cfg").write_text(preset)

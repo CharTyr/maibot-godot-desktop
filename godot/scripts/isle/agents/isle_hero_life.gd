@@ -18,6 +18,7 @@ const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const InteriorSpecs = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IndoorWorld = preload("res://scripts/isle/core/isle_indoor_world.gd")
 const FoodEcology = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const LifePicker = preload("res://scripts/isle/agents/isle_life_picker.gd")
 const IDLE_SECONDS := 45.0
 const CAN := "tool_flimsy_watering_can"
 var idle := 0.0
@@ -311,9 +312,18 @@ func resume(k: Node) -> void:
 	if not k.villagers.manager_only or k.session.read_only or k.session.commit_unknown_locked:
 		return
 	var life: Life = k.villagers.life
-	if life.mode == "sleep":
+	var any_non_hero_sleeping := false
+	if k.get("residents") != null and k.has_method("get_resident_body"):
+		for rcid in k.residents.list_resident_ids():
+			if rcid == "clover":
+				continue
+			var rbd: Variant = k.call("get_resident_body", rcid)
+			if rbd != null and String(rbd.mode) == "sleep":
+				any_non_hero_sleeping = true
+				break
+	if life.mode == "sleep" or any_non_hero_sleeping:
 		var recovery: Dictionary = k.session.commit_op("system", "sleep_recovery", func() -> Dictionary:
-			var r_rec := life.advance(k, 0.0, true)
+			var r_rec: Dictionary = life.advance(k, 0.0, true) if life.mode == "sleep" else {"ok": true, "mode": life.mode}
 			if k.has_method("advance_non_hero_bodies"):
 				k.call("advance_non_hero_bodies", 0.0, true)
 			return r_rec
@@ -2591,28 +2601,19 @@ func _remember_pastime(kind: String) -> void:
 # Prefer new activities without enforcing a fixed rotation. Several insects or
 # identical furniture pieces should not crowd out an entire room's other choices.
 func _pick_pastime(k: Node, candidates: Array[Dictionary], key: String) -> Dictionary:
-	var groups := {}
-	for candidate in candidates:
-		var kind := String(candidate[key])
-		if kind == "bench_duet":
-			kind = "bench"
-		if not groups.has(kind):
-			groups[kind] = {"weight": candidate.get("weight", 1), "options": []}
-		groups[kind].options.append(candidate)
-	if groups.size() > 1 and not _recent_pastimes.is_empty():
-		groups.erase(_recent_pastimes[0])
-	if _recent_pastimes.size() == 2 and groups.has(_recent_pastimes[1]):
-		groups[_recent_pastimes[1]].weight *= 0.35
 	var temperament := Quirks.resolve_temperament(k.villagers, "clover")
 	var state: Variant = Quirks.settings(k.villagers, "clover")
-	for kind in groups:
+	var normalize_fn := func(raw: String) -> String:
+		return "bench" if raw == "bench_duet" else raw
+	var weight_fn := func(kind: String, base_w: float) -> float:
+		var w := base_w
 		if Quirks.enjoys(state, kind):
-			groups[kind].weight *= 3
+			w *= 3.0
 		elif Quirks.favors_pastime(temperament, kind):
-			groups[kind].weight *= 2
+			w *= 2.0
+		return w
 	var r := _rng_micro(k)
-	var group: Dictionary = Rng.pick_weighted(r, groups.values())
-	return group.options[r.randi_range(0, group.options.size() - 1)]
+	return LifePicker.pick_grouped(candidates, key, _recent_pastimes, weight_fn, r, 3, normalize_fn)
 
 
 func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
@@ -2673,7 +2674,7 @@ func _collect_tomodachi_room_spots(k: Node, _r: RandomNumberGenerator) -> Array[
 		var it := it_v as Dictionary
 		var iid := String(it.get("id", ""))
 		var uid := String(it.get("uid", ""))
-		var is_rug: bool = RoomLayout.get_item_place_layer(iid, k.db) == "rug" or (k.db != null and bool(k.db.item_has_tag(iid, "rug"))) or iid.to_lower().find("rug") >= 0
+		var is_rug: bool = RoomLayout.get_item_place_layer(iid, k.db) == "rug" or (k.db != null and bool(k.db.item_has_tag(iid, "rug")))
 		if not is_rug:
 			continue
 		var ent: Dictionary = stage.get_furniture_entry(uid)
@@ -2894,7 +2895,7 @@ func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
 			if not vinyl_live:
 				var ctx_j: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
 				if ctx_j.is_inside_tree():
-					var tkey := "gramophone" if _vignette_item_id.find("record") >= 0 else "radio"
+					var tkey := "gramophone" if _vignette_item_id == "furn_record_player" else "radio"
 					ToyboxSfx.play_instrument_note(tkey, ctx_j, wp, -3.5)
 			k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"easel":

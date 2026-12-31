@@ -133,6 +133,21 @@ func _clear_non_hero_rest_visuals(k: Node, actor_cid: String) -> void:
 				act_v.call("clear_pixel_bubble")
 
 
+static func _should_keep_night_sleep(k: Node, actor_cid: String, is_home_rest: bool) -> bool:
+	## Keep night-time home sleep until morning so neither Clover nor other residents wake up
+	## after ~67s of energy regen or get startled awake by a read-only player/Agent handoff.
+	## Explicit wake calls (`request_rest("awake")` / `set_rest("awake")` / floor stand-up) call
+	## `change_rest("awake")` directly and wake the resident immediately at any hour.
+	if not is_home_rest or k == null:
+		return false
+	var clk_sl: Variant = _main_clock(k)
+	if clk_sl == null or not clk_sl.has_method("get_datetime"):
+		return false
+	var hr_sl := posmod(int((clk_sl.call("get_datetime") as Dictionary).get("hour", 10)), 24)
+	var def_bed := 23 if actor_cid == "starter_uchi" else 22
+	return Quirks.is_night(Quirks.settings(_main_villagers(k), actor_cid), hr_sl, def_bed)
+
+
 func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String) -> Dictionary:
 	## Advances and recovers a non-hero resident's physical body (e.g. Partner) smoothly with
 	## simulation time so effort(3) during pickups recovers naturally instead of draining to 0.
@@ -142,10 +157,7 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else maxf(0.0, seconds)
 		sleep_at = maxi(sleep_at, now)
 		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
-		var keep_night_sleep := false
-		if home_rest and clk_sl != null and clk_sl.has_method("get_datetime") and k != null:
-			var hr_sl := posmod(int((clk_sl.call("get_datetime") as Dictionary).get("hour", 10)), 24)
-			keep_night_sleep = Quirks.is_night(Quirks.settings(k.get("villagers"), actor_cid), hr_sl, 23)
+		var keep_night_sleep := _should_keep_night_sleep(k, actor_cid, home_rest)
 		if energy >= 100.0 and not keep_night_sleep:
 			mode = "awake"
 			sleep_at = 0
@@ -186,7 +198,8 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		var clk: Variant = _main_clock(k)
 		if clk != null and clk.has_method("get_datetime"):
 			var hr := posmod(int((clk.call("get_datetime") as Dictionary).get("hour", 10)), 24)
-			is_sleep_hour = Quirks.is_night(Quirks.settings(k.get("villagers"), actor_cid), hr, 23)
+			var def_bed_nh := 23 if actor_cid == "starter_uchi" else 22
+			is_sleep_hour = Quirks.is_night(Quirks.settings(_main_villagers(k), actor_cid), hr, def_bed_nh)
 
 	if mode == "rest":
 		energy = minf(100.0, energy + dt * (0.75 if home_rest else 0.50))
@@ -233,7 +246,8 @@ func advance(k: Node, seconds: float, loading: bool = false, actor_cid: String =
 		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else seconds
 		sleep_at = maxi(sleep_at, now)
 		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
-		if energy >= 100.0:
+		var keep_night_sleep := _should_keep_night_sleep(k, actor_cid, home_rest)
+		if energy >= 100.0 and not keep_night_sleep:
 			return change_rest(k, "awake", false, {}, actor_cid)
 	elif not loading:
 		fullness = maxf(0.0, fullness - seconds / 540.0)

@@ -3460,17 +3460,17 @@ func _has_nearby_crafting_station(k: Node, st_kind: String, cid: String = "clove
 				if not (item is Dictionary):
 					continue
 				var iid := String((item as Dictionary).get("id", ""))
-				if want_stove and (k.db.item_has_tag(iid, "stove") or "stove" in iid or "oven" in iid or "kitchen" in iid):
+				if want_stove and (k.db.item_has_tag(iid, "cooking") or k.db.item_has_tag(iid, "stove")):
 					return true
-				if not want_stove and (k.db.item_has_tag(iid, "workbench") or "workbench" in iid):
+				if not want_stove and k.db.item_has_tag(iid, "workbench"):
 					return true
 		return false
 	if key == "clover" and k.is_interior_active() and bool(k._interior_stage.get("player_actor_placed")):
 		for item in k._interior_stage.get_room_items():
 			var iid := String(item.get("id", ""))
-			if want_stove and (k.db.item_has_tag(iid, "stove") or "stove" in iid or "oven" in iid or "kitchen" in iid):
+			if want_stove and (k.db.item_has_tag(iid, "cooking") or k.db.item_has_tag(iid, "stove")):
 				return true
-			if not want_stove and (k.db.item_has_tag(iid, "workbench") or "workbench" in iid):
+			if not want_stove and k.db.item_has_tag(iid, "workbench"):
 				return true
 		return false
 	var pc: Vector2i = k.get_player_cell() if key == "clover" else Navigation._resident_here_cell(k, key)
@@ -3502,10 +3502,10 @@ func _has_nearby_crafting_station(k: Node, st_kind: String, cid: String = "clove
 			var iid := String(pd.get("item_id", pd.get("def_id", "")))
 			var pkind := String(pd.get("kind", ""))
 			if want_stove:
-				if k.db.item_has_tag(iid, "stove") or "stove" in iid or "oven" in iid or "kitchen" in iid:
+				if k.db.item_has_tag(iid, "cooking") or k.db.item_has_tag(iid, "stove"):
 					return true
 			else:
-				if pkind == "workbench" or k.db.item_has_tag(iid, "workbench") or "workbench" in iid:
+				if pkind == "workbench" or k.db.item_has_tag(iid, "workbench"):
 					return true
 	return false
 

@@ -32,6 +32,11 @@ const ALL_EVENTS: Array[String] = [
 	EVENT_E5_KEEPSAKE_PORCH_DROPIN,
 	EVENT_E6_SHARED_DISCOVERY,
 ]
+const RAIN_SHELTER_ITEM_IDS: Array[String] = [
+	"furn_south_wood_gazebo",
+	"furn_wisteria_pergola",
+	"furn_open_market_stall",
+]
 
 const HYBRID_FLOWER_COLORS := {
 	"pink": true,
@@ -279,7 +284,9 @@ static func find_nearest_eaves_pos(k: Node, origin: Vector3, max_dist: float = 8
 				continue
 			var pd := pv as Dictionary
 			var iid := String(pd.get("item_id", "")).to_lower()
-			if iid.find("gazebo") >= 0 or iid.find("awning") >= 0 or iid.find("pergola") >= 0 or iid.find("canopy") >= 0 or iid.find("stall") >= 0:
+			var db_sh: Variant = k.get("db")
+			var is_shelter: bool = RAIN_SHELTER_ITEM_IDS.has(iid) or (db_sh != null and db_sh.has_method("item_has_tag") and bool(db_sh.call("item_has_tag", iid, "shelter")))
+			if is_shelter:
 				candidates.append(tm.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0))))
 	var oc: Vector2i = tm.world_to_cell(origin.x, origin.z) if tm.has_method("world_to_cell") else Vector2i(int(floor(origin.x * 0.5)), int(floor(origin.z * 0.5)))
 	var r_cells := clampi(int(ceilf(max_dist * 0.5)), 1, 5)

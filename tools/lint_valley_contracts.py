@@ -1539,6 +1539,24 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         if raw_v is None or not raw_v.isdigit() or int(raw_v) < min_lvl:
             errors.append(f"project.godot [debug]: {wk}={raw_v!r} (expected >= {min_lvl})")
 
+    # 2b. Ban item-ID substring matching (.find/.findn/.contains/.containsn or `"..." in <id>`) in agents/*.gd
+    # (Prevents "cabinet"/"bonnet" matching "net" or "piano_bench" matching "piano"; use db.item_has_tag or exact allowlists.)
+    agents_dir = godot_dir / "scripts" / "isle" / "agents"
+    item_id_find_re = re.compile(
+        r"(?:\b(?:iid|item_id|piid|ciid|fiid|_vignette_item_id)\b(?:\.to_lower\(\))?\.(?:find|findn|contains|containsn)\("
+        r"|[\"'][^\"']+[\"']\s+in\s+(?:iid|item_id|piid|ciid|fiid|_vignette_item_id)\b)"
+    )
+    if agents_dir.is_dir():
+        for ag_f in sorted(agents_dir.glob("*.gd")):
+            rel_ag = ag_f.relative_to(valley_root).as_posix()
+            for ln_no, raw_ln in enumerate(ag_f.read_text(encoding="utf-8").splitlines(), 1):
+                code_ln = strip_gdscript_comment(raw_ln)
+                if item_id_find_re.search(code_ln):
+                    errors.append(
+                        f"{rel_ag}:{ln_no}: forbidden item-ID substring .find() match in agents/ "
+                        "(use db.item_has_tag(...) or explicit item ID allowlist)"
+                    )
+
     # 3. Optional / default 1-shot headless Godot --check-only compilation sweep
     # Dynamically discovers 100% live scripts/ + tools/ and compiles ALL of them in ONE Godot
     # invocation via a temporary synthetic preload() sentinel (eliminates blind spots & .godot/ races).

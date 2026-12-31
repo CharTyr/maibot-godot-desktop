@@ -415,8 +415,7 @@ func _release_tourist_outdoor_seat(k: Node, t: Dictionary) -> void:
 	t["outdoor_seat_sock"] = ""
 	if sock_uid.is_empty() or tid.is_empty() or k == null or k.get("autonomy") == null:
 		return
-	if String(k.autonomy._occupied_seats.get(sock_uid, "")) == tid:
-		k.autonomy._occupied_seats.erase(sock_uid)
+	k.autonomy.release_outdoor_seat_for_visitor(sock_uid, tid)
 
 
 func _release_tourist_indoor_seat(k: Node, t: Dictionary) -> void:
@@ -428,8 +427,6 @@ func _release_tourist_indoor_seat(k: Node, t: Dictionary) -> void:
 	var suid := String(t.get("indoor_seat_uid", ""))
 	var occ_key := String(t.get("indoor_occ_key", ""))
 	var slot_i := int(t.get("indoor_seat_slot", -1))
-	if occ_key.is_empty() and not hid.is_empty() and not suid.is_empty() and slot_i >= 0:
-		occ_key = IsleIndoorWorldScript.occupancy_key(hid, rid, suid, slot_i)
 	t["indoor_seat_uid"] = ""
 	t["indoor_seat_slot"] = -1
 	t["indoor_occ_key"] = ""
@@ -437,12 +434,9 @@ func _release_tourist_indoor_seat(k: Node, t: Dictionary) -> void:
 	if k == null:
 		return
 	var iw: Variant = k.get("indoor_world")
-	if iw != null and not occ_key.is_empty():
-		if String(iw._occupancy.get(occ_key, "")) == tid:
-			iw._occupancy.erase(occ_key)
-	if suid.is_empty() or hid.is_empty() or k.get("homes") == null:
-		return
-	if iw == null or not bool(iw.is_furniture_occupied(hid, rid, suid)):
+	if iw != null:
+		iw.release_seat_for_visitor(k, hid, rid, suid, slot_i, tid, occ_key)
+	elif not suid.is_empty() and not hid.is_empty() and k.get("homes") != null:
 		var home_obj: IsleHomeScript = k.homes.get_home(hid)
 		if home_obj != null:
 			home_obj.set_runtime_occupied_uid(rid, suid, false)
@@ -705,13 +699,15 @@ func _step_tourist(k: Node, tid: String, delta: float) -> void:
 				_complete_outdoor_stall_visit(k, t)
 
 		STATE_DINING_OUTDOORS:
+			var d_sock := String(t.get("outdoor_seat_sock", ""))
+			var evicted_seat := (not d_sock.is_empty()) and (k.get("autonomy") == null or not bool(k.autonomy.is_outdoor_seat_owned_by(d_sock, tid)))
 			var rem_d := float(t.get("state_timer_s", 0.0)) - delta
 			t["state_timer_s"] = rem_d
-			if rem_d <= 0.0:
+			if evicted_seat or rem_d <= 0.0:
 				if act.is_seated_or_seating():
-					act.stand_up_to(act.last_stand_pos, false)
+					act.stand_up_to(act.last_stand_pos, evicted_seat)
 				_release_tourist_outdoor_seat(k, t)
-				if act.visible:
+				if not evicted_seat and act.visible:
 					act.show_pixel_bubble("heart", "", 2.4)
 				t["state"] = STATE_IDLE_OUTDOORS
 				t["state_timer_s"] = 1.6
@@ -956,7 +952,8 @@ func _try_sit_outdoor_for_dining(k: Node, t: Dictionary, act: ValleyResidentActo
 		if k.autonomy.is_socket_occupied(sock_uid, tid):
 			continue
 		_release_tourist_outdoor_seat(k, t)
-		k.autonomy._occupied_seats[sock_uid] = tid
+		if not bool(k.autonomy.claim_outdoor_seat_for_visitor(sock_uid, tid)):
+			continue
 		t["outdoor_seat_sock"] = sock_uid
 		act.sit_at_socket(seat_d, false)
 		if act.visible:
@@ -1010,11 +1007,10 @@ func _claim_free_venue_seat(k: Node, tid: String, home_id: String, room_id: Stri
 				continue
 			var seat_info: Dictionary = res.get("seat", {}) as Dictionary
 			var slot := maxi(0, int(seat_info.get("slot", 0)))
-			var occ_key := IsleIndoorWorldScript.occupancy_key(home_id, room_id, uid, slot)
-			if iw._occupancy.has(occ_key):
+			var claim_r: Dictionary = iw.claim_seat_for_visitor(k, home_id, room_id, uid, slot, tid)
+			if not bool(claim_r.get("ok", false)):
 				continue
-			iw._occupancy[occ_key] = tid
-			home_obj.set_runtime_occupied_uid(room_id, uid, true)
+			var occ_key := String(claim_r.get("occ_key", ""))
 			return {
 				"uid": uid,
 				"slot": slot,

@@ -15,6 +15,9 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 const IslePlayerCommerceScript = preload("res://scripts/isle/facilities/isle_player_commerce.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleReservationsScript = preload("res://scripts/isle/agents/isle_reservations.gd")
+const IsleLifePickerScript = preload("res://scripts/isle/agents/isle_life_picker.gd")
+const IsleActivitySlotScript = preload("res://scripts/isle/agents/isle_activity_slot.gd")
 const MakerScript = preload("res://scripts/valley_character_maker.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
@@ -209,6 +212,7 @@ func _run() -> void:
 	await _check_3_indoor_vignettes_and_hobby_fishing()
 	await _check_4_seated_dining_and_player_stall_commerce()
 	await _check_5_learned_habits_source_guard_persistence_and_4vp_ui()
+	await _check_6_five_approved_ai_upgrades()
 	await _close_kernel()
 	print("[SUMMARY] ISLE_OFFLINE_RESIDENT_LIFE_CHECK passed=%d failed=%d" % [passed, failed])
 	quit(1 if failed > 0 else 0)
@@ -840,4 +844,159 @@ func _check_5_learned_habits_source_guard_persistence_and_4vp_ui() -> void:
 	_check(st3.learned_habits.is_empty() and st3.habit_counts.is_empty(), "clicking 清除习惯 + Save clears all habits & counters", [st3.learned_habits, st3.habit_counts])
 	_check(not st3.export_state().has("learned_habits") and not st3.export_state().has("habit_counts"), "cleared habits omitted cleanly on export")
 	vm.close_modal(true)
+	await _close_kernel()
+
+
+# =============================================================================
+# 6. Approved 5-Item AI Upgrades (Clover Overnight Sleep, ACNH Pacing, 3B Cap,
+#    Subtle Camera Glance, Unified Reservations / LifePicker / ActivitySlot)
+# =============================================================================
+func _check_6_five_approved_ai_upgrades() -> void:
+	var slot_dir := base_dir.path_join("approved_ai_5")
+	var ctx := await _setup_world("offline_ai_5", slot_dir)
+	var cid3 := String(ctx["cid3"])
+	var hid3 := String(ctx["hid3"])
+
+	# --- Item 1: Clover autonomous overnight sleep retention + anytime player/Agent wake ---
+	var dt0: Dictionary = k.clock.get_datetime()
+	var to_23 := posmod(23 - int(dt0.get("hour", 10)), 24)
+	k.clock.sim_now_utc_override += to_23 * 3600
+	k.autonomy.release("clover", "player", -1, 23, k.clock.get_current_day_key(), k.session.world_seed, k.tile_map, "", "")
+	_check(k.enter_player_home("main", "home_clover").ok, "Item 1: Clover enters home_clover at 23:00")
+	k.villagers.life.energy = 60.0
+	var sleep_r: Dictionary = k.hero_life.request_rest(k, "sleep", true)
+	_check(bool(sleep_r.get("ok", false)) and k.villagers.life.mode == "sleep" and k.villagers.life.home_rest, "Item 1: Clover starts autonomous home sleep at 23:00", sleep_r)
+	# Advance 10 full minutes (600s) while still 23:10 night -> energy hits 100 but Clover stays asleep!
+	k.clock.sim_now_utc_override += 600
+	k.villagers.life.advance(k, 600.0, false, "clover")
+	_check(k.villagers.life.mode == "sleep" and is_equal_approx(k.villagers.life.energy, 100.0), "Item 1: Clover stays asleep overnight even after energy reaches 100", [k.villagers.life.mode, k.villagers.life.energy])
+	# Taking control / holding lease without waking NEVER startles a sleeping resident awake 2s later!
+	k.autonomy.claim("clover", "player", "", "night_hold_chk")
+	k.villagers.life.advance(k, 5.0, false, "clover")
+	_check(k.villagers.life.mode == "sleep", "Item 1: taking control without explicit wake keeps Clover asleep overnight")
+	k.autonomy.release("clover", "player", -1, 23, k.clock.get_current_day_key(), k.session.world_seed, k.tile_map, "", "night_hold_chk")
+	# Player / Agent can wake Clover at ANY time (e.g. 23:10)!
+	var wake_early: Dictionary = k.hero_life.request_rest(k, "awake")
+	_check(bool(wake_early.get("ok", false)) and k.villagers.life.mode == "awake", "Item 1: player/Agent can wake Clover anytime at night", wake_early)
+	# Re-enter autonomous night sleep and advance to 07:00 morning -> auto-wakes cleanly!
+	k.villagers.life.energy = 50.0
+	_check(bool(k.hero_life.request_rest(k, "sleep", true).get("ok", false)), "Item 1: Clover re-enters autonomous night sleep")
+	var dt_n2: Dictionary = k.clock.get_datetime()
+	var to_07 := posmod(7 - int(dt_n2.get("hour", 23)), 24)
+	k.clock.sim_now_utc_override += to_07 * 3600
+	k.villagers.life.advance(k, 120.0, false, "clover")
+	_check(k.villagers.life.mode == "awake" and is_equal_approx(k.villagers.life.energy, 100.0), "Item 1: Clover automatically wakes up at 07:00 morning", [k.villagers.life.mode, k.villagers.life.energy])
+	if k.is_interior_active():
+		k.exit_interior()
+
+	# Non-hero sleeping while Clover is awake MUST still recover on morning resume()!
+	var bd3_res: Variant = k.get_resident_body(cid3)
+	bd3_res.mode = "sleep"
+	bd3_res.home_rest = true
+	bd3_res.energy = 40.0
+	bd3_res.sleep_at = int(k.clock.get_effective_utc_sec()) - 3600
+	k.hero_life.resume(k)
+	_check(bd3_res.mode == "awake" and is_equal_approx(bd3_res.energy, 100.0), "Item 1 (P1-6): non-hero sleeping while Clover awake recovers on morning resume()", [bd3_res.mode, bd3_res.energy])
+
+	# --- Item 2: ACNH slow indoor & outdoor pacing ---
+	var st3_i2: IsleResidentState = k.residents.get_resident(cid3)
+	IsleResidentTraitsScript.commit_resident_profile_tags(k.session, st3_i2, [], ["阅读"], "普通", "player")
+	var h3: IsleHome = k.homes.get_home(hid3)
+	h3.rooms["main"]["items"].append({"uid": "ai5_shelf", "id": "furn_bookshelf", "x2": 2, "z2": 2, "rot": 0})
+	k.indoor_world.enter_home_for(k, cid3, hid3, "main", "front", true)
+	var v_res: Dictionary = k.personal_life.try_indoor_vignette(k, cid3, true)
+	var vs: Dictionary = k.personal_life._indoor_vignette_state.get(cid3, {}) as Dictionary
+	var v_cd := float(vs.get("cd", 0.0))
+	var v_beat := float(vs.get("beat_cd", 0.0))
+	_check(bool(v_res.get("ok", false)) and String(v_res.get("kind", "")) == "bookshelf" and v_cd >= 45.0 and v_cd <= 120.0, "Item 2: indoor main hobby vignette duration is 45..120s", [v_res.get("kind", ""), v_cd])
+	_check(v_beat >= 10.0 and v_beat <= 16.0, "Item 2: indoor vignette beat interval is 10..16s", v_beat)
+	k.indoor_world.exit_home_for(k, cid3, false)
+
+	# Outdoor wish timer rolls into [70, 140]
+	var act3: ValleyResidentActor = k.get_resident_actor(cid3)
+	k.autonomy.tick(0.05, k.villagers, k.world_props, k.tile_map, 10, k.clock.get_current_day_key(), k.session.world_seed, k.tile_nav, k.player_actor, k.db, k.world_props.catalog, true)
+	var p3: Dictionary = k.autonomy.plans.get(cid3, {}) as Dictionary
+	p3["mode"] = "idle"
+	p3["wish_timer"] = 0.01
+	k.autonomy.plans[cid3] = p3
+	k.autonomy.tick(0.05, k.villagers, k.world_props, k.tile_map, 10, k.clock.get_current_day_key(), k.session.world_seed, k.tile_nav, k.player_actor, k.db, k.world_props.catalog, true)
+	var next_wish := float((k.autonomy.plans.get(cid3, {}) as Dictionary).get("wish_timer", 0.0))
+	_check(next_wish >= 70.0 and next_wish <= 140.0, "Item 2: outdoor daydream wish_timer uses calm 70..140s cadence", next_wish)
+
+	# --- Item 3B: Softer optional outing cadence + hourly soft cap <= 6 ---
+	var st3: IsleResidentState = k.residents.get_resident(cid3)
+	_check(k.personal_life.OUTING_QUIET_MIN_SEC >= 180.0 and k.personal_life.MAX_OPTIONAL_OUTINGS_PER_HOUR == 6, "Item 3B: relaxed outing quiet gap and hourly soft cap == 6")
+	k.personal_life._outing_hour_stamps.erase(cid3)
+	k.personal_life._next_outing_s.erase(cid3)
+	for oi in range(6):
+		k.personal_life._sim_clock_s += 550.0
+		k.personal_life._mark_outing_quiet(k, cid3, st3, "venue")
+	# Advance past single quiet gap (550s) but still within 3600s rolling hour of 1st outing (5*550 + 550 = 3300 < 3600)
+	k.personal_life._sim_clock_s += 550.0
+	_check(not k.personal_life._can_take_optional_outing(cid3), "Item 3B: 7th optional outing within rolling 1h blocked by soft cap")
+	k.personal_life._sim_clock_s += 3605.0
+	_check(k.personal_life._can_take_optional_outing(cid3), "Item 3B: optional outing re-opens cleanly after rolling 1h window passes")
+
+	# --- Item 4: Shared restrained minute-cooldown camera glance (look_at_curiosity ONLY) ---
+	act3.clear_curiosity_gaze()
+	act3.clear_pixel_bubble()
+	k.personal_life._cam_glance_cd.erase(cid3)
+	k.personal_life._cam_glance_global_cd = 0.0
+	# Back-turned resident must NOT burn cooldown!
+	act3.face_towards_world_pos(act3.current_anchor_pos + Vector3(0.0, 0.0, -5.0), 100.0)
+	act3._world_facing_xz = Vector2(0.0, -1.0)
+	act3._has_world_facing = true
+	var g_back: Dictionary = k.personal_life.try_subtle_camera_glance_for(k, cid3, false)
+	_check(not bool(g_back.get("ok", false)) and String(g_back.get("reason", "")) == "facing_away" and not k.personal_life._cam_glance_cd.has(cid3), "Item 4 (P1-5): back-turned resident rejected without burning cooldown", g_back)
+	# Facing camera -> genuinely glances UPWARD (gaze_target.y > standing head_y 1.55)
+	act3._world_facing_xz = Vector2(0.0, 1.0)
+	act3._has_world_facing = true
+	var g1: Dictionary = k.personal_life.try_subtle_camera_glance_for(k, cid3, false)
+	var gt1: Vector3 = g1.get("gaze_target", Vector3.ZERO) as Vector3
+	_check(bool(g1.get("ok", false)) and act3.has_curiosity_gaze() and gt1.y > act3.current_anchor_pos.y + 1.85, "Item 4 (P0-2): subtle close-camera glance aims UPWARD toward camera", [g1, act3.current_anchor_pos.y])
+	_check(not act3.is_tool_action_active() and act3.active_bubble_info.is_empty(), "Item 4: subtle camera glance adds zero flashy actions or bubbles")
+	var g2: Dictionary = k.personal_life.try_subtle_camera_glance_for(k, cid3, false)
+	_check(not bool(g2.get("ok", false)) and String(g2.get("reason", "")) == "cooldown", "Item 4: subtle camera glance enforces minute-scale cooldown", g2)
+	_check(float(k.personal_life._cam_glance_cd.get(cid3, 0.0)) >= 110.0, "Item 4: per-resident camera glance cooldown >= 110s")
+
+	# --- Item 5: Unified IsleReservations + IsleLifePicker + IsleActivitySlot ---
+	_check(k.reservations != null and k.autonomy._reservations == k.reservations and k.indoor_world._reservations == k.reservations and k.personal_life._reservations == k.reservations, "Item 5: autonomy, indoor_world & personal_life share one IsleReservations hub")
+	# Tourist public visitor API writes to shared IsleReservations without touching private dicts, and evict_seat clears visitors too!
+	_check(k.autonomy.claim_outdoor_seat_for_visitor("bench_test:0", "tourist_1"), "Item 5: visitor outdoor seat claim succeeds via public API")
+	_check(k.reservations.get_owner(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + "bench_test:0") == "tourist_1", "Item 5: visitor outdoor seat synced to IsleReservations")
+	_check(not k.autonomy.claim_outdoor_seat_for_visitor("bench_test:0", "tourist_2"), "Item 5: double-claiming visitor outdoor seat rejected")
+	_check(k.autonomy.evict_seat("bench_test"), "Item 5 (P0-3): evict_seat evicts seated tourist cleanly")
+	_check(k.reservations.get_owner(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + "bench_test:0") == "" and not k.autonomy._occupied_seats.has("bench_test:0"), "Item 5 (P0-3): evicted tourist seat cleared from BOTH _occupied_seats & IsleReservations")
+
+	var in_cl: Dictionary = k.indoor_world.claim_seat_for_visitor(k, hid3, "main", "ai5_shelf", 0, "tourist_9")
+	_check(bool(in_cl.get("ok", false)) and k.reservations.get_owner(IsleReservationsScript.PREFIX_INDOOR_SEAT + String(in_cl.get("occ_key", ""))) == "tourist_9", "Item 5: visitor indoor 4-tuple seat synced to IsleReservations", in_cl)
+	k.indoor_world.release_seat_for_visitor(k, hid3, "main", "ai5_shelf", 0, "tourist_9")
+	_check(k.reservations.get_owner(IsleReservationsScript.PREFIX_INDOOR_SEAT + String(in_cl.get("occ_key", ""))) == "", "Item 5: visitor indoor 4-tuple seat cleanly released")
+
+	# LifePicker fatigue & ambient bubble rate-limiting
+	var lp := IsleLifePickerScript.new()
+	_check(is_equal_approx(lp.fatigue_multiplier(cid3, "easel"), 1.0), "Item 5: fresh fatigue multiplier == 1.0")
+	lp.record_activity(cid3, "easel", 0.55)
+	_check(lp.fatigue_multiplier(cid3, "easel") <= 0.2, "Item 5: high fatigue (>=0.5) throttles category weight", lp.fatigue_multiplier(cid3, "easel"))
+	lp.decay(2000.0, 0.00025)
+	_check(is_equal_approx(lp.fatigue_multiplier(cid3, "easel"), 1.0), "Item 5: fatigue decays back below 0.3 to 1.0", lp.fatigue_multiplier(cid3, "easel"))
+	_check(lp.allow_ambient_bubble(cid3, "wish", 100.0, 60.0), "Item 5: first ambient bubble allowed")
+	_check(not lp.allow_ambient_bubble(cid3, "wish", 130.0, 60.0), "Item 5: ambient bubble blocked inside min gap")
+	_check(lp.allow_ambient_bubble(cid3, "wish", 165.0, 60.0), "Item 5: ambient bubble allowed after min gap")
+
+	# ActivitySlot replacement cleanup & preemption single cleanup exit (using exact 4th hold_id param!)
+	var tok_slot1: int = k.reservations.claim(IsleReservationsScript.PREFIX_DUTY + "slot_probe_old", cid3, 40000)
+	var res_old: Array[Dictionary] = [{"key": IsleReservationsScript.PREFIX_DUTY + "slot_probe_old", "token": tok_slot1}]
+	_check(k.personal_life.begin_activity_slot(k, cid3, "probe_old", k.autonomy.get_control_gen(cid3), res_old, "", "", 5.0), "Item 5: ActivitySlot begin_activity_slot succeeds")
+	var tok_slot2: int = k.reservations.claim(IsleReservationsScript.PREFIX_DUTY + "slot_probe_1", cid3, 40000)
+	var res_new: Array[Dictionary] = [{"key": IsleReservationsScript.PREFIX_DUTY + "slot_probe_1", "token": tok_slot2}]
+	_check(k.personal_life.begin_activity_slot(k, cid3, "probe_duty", k.autonomy.get_control_gen(cid3), res_new, "", "", 5.0), "Item 5 (P1-8): overwriting ActivitySlot finishes previous slot cleanly")
+	_check(k.reservations.get_owner(IsleReservationsScript.PREFIX_DUTY + "slot_probe_old") == "", "Item 5 (P1-8): previous slot reservation released on overwrite")
+	var sl_obj: IsleActivitySlotScript = k.personal_life.get_activity_slot(cid3)
+	_check(sl_obj.still_valid(k, 102.0, true), "Item 5: ActivitySlot valid under autonomy")
+	k.autonomy.claim(cid3, "player", "", "slot_test")
+	_check(not sl_obj.is_active(), "Item 5: preemption finishes ActivitySlot via single cleanup exit")
+	_check(k.reservations.get_owner(IsleReservationsScript.PREFIX_DUTY + "slot_probe_1") == "", "Item 5: ActivitySlot finish releases bound reservation cleanly")
+	var rel_ok: bool = bool(k.autonomy.release(cid3, "player", -1, 10, k.clock.get_current_day_key(), k.session.world_seed, k.tile_map, "", "slot_test"))
+	_check(rel_ok and k.autonomy.get_owner(cid3) == "autonomy", "Item 5 (P1-10): player hold cleanly released back to autonomy")
 	await _close_kernel()

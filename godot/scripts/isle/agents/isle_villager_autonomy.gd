@@ -19,6 +19,8 @@ const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const ResidentPassingScript = preload("res://scripts/resident_passing.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
+const IsleReservationsScript = preload("res://scripts/isle/agents/isle_reservations.gd")
+const IsleLifePickerScript = preload("res://scripts/isle/agents/isle_life_picker.gd")
 
 ## Emitted whenever the EFFECTIVE control owner (player > agent > autonomy) changes for a resident.
 signal control_changed(cid: String, prev_owner: String, new_owner: String, new_gen: int)
@@ -93,7 +95,9 @@ var plans: Dictionary = {}
 var _tick_accum: float = 0.0
 
 # Outdoor seat occupancy & social/weather state (pure runtime, never saved!)
-var _occupied_seats: Dictionary = {} # socket_uid ("pid:slot") -> cid
+var _occupied_seats: Dictionary = {} # socket_uid ("pid:slot") -> cid (synced with _reservations)
+var _reservations: IsleReservationsScript = IsleReservationsScript.new()
+var _life_picker: IsleLifePickerScript = IsleLifePickerScript.new()
 var _villager_seat: Dictionary = {} # cid -> socket_uid
 var _pair_social_cds: Dictionary = {} # "cid_a|cid_b" -> remaining_sec
 var _greet_cds: Dictionary = {} # cid -> remaining_sec
@@ -209,12 +213,59 @@ func _outdoor_player_actor(explicit_actor: ValleyResidentActor = null) -> Valley
 	return null
 
 
+func bind_reservations(res_hub: IsleReservationsScript) -> void:
+	if res_hub == null or res_hub == _reservations:
+		return
+	for sk_v in _occupied_seats.keys():
+		var sks := String(sk_v)
+		var who := String(_occupied_seats[sk_v])
+		if not sks.is_empty() and not who.is_empty():
+			res_hub.claim(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + sks, who, 0)
+	_reservations = res_hub
+
+
+func bind_life_picker(picker: IsleLifePickerScript) -> void:
+	if picker != null:
+		_life_picker = picker
+
+
+func _claim_outdoor_seat_key(sock_uid: String, owner_id: String) -> void:
+	_occupied_seats[sock_uid] = owner_id
+	if _reservations != null:
+		_reservations.claim(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + sock_uid, owner_id, 0)
+
+
+func _erase_outdoor_seat_key(sock_uid: String, owner_id: String = "") -> void:
+	if owner_id.is_empty() or String(_occupied_seats.get(sock_uid, "")) == owner_id:
+		_occupied_seats.erase(sock_uid)
+	if _reservations != null:
+		_reservations.release(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + sock_uid, owner_id)
+
+
+func clear_outdoor_seat_occupancy() -> void:
+	_occupied_seats.clear()
+	_villager_seat.clear()
+	if _reservations != null:
+		_reservations.clear_prefix(IsleReservationsScript.PREFIX_OUTDOOR_SEAT)
+
+
+func is_outdoor_seat_owned_by(sock_uid: String, owner_id: String) -> bool:
+	var sk := sock_uid.strip_edges()
+	var who := owner_id.strip_edges().to_lower()
+	if sk.is_empty() or who.is_empty():
+		return false
+	if String(_occupied_seats.get(sk, "")) == who:
+		return true
+	if _reservations != null and _reservations.owns(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + sk, who):
+		return true
+	return false
+
+
 func reset_runtime() -> void:
 	control.clear()
 	handoff_gen.clear()
 	plans.clear()
-	_occupied_seats.clear()
-	_villager_seat.clear()
+	clear_outdoor_seat_occupancy()
 	_pair_social_cds.clear()
 	_greet_cds.clear()
 	_recent_outdoor_acts.clear()
@@ -269,10 +320,10 @@ func _release_seat_booking_for(cid: String, stand_actor: bool = false, world_pro
 	var sock_key := String(_villager_seat[cid])
 	_villager_seat.erase(cid)
 	if String(_occupied_seats.get(sock_key, "")) == cid:
-		_occupied_seats.erase(sock_key)
+		_erase_outdoor_seat_key(sock_key, cid)
 	for ok in _occupied_seats.keys():
 		if String(_occupied_seats.get(ok, "")) == cid:
-			_occupied_seats.erase(ok)
+			_erase_outdoor_seat_key(String(ok), cid)
 	var p := plans.get(cid, {}) as Dictionary
 	if not p.is_empty():
 		var stand_pos: Vector3 = p.get("seat_stand_pos", Vector3.INF) as Vector3
@@ -325,13 +376,18 @@ func _resolve_safe_dismount_pos(desired_pos: Vector3, actor_pos: Vector3, tm: Is
 func is_socket_occupied(socket_uid: String, ignore_cid: String = "") -> bool:
 	if socket_uid.is_empty():
 		return false
-	if _occupied_seats.has(socket_uid) and String(_occupied_seats[socket_uid]) != ignore_cid:
+	var ign := ignore_cid.strip_edges().to_lower()
+	if _occupied_seats.has(socket_uid) and String(_occupied_seats[socket_uid]) != ign:
+		return true
+	if _reservations != null and _reservations.is_claimed(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + socket_uid, ign):
 		return true
 	var pid_only := socket_uid.split(":")[0] if socket_uid.find(":") >= 0 else socket_uid
-	if _occupied_seats.has(pid_only) and String(_occupied_seats[pid_only]) != ignore_cid:
+	if _occupied_seats.has(pid_only) and String(_occupied_seats[pid_only]) != ign:
+		return true
+	if _reservations != null and _reservations.is_claimed(IsleReservationsScript.PREFIX_OUTDOOR_SEAT + pid_only, ign):
 		return true
 	var pl_out := _outdoor_player_actor()
-	if ignore_cid != "clover" and pl_out != null and pl_out.occupied_socket_uid == socket_uid:
+	if ign != "clover" and pl_out != null and pl_out.occupied_socket_uid == socket_uid:
 		return true
 	return false
 
@@ -363,19 +419,40 @@ func has_co_sitter_on_furniture(pid: String, ignore_cid: String = "") -> bool:
 
 
 func evict_seat(pid: String, world_props: Variant = null, tile_map: IsleTileMapScript = null) -> bool:
-	## Safely stands up & releases all autonomous villagers currently sitting on or walking to any socket of `pid`.
+	## Safely stands up & releases all autonomous villagers AND visitors currently sitting on or walking to any socket of `pid`.
 	var prefix := pid + ":"
-	var cids_to_evict: Array[String] = []
+	var matched_sockets: Array[Dictionary] = []
 	for sk in _occupied_seats.keys():
 		var sk_s := String(sk)
 		if sk_s == pid or sk_s.begins_with(prefix):
 			var c_id := String(_occupied_seats[sk])
-			if not c_id.is_empty() and not cids_to_evict.has(c_id):
-				cids_to_evict.append(c_id)
-	if cids_to_evict.is_empty():
+			if not c_id.is_empty():
+				matched_sockets.append({"sk": sk_s, "cid": c_id})
+	if _reservations != null:
+		var live_res: Dictionary = _reservations.list_by_prefix(IsleReservationsScript.PREFIX_OUTDOOR_SEAT)
+		for bare_k in live_res.keys():
+			var bk_s := String(bare_k)
+			if bk_s == pid or bk_s.begins_with(prefix):
+				var r_cid := String(live_res[bare_k])
+				var dup := false
+				for ex in matched_sockets:
+					if String(ex["sk"]) == bk_s and String(ex["cid"]) == r_cid:
+						dup = true
+						break
+				if not dup and not r_cid.is_empty():
+					matched_sockets.append({"sk": bk_s, "cid": r_cid})
+	if matched_sockets.is_empty():
 		return false
-	for c_id in cids_to_evict:
-		_release_seat_booking_for(c_id, true, world_props, tile_map)
+	var released_villagers: Dictionary = {}
+	for entry in matched_sockets:
+		var sk_s := String(entry["sk"])
+		var c_id := String(entry["cid"])
+		if _villager_seat.has(c_id):
+			if not released_villagers.has(c_id):
+				released_villagers[c_id] = true
+				_release_seat_booking_for(c_id, true, world_props, tile_map)
+		else:
+			_erase_outdoor_seat_key(sk_s, c_id)
 	return true
 
 
@@ -457,6 +534,25 @@ func resolve_free_plaza_bench_seat(
 	return {}
 
 
+func claim_outdoor_seat_for_visitor(sock_uid: String, visitor_id: String) -> bool:
+	var sk := sock_uid.strip_edges()
+	var vid := visitor_id.strip_edges().to_lower()
+	if sk.is_empty() or vid.is_empty():
+		return false
+	if is_socket_occupied(sk, vid):
+		return false
+	_claim_outdoor_seat_key(sk, vid)
+	return true
+
+
+func release_outdoor_seat_for_visitor(sock_uid: String, visitor_id: String) -> void:
+	var sk := sock_uid.strip_edges()
+	var vid := visitor_id.strip_edges().to_lower()
+	if sk.is_empty() or vid.is_empty():
+		return
+	_erase_outdoor_seat_key(sk, vid)
+
+
 func seat_resident_at_outdoor_socket(
 	cid: String,
 	actor: ValleyResidentActor,
@@ -476,7 +572,7 @@ func seat_resident_at_outdoor_socket(
 	if is_socket_occupied(sock, c):
 		return false
 	_release_seat_booking_for(c, true, world_props, tile_map)
-	_occupied_seats[sock] = c
+	_claim_outdoor_seat_key(sock, c)
 	_villager_seat[c] = sock
 	var p: Dictionary = plans.get(c, {}) as Dictionary
 	if p.is_empty():
@@ -484,7 +580,7 @@ func seat_resident_at_outdoor_socket(
 			"day_key": 0, "slot_hour": 0, "activity": ACTIVITIES[0], "target_cell": Vector2i(56, 63),
 			"waypoint_timer": 1.0, "mode": "idle", "resume_mode": "", "path_wps": [], "path_idx": 0,
 			"path_dirty": true, "seat_pid": "", "seat": {}, "seat_stand_pos": Vector3.INF, "seat_timer": 0.0,
-			"seat_prop": "", "social_timer": 0.0, "wish_timer": 28.0, "weather_prop": "", "replan_seq": 0,
+			"seat_prop": "", "social_timer": 0.0, "wish_timer": 75.0, "weather_prop": "", "replan_seq": 0,
 		}
 	p["mode"] = "seated"
 	p["seat_pid"] = pid
@@ -1006,7 +1102,7 @@ func on_mover_seat_arrival(cid: String, act: Dictionary) -> void:
 		_idle_after_failed_arrival(c, p)
 		return
 	if _occupied_seats.get(sock, "") == c:
-		_occupied_seats.erase(sock)
+		_erase_outdoor_seat_key(sock, c)
 	if not seat_resident_at_outdoor_socket(c, actor, spid, seat_d, wp, tm):
 		_release_seat_booking_for(c, false, wp, tm)
 		_idle_after_failed_arrival(c, p)
@@ -1021,8 +1117,8 @@ func on_mover_seat_arrival(cid: String, act: Dictionary) -> void:
 	p2["mode"] = "seated"
 	p2["last_outdoor_activity"] = "seated"
 	p2["seat_prop"] = cozy_p
-	p2["seat_timer"] = (srng.randf_range(22.0, 36.0) if has_co_sitter_on_furniture(spid, c) else srng.randf_range(14.0, 25.0)) * seat_sc
-	p2["seat_micro_cd"] = 2.2 if has_co_sitter_on_furniture(spid, c) else 4.5
+	p2["seat_timer"] = (srng.randf_range(55.0, 90.0) if has_co_sitter_on_furniture(spid, c) else srng.randf_range(40.0, 75.0)) * seat_sc
+	p2["seat_micro_cd"] = 6.0 if has_co_sitter_on_furniture(spid, c) else 10.0
 	p2.erase("_mover_delegated")
 	p2.erase("_mover_goal_cell")
 	plans[c] = p2
@@ -1261,7 +1357,7 @@ func place_partner_in_cabin(
 		"seat_timer": 0.0,
 		"seat_prop": "",
 		"social_timer": 0.0,
-		"wish_timer": 28.0,
+		"wish_timer": 75.0,
 		"weather_prop": String(prev.get("weather_prop", "")),
 		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
 	}
@@ -1536,7 +1632,7 @@ func walk_partner_to_plaza(
 		"seat_timer": 0.0,
 		"seat_prop": "",
 		"social_timer": 0.0,
-		"wish_timer": 28.0,
+		"wish_timer": 75.0,
 		"weather_prop": prev_wprop,
 		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
 	}
@@ -1600,7 +1696,7 @@ func send_to_cabin(
 		"seat_timer": 0.0,
 		"seat_prop": "",
 		"social_timer": 0.0,
-		"wish_timer": 28.0,
+		"wish_timer": 75.0,
 		"weather_prop": prev_wprop,
 		"replan_seq": int(prev.get("replan_seq", 0)) + 1,
 		"_blocked_repath": false,
@@ -1991,11 +2087,6 @@ static func _is_outdoor_seat_placement(entry: Dictionary, db_ref: Variant) -> bo
 	if db_ref != null and db_ref.has_method("has_item") and bool(db_ref.call("has_item", iid)):
 		if db_ref.has_method("item_has_tag"):
 			return bool(db_ref.call("item_has_tag", iid, "seat")) or bool(db_ref.call("item_has_tag", iid, "chair"))
-	if iid.find("workbench") >= 0 or iid.find("potting_bench") >= 0:
-		return false
-	for kw in ["chair", "bench", "sofa", "stool", "throne", "settee", "seat"]:
-		if iid.find(kw) >= 0:
-			return true
 	return false
 
 
@@ -2194,7 +2285,7 @@ func _plan_for_hour(cid: String, day_key: int, clock_hour: int, world_seed: int,
 				target = Vector2i(tx, tz)
 				break
 	var prev: Dictionary = plans.get(cid, {}) as Dictionary
-	var prev_wish_t := float(prev.get("wish_timer", rng.randf_range(16.0, 32.0)))
+	var prev_wish_t := float(prev.get("wish_timer", rng.randf_range(55.0, 110.0)))
 	var prev_wprop := String(prev.get("weather_prop", ""))
 	_release_seat_booking_for(cid, true, _last_world_props, tile_map)
 	plans[cid] = {
@@ -2322,7 +2413,7 @@ func _assign_next_goal(
 		if not seat_pick.is_empty():
 			var spid := String(seat_pick["pid"])
 			var ssock := String(seat_pick.get("socket_uid", spid + ":0"))
-			_occupied_seats[ssock] = cid
+			_claim_outdoor_seat_key(ssock, cid)
 			_villager_seat[cid] = ssock
 			p["mode"] = "walk_to_seat"
 			p["seat_pid"] = spid
@@ -2365,7 +2456,7 @@ func _assign_next_goal(
 			p["path_wps"] = sem_goal["path_wps"]
 			p["path_idx"] = 0
 			p["path_dirty"] = false
-			p["waypoint_timer"] = rng.randf_range(7.0, 12.5) * clampf(Quirks.idle_pause_scale(state) * Quirks.focus_duration_scale(state), 0.55, 2.0)
+			p["waypoint_timer"] = rng.randf_range(24.0, 45.0) * clampf(Quirks.idle_pause_scale(state) * Quirks.focus_duration_scale(state), 0.55, 2.0)
 			p["replan_seq"] = seq
 			return
 
@@ -2414,7 +2505,7 @@ func _assign_next_goal(
 	p["path_wps"] = chosen_wps
 	p["path_idx"] = 0
 	p["path_dirty"] = false
-	p["waypoint_timer"] = rng.randf_range(5.0, 9.5) * Quirks.idle_pause_scale(state)
+	p["waypoint_timer"] = rng.randf_range(20.0, 36.0) * Quirks.idle_pause_scale(state)
 	p["replan_seq"] = seq
 
 
@@ -2664,14 +2755,15 @@ func tick(
 				plans[cid] = p
 				continue
 
-		# 1b. Periodic daydream wish cloud (~30s cadence when idle / seated / calm stroll)
-		var wish_t := float(p.get("wish_timer", 26.0)) - delta
+		# 1b. Periodic daydream wish cloud (calm ~70-140s slice-of-life cadence when idle / seated / stroll)
+		var wish_t := float(p.get("wish_timer", 75.0)) - delta
 		if wish_t <= 0.0:
 			var wrng := IsleRngScript.for_stream(world_seed, "wish_%s_%d" % [cid, int(_tick_accum)], day_key * 24 + posmod(clock_hour, 24))
-			p["wish_timer"] = wrng.randf_range(26.0, 34.0)
+			p["wish_timer"] = wrng.randf_range(70.0, 140.0)
 			if mode in ["idle", "seated", "walk"]:
-				var wish_id := _pick_contextual_wish(cid, p, clock_hour, wrng)
-				actor.show_pixel_bubble(wish_id, "", 4.8)
+				if _life_picker == null or _life_picker.allow_ambient_bubble(cid, "outdoor_wish", _tick_accum, 65.0):
+					var wish_id := _pick_contextual_wish(cid, p, clock_hour, wrng)
+					actor.show_pixel_bubble(wish_id, "", 4.8)
 		else:
 			p["wish_timer"] = wish_t
 
@@ -3001,8 +3093,8 @@ func tick(
 					p["mode"] = "seated"
 					p["last_outdoor_activity"] = "seated"
 					p["seat_prop"] = cozy_p
-					p["seat_timer"] = (srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)) * seat_sc_a
-					p["seat_micro_cd"] = 2.2 if co_now else 4.5
+					p["seat_timer"] = (srng.randf_range(55.0, 90.0) if co_now else srng.randf_range(40.0, 75.0)) * seat_sc_a
+					p["seat_micro_cd"] = 6.0 if co_now else 10.0
 					if cid == "starter_uchi":
 						var spid_log := String(p.get("seat_pid", ""))
 						var seat_nm := String(resolve_seat_label(spid_log, tile_map).get("phrase", "椅子"))
@@ -3141,8 +3233,6 @@ func tick(
 			if is_partner_mgr and is_partner_cabin_hours(clock_hour, _last_villagers) and not is_cabin_duty_deferred(cid):
 				send_to_cabin(cid, villagers, tile_map, nav, world_props, day_key, clock_hour)
 				continue
-			var act_d: Dictionary = p.get("activity", ACTIVITIES[0]) as Dictionary
-			actor.show_pixel_bubble(String(act_d.get("bubble", "sparkle")), "", 2.4)
 			_assign_next_goal(cid, actor, p, tile_map, nav, _bound_db, day_key, clock_hour, world_seed)
 		else:
 			p["waypoint_timer"] = wt
@@ -3312,7 +3402,10 @@ func _tick_idle_partner_micro_life(
 		p["idle_micro_cd"] = cd
 		return
 	var irng := IsleRngScript.for_stream(world_seed, "idle_micro_%s_%d" % [cid, int(_tick_accum * 10.0)], clock_hour)
-	p["idle_micro_cd"] = irng.randf_range(14.0, 22.0) if co_focus_serene else irng.randf_range(4.2, 7.4)
+	p["idle_micro_cd"] = irng.randf_range(18.0, 28.0) if co_focus_serene else irng.randf_range(10.0, 20.0)
+	if not co_focus_serene and irng.randf() < 0.40:
+		# Quiet slice-of-life breathing beat (~40% stillness so residents don't fidget nonstop).
+		return
 	if p_actor != null and is_instance_valid(p_actor) and actor.current_anchor_pos.distance_to(p_actor.current_anchor_pos) <= 5.0:
 		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
 	var act_id := String((p.get("activity", {}) as Dictionary).get("id", ""))
@@ -3582,13 +3675,17 @@ func _find_semantic_outdoor_goal(
 			w_sc += 3.5
 		if rec_acts.has(aid_s):
 			w_sc *= 0.45
+		if _life_picker != null:
+			w_sc *= _life_picker.fatigue_multiplier(cid, "out_" + aid_s)
 		scored.append({"cand": cand, "score": w_sc + rng.randf_range(0.0, 1.8)})
 	if scored.is_empty():
 		for cand_fb in pool:
 			scored.append({"cand": cand_fb, "score": rng.randf_range(0.0, 1.0)})
-	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
 	var max_dist_sq := max_dist_m * max_dist_m
-	for sc_item in scored:
+	var remaining: Array[Dictionary] = scored.duplicate()
+	while not remaining.is_empty():
+		var sc_item := IsleLifePickerScript.pick_top_k(remaining, rng, "score", 3)
+		remaining.erase(sc_item)
 		var cand := sc_item["cand"] as Dictionary
 		var c_cell := cand["cell"] as Vector2i
 		if not nav.are_cells_connected(acell, c_cell):
@@ -3606,5 +3703,7 @@ func _find_semantic_outdoor_goal(
 				while hist.size() > 2:
 					hist.remove_at(0)
 				_recent_outdoor_acts[cid] = hist
+				if _life_picker != null:
+					_life_picker.record_activity(cid, "out_" + chosen_aid, 0.30)
 			return cand
 	return {}

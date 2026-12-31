@@ -21,41 +21,49 @@ const VenueSemantics = preload("res://scripts/isle/facilities/isle_venue_semanti
 const PlayerCommerce = preload("res://scripts/isle/facilities/isle_player_commerce.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
+const IsleReservationsScript = preload("res://scripts/isle/agents/isle_reservations.gd")
+const IsleLifePickerScript = preload("res://scripts/isle/agents/isle_life_picker.gd")
+const IsleActivitySlotScript = preload("res://scripts/isle/agents/isle_activity_slot.gd")
 
 const OUTFIT_COOLDOWN_SEC: float = 210.0 # >= 180s
 const PERSONAL_SHOP_BUFFER_BELLS: int = 2400
 const PLAYER_COMMERCE_MIN_RESERVE_BELLS: int = 120
 const DEPOSIT_FREE_SLOTS_THRESHOLD: int = 4
-const DUTY_CHECK_MIN_SEC: float = 25.0
-const DUTY_CHECK_MAX_SEC: float = 45.0
+const DUTY_CHECK_MIN_SEC: float = 75.0
+const DUTY_CHECK_MAX_SEC: float = 135.0
 const DUTY_CLAIM_DEFAULT_TTL_MS: int = 40000
 const DUTY_COOK_DISH_TARGET: int = 4
 const DUTY_CRAFT_MATERIAL_RESERVE: int = 8
 const DUTY_CRAFT_DUPLICATE_CAP: int = 3
-const OUTING_QUIET_MIN_SEC: float = 90.0
-const OUTING_QUIET_MAX_SEC: float = 180.0
+const OUTING_QUIET_MIN_SEC: float = 210.0
+const OUTING_QUIET_MAX_SEC: float = 420.0
+const MAX_OPTIONAL_OUTINGS_PER_HOUR: int = 6
+const CAMERA_GLANCE_WATCH_SEC: float = 2.8
+const CAMERA_GLANCE_CD_MIN_SEC: float = 110.0
+const CAMERA_GLANCE_CD_MAX_SEC: float = 150.0
+const CAMERA_GLANCE_GLOBAL_CD_SEC: float = 45.0
 const STATION_PROXIMITY_MAX_M: float = 3.5
 const CONTROLLED_INVITE_GLOBAL_COOLDOWN_SEC: float = 3600.0
 const LATERAL_MIN_DX_M: float = 1.15
 const PEER_SOCIAL_RADIUS_M: float = 3.2
-const PEER_SOCIAL_COOLDOWN_SEC: float = 65.0
-const SHARE_FOOD_COOLDOWN_SEC: float = 180.0
-const HOME_VISIT_COOLDOWN_SEC: float = 240.0
-const VENUE_VISIT_COOLDOWN_SEC: float = 150.0
-const MANAGER_TEND_COOLDOWN_SEC: float = 75.0
-const MANAGER_TEND_RESTOCK_MIN_SEC: float = 48.0
-const MANAGER_TEND_RESTOCK_MAX_SEC: float = 72.0
-const MANAGER_TEND_PATROL_MIN_SEC: float = 180.0
-const MANAGER_TEND_PATROL_MAX_SEC: float = 260.0
+const PEER_SOCIAL_COOLDOWN_SEC: float = 120.0
+const SHARE_FOOD_COOLDOWN_SEC: float = 240.0
+const HOME_VISIT_COOLDOWN_SEC: float = 480.0
+const VENUE_VISIT_COOLDOWN_SEC: float = 360.0
+const MANAGER_TEND_COOLDOWN_SEC: float = 120.0
+const MANAGER_TEND_RESTOCK_MIN_SEC: float = 65.0
+const MANAGER_TEND_RESTOCK_MAX_SEC: float = 105.0
+const MANAGER_TEND_PATROL_MIN_SEC: float = 240.0
+const MANAGER_TEND_PATROL_MAX_SEC: float = 360.0
 const DOOR_APPROACH_MAX_DIST_M: float = 2.35
 const STALL_TEND_MAX_DIST_M: float = 3.2
 const SHARE_BUBBLE_GUARD_SEC: float = 5.0
 const SLEEP_WALK_RETRY_CD_SEC: float = 35.0
 const MEAL_SEEK_COOLDOWN_SEC: float = 75.0
-const STALL_BROWSE_COOLDOWN_SEC: float = 165.0
-const FISH_HOBBY_COOLDOWN_SEC: float = 190.0
+const STALL_BROWSE_COOLDOWN_SEC: float = 390.0
+const FISH_HOBBY_COOLDOWN_SEC: float = 420.0
 const FISH_HOBBY_MAX_WAIT_SEC: float = 22.0
-const HOMEBODY_STAY_COOLDOWN_SEC: float = 210.0
+const HOMEBODY_STAY_COOLDOWN_SEC: float = 450.0
 
 const RAIN_SHOES: Array[String] = ["shoes_rain", "shoes_boots", "shoes_mid_boots"]
 const RAIN_TOPS: Array[String] = ["top_trench", "coat_post", "coat_clover", "coat_marina", "top_poncho", "hoodie_casual"]
@@ -87,8 +95,9 @@ var _decor_day_done: Dictionary = {} # "day|cid" -> true
 var _deposit_cd: Dictionary = {} # cid -> remaining_sec
 var _duty_cd: Dictionary = {} # cid -> remaining_sec
 var _duty_rr_idx: Dictionary = {} # cid -> int
-var _claim_seq: int = 0
-var _duty_claims: Dictionary = {} # target_key -> {"cid": String, "until_ms": int, "token": int}
+var _reservations: IsleReservationsScript = IsleReservationsScript.new()
+var _life_picker: IsleLifePickerScript = IsleLifePickerScript.new()
+var _activity_slots: Dictionary = {} # cid -> IsleActivitySlotScript
 var _social_cd: Dictionary = {} # pair_key -> remaining_sec
 var _share_cd: Dictionary = {} # pair_key -> remaining_sec
 var _bubble_guard_cd: Dictionary = {} # cid -> remaining_sec
@@ -107,7 +116,11 @@ var _homebody_cd: Dictionary = {} # cid -> remaining_sec
 var _indoor_vignette_state: Dictionary = {} # cid -> {"cd": float, "kind": String, "uid": String, "item_id": String, "last_kind": String, "focus": Vector3}
 var _vignette_pick_seq: int = 0
 var _next_outing_s: Dictionary = {} # cid -> sim_clock_s quiet breathing window between optional outings
+var _outing_hour_stamps: Dictionary = {} # cid -> Array[float] rolling 3600s timestamps for optional outings
 var _recent_outing_kinds: Dictionary = {} # cid -> Array[String] (last 2 optional outing kinds for variety decay)
+var _cam_glance_watch_s: Dictionary = {} # cid -> continuous close-camera watch seconds
+var _cam_glance_cd: Dictionary = {} # cid -> per-resident minute-scale cooldown
+var _cam_glance_global_cd: float = 0.0
 var _controlled_invite_cd: float = 0.0
 var _sim_clock_s: float = 0.0
 var _sweep_accum_s: float = 0.0
@@ -121,7 +134,12 @@ func reset_runtime() -> void:
 	_deposit_cd.clear()
 	_duty_cd.clear()
 	_duty_rr_idx.clear()
-	_duty_claims.clear()
+	if _reservations != null:
+		_reservations.clear_prefix(IsleReservationsScript.PREFIX_DUTY)
+		_reservations.clear_prefix(IsleReservationsScript.PREFIX_FISH_SHADOW)
+	_activity_slots.clear()
+	if _life_picker != null:
+		_life_picker.reset()
 	_social_cd.clear()
 	_share_cd.clear()
 	_bubble_guard_cd.clear()
@@ -140,7 +158,11 @@ func reset_runtime() -> void:
 	_indoor_vignette_state.clear()
 	_vignette_pick_seq = 0
 	_next_outing_s.clear()
+	_outing_hour_stamps.clear()
 	_recent_outing_kinds.clear()
+	_cam_glance_watch_s.clear()
+	_cam_glance_cd.clear()
+	_cam_glance_global_cd = 0.0
 	_controlled_invite_cd = 0.0
 	_sim_clock_s = 0.0
 	_sweep_accum_s = 0.0
@@ -168,98 +190,102 @@ static func list_residents_with_duty(k: Node, duty: String) -> Array[String]:
 	return out
 
 
-func _purge_expired_claims(now_ms: int) -> void:
-	var dead: Array[String] = []
-	for tk_v in _duty_claims.keys():
-		var rec := _duty_claims[tk_v] as Dictionary
-		if int(rec.get("until_ms", 0)) <= now_ms:
-			dead.append(String(tk_v))
-	for dk in dead:
-		_duty_claims.erase(dk)
+func bind_reservations(res_hub: IsleReservationsScript) -> void:
+	if res_hub != null:
+		_reservations = res_hub
+
+
+func bind_life_picker(picker: IsleLifePickerScript) -> void:
+	if picker != null:
+		_life_picker = picker
+
+
+func get_activity_slot(cid: String) -> IsleActivitySlotScript:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		return null
+	if not _activity_slots.has(key):
+		_activity_slots[key] = IsleActivitySlotScript.new(key)
+	return _activity_slots[key] as IsleActivitySlotScript
+
+
+func finish_activity_slot(k: Node, cid: String, reason: String = "done") -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or not _activity_slots.has(key):
+		return {"ok": true, "was_active": false, "kind": "", "reason": reason, "released": 0}
+	var slot: IsleActivitySlotScript = _activity_slots[key] as IsleActivitySlotScript
+	return slot.finish(k, _reservations, reason)
+
+
+func begin_activity_slot(
+	k: Node,
+	cid: String,
+	p_kind: String,
+	p_gen: int,
+	p_reservations: Array = [],
+	p_prop_id: String = "",
+	p_prop_scope: String = "",
+	p_min_hold_s: float = 0.0,
+	p_meta: Dictionary = {}
+) -> bool:
+	var key := cid.strip_edges().to_lower()
+	var slot := get_activity_slot(key)
+	if slot == null:
+		return false
+	if slot.is_active():
+		slot.finish(k, _reservations, "replaced")
+	return slot.begin(p_kind, p_gen, _sim_clock_s, p_reservations, p_prop_id, p_prop_scope, p_min_hold_s, p_meta)
+
+
+static func _res_key_for_duty(target_key: String) -> String:
+	var key := target_key.strip_edges()
+	if key.is_empty():
+		return ""
+	if key.begins_with(IsleReservationsScript.PREFIX_FISH_SHADOW):
+		return key
+	return IsleReservationsScript.PREFIX_DUTY + key
 
 
 func claim_duty_target(target_key: String, cid: String, ttl_ms: int = DUTY_CLAIM_DEFAULT_TTL_MS, now_ms: int = -1) -> bool:
-	var key := target_key.strip_edges()
-	var who := cid.strip_edges().to_lower()
-	if key.is_empty() or who.is_empty():
+	var rkey := _res_key_for_duty(target_key)
+	if rkey.is_empty() or _reservations == null:
 		return false
-	var t_now := Time.get_ticks_msec() if now_ms < 0 else now_ms
-	_purge_expired_claims(t_now)
-	if _duty_claims.has(key):
-		var cur := _duty_claims[key] as Dictionary
-		var owner := String(cur.get("cid", ""))
-		if owner != who and int(cur.get("until_ms", 0)) > t_now:
-			return false
-	_claim_seq += 1
-	_duty_claims[key] = {"cid": who, "until_ms": t_now + maxi(1000, ttl_ms), "token": _claim_seq}
-	return true
+	return _reservations.claim(rkey, cid, maxi(1000, ttl_ms), now_ms) > 0
 
 
 func get_duty_claim_token(target_key: String, cid: String = "", now_ms: int = -1) -> int:
-	var key := target_key.strip_edges()
-	if key.is_empty() or not _duty_claims.has(key):
+	var rkey := _res_key_for_duty(target_key)
+	if rkey.is_empty() or _reservations == null:
 		return 0
-	var t_now := Time.get_ticks_msec() if now_ms < 0 else now_ms
-	var rec := _duty_claims[key] as Dictionary
-	if int(rec.get("until_ms", 0)) <= t_now:
-		_duty_claims.erase(key)
-		return 0
-	var who := cid.strip_edges().to_lower()
-	if not who.is_empty() and String(rec.get("cid", "")) != who:
-		return 0
-	return int(rec.get("token", 0))
+	return _reservations.get_token(rkey, cid, now_ms)
 
 
 func owns_duty_claim(target_key: String, cid: String, expected_token: int = -1, now_ms: int = -1) -> bool:
-	var key := target_key.strip_edges()
-	var who := cid.strip_edges().to_lower()
-	if key.is_empty() or who.is_empty() or not _duty_claims.has(key):
+	var rkey := _res_key_for_duty(target_key)
+	if rkey.is_empty() or _reservations == null:
 		return false
-	var t_now := Time.get_ticks_msec() if now_ms < 0 else now_ms
-	var rec := _duty_claims[key] as Dictionary
-	if int(rec.get("until_ms", 0)) <= t_now:
-		_duty_claims.erase(key)
-		return false
-	if String(rec.get("cid", "")) != who:
-		return false
-	if expected_token > 0 and int(rec.get("token", 0)) != expected_token:
-		return false
-	return true
+	return _reservations.owns(rkey, cid, maxi(0, expected_token), now_ms)
 
 
 func release_duty_target(target_key: String, cid: String = "", expected_token: int = -1) -> void:
-	var key := target_key.strip_edges()
-	if not _duty_claims.has(key):
+	var rkey := _res_key_for_duty(target_key)
+	if rkey.is_empty() or _reservations == null:
 		return
-	var rec := _duty_claims[key] as Dictionary
-	var who := cid.strip_edges().to_lower()
-	if not who.is_empty() and String(rec.get("cid", "")) != who:
-		return
-	if expected_token > 0 and int(rec.get("token", 0)) != expected_token:
-		return
-	_duty_claims.erase(key)
+	_reservations.release(rkey, cid, maxi(0, expected_token))
 
 
 func release_all_claims_for(cid: String) -> void:
-	var who := cid.strip_edges().to_lower()
-	var rm: Array[String] = []
-	for tk_v in _duty_claims.keys():
-		if String((_duty_claims[tk_v] as Dictionary).get("cid", "")) == who:
-			rm.append(String(tk_v))
-	for k_rm in rm:
-		_duty_claims.erase(k_rm)
+	if _reservations == null:
+		return
+	_reservations.release_owner(cid, IsleReservationsScript.PREFIX_DUTY)
+	_reservations.release_owner(cid, IsleReservationsScript.PREFIX_FISH_SHADOW)
 
 
 func get_duty_target_owner(target_key: String, now_ms: int = -1) -> String:
-	var key := target_key.strip_edges()
-	if not _duty_claims.has(key):
+	var rkey := _res_key_for_duty(target_key)
+	if rkey.is_empty() or _reservations == null:
 		return ""
-	var t_now := Time.get_ticks_msec() if now_ms < 0 else now_ms
-	var rec := _duty_claims[key] as Dictionary
-	if int(rec.get("until_ms", 0)) <= t_now:
-		_duty_claims.erase(key)
-		return ""
-	return String(rec.get("cid", ""))
+	return _reservations.get_owner(rkey, now_ms)
 
 
 func is_target_claimed_by_other(target_key: String, self_cid: String, now_ms: int = -1) -> bool:
@@ -309,12 +335,35 @@ static func _is_partner_on_cabin_duty(k: Node, cid: String) -> bool:
 	return bool(k.autonomy.is_partner_cabin_hours(hr, k.villagers))
 
 
+func _can_take_optional_outing(cid: String) -> bool:
+	if _sim_clock_s < float(_next_outing_s.get(cid, 0.0)):
+		return false
+	var raw_stamps: Array = _outing_hour_stamps.get(cid, []) as Array
+	if raw_stamps.is_empty():
+		return true
+	var fresh: Array = []
+	for ts_v in raw_stamps:
+		var ts := float(ts_v)
+		if _sim_clock_s - ts < 3600.0 and ts <= _sim_clock_s:
+			fresh.append(ts)
+	_outing_hour_stamps[cid] = fresh
+	return fresh.size() < MAX_OPTIONAL_OUTINGS_PER_HOUR
+
+
 func _mark_outing_quiet(k: Node, cid: String, st: IsleResidentState, kind: String = "") -> void:
 	var day_key: int = k.clock.get_current_day_key() if (k != null and k.get("clock") != null) else 0
 	var seed_v: int = int(k.session.world_seed) if (k != null and k.get("session") != null) else 101
 	var rng_q := Rng.for_stream(seed_v, "outing_q_%s" % cid, day_key * 1000 + int(_sim_clock_s))
 	var gap := rng_q.randf_range(OUTING_QUIET_MIN_SEC, OUTING_QUIET_MAX_SEC) * Quirks.idle_pause_scale(st)
-	_next_outing_s[cid] = _sim_clock_s + clampf(gap, 55.0, 260.0)
+	_next_outing_s[cid] = _sim_clock_s + clampf(gap, 150.0, 540.0)
+	var stamps: Array = (_outing_hour_stamps.get(cid, []) as Array).duplicate()
+	var fresh: Array = []
+	for ts_v in stamps:
+		var ts := float(ts_v)
+		if _sim_clock_s - ts < 3600.0 and ts <= _sim_clock_s:
+			fresh.append(ts)
+	fresh.append(_sim_clock_s)
+	_outing_hour_stamps[cid] = fresh
 	if not kind.is_empty():
 		var hist: Array = (_recent_outing_kinds.get(cid, []) as Array).duplicate()
 		hist.append(kind)
@@ -394,7 +443,11 @@ func tick(k: Node, delta: float) -> void:
 	if delta <= 0.0 or not _world_writable(k):
 		return
 	_sim_clock_s += delta
+	if _life_picker != null:
+		_life_picker.decay(delta)
 	_controlled_invite_cd = maxf(0.0, _controlled_invite_cd - delta)
+	_cam_glance_global_cd = maxf(0.0, _cam_glance_global_cd - delta)
+	_decrement_dict_cds(_cam_glance_cd, delta)
 	_decrement_dict_cds(_outfit_cd, delta)
 	_decrement_dict_cds(_deposit_cd, delta)
 	_decrement_dict_cds(_duty_cd, delta)
@@ -430,6 +483,7 @@ func tick(k: Node, delta: float) -> void:
 		var live_cids: Array[String] = k.residents.list_resident_ids()
 		_tick_auto_home_sleep_and_wake(k, live_cids, delta)
 		_tick_indoor_resident_life(k, live_cids, delta)
+		_tick_subtle_camera_glance(k, live_cids, delta)
 
 	_sweep_accum_s += delta
 	if _sweep_accum_s < 1.5:
@@ -492,22 +546,20 @@ func tick(k: Node, delta: float) -> void:
 			var dr := try_personal_home_decor(k, cid, false)
 			if bool(dr.get("ok", false)):
 				_decor_day_done[dec_k] = true
-		# Slice-of-life quiet breathing window between optional duties & leisure outings
-		if _sim_clock_s < float(_next_outing_s.get(cid, 0.0)):
-			continue
-		# 5. Phase 3C: Six long-term duties (scaled by 勤快/慵懒/规律/随性 traits; 经营 shares unified _manager_tend_cd)
+		# 5. Phase 3C: Six long-term duties (own tuned cooldowns, NOT throttled by optional leisure quiet gap)
 		if not hosting_now and not _duty_cd.has(cid):
 			if st_cur != null and not st_cur.duties.is_empty():
 				var rng_d := Rng.for_stream(k.session.world_seed, "duty_cd_%s" % cid, day_key * 100 + int(_sim_clock_s))
 				_duty_cd[cid] = rng_d.randf_range(DUTY_CHECK_MIN_SEC, DUTY_CHECK_MAX_SEC) * Quirks.duty_cooldown_scale(st_cur)
 				if bool(try_run_next_duty(k, cid, false).get("ok", false)):
-					_mark_outing_quiet(k, cid, st_cur, "duty")
 					continue
 		# 5b. Phase 5B: Assigned venue / outdoor stall manager tending & restocking (unified _manager_tend_cd)
 		if not hosting_now and not _manager_tend_cd.has(cid) and _is_assigned_commerce_manager(k, cid):
 			if bool(_run_duty_commerce(k, cid, false).get("ok", false)):
-				_mark_outing_quiet(k, cid, st_cur, "commerce")
 				continue
+		# Slice-of-life quiet breathing window & hourly soft cap for optional leisure outings (5c-5f)
+		if not _can_take_optional_outing(cid):
+			continue
 		# 5c-5f. Lightweight Utility + Joy Variety candidate pool for optional leisure outings
 		# (prevents fixed waterfall order from starving lower hobbies!)
 		var leisure_cands: Array[Dictionary] = []
@@ -517,25 +569,35 @@ func tick(k: Node, delta: float) -> void:
 		if cid != "clover" and not indoors_now and not _fish_hobby_cd.has(cid):
 			if st_cur != null and (st_cur.hobbies.has("钓鱼") or Quirks.has_habit_for_hour(st_cur, hr_sweep, "fish")):
 				var sc_f := (6.0 if Quirks.has_habit_for_hour(st_cur, hr_sweep, "fish") else 4.5) * (0.40 if recent_o.has("fish") else 1.0)
+				if _life_picker != null:
+					sc_f *= _life_picker.fatigue_multiplier(cid, "outing_fish")
 				leisure_cands.append({"kind": "fish", "score": sc_f + rng_l.randf_range(0.0, 1.8)})
 		if not indoors_now and not _venue_visit_cd.has(cid):
 			var sc_v := (4.8 if (st_cur != null and Quirks.has_habit_for_hour(st_cur, hr_sweep, "venue_visit")) else 3.2) * (0.40 if recent_o.has("venue") else 1.0)
+			if _life_picker != null:
+				sc_v *= _life_picker.fatigue_multiplier(cid, "outing_venue")
 			leisure_cands.append({"kind": "venue", "score": sc_v + rng_l.randf_range(0.0, 1.8)})
 		if cid != "clover" and not hosting_now and not indoors_now and not _stall_browse_cd.has(cid):
 			var sc_s := (4.5 if (st_cur != null and (st_cur.hobbies.has("购物") or st_cur.hobbies.has("美食") or Quirks.has_habit_for_hour(st_cur, hr_sweep, "shop"))) else 2.8) * (0.40 if recent_o.has("stall") else 1.0)
+			if _life_picker != null:
+				sc_s *= _life_picker.fatigue_multiplier(cid, "outing_stall")
 			leisure_cands.append({"kind": "stall", "score": sc_s + rng_l.randf_range(0.0, 1.8)})
 		if cid != "clover" and not indoors_now and not _homebody_cd.has(cid):
 			if st_cur != null and (Quirks.prefers_home_stay(st_cur) or k.is_currently_raining()):
 				var sc_h := (4.6 if Quirks.prefers_home_stay(st_cur) else 3.4) * (0.40 if recent_o.has("homebody") else 1.0)
+				if _life_picker != null:
+					sc_h *= _life_picker.fatigue_multiplier(cid, "outing_homebody")
 				leisure_cands.append({"kind": "homebody", "score": sc_h + rng_l.randf_range(0.0, 1.8)})
-		leisure_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
-		for lc in leisure_cands:
+		var rem_lc: Array[Dictionary] = leisure_cands.duplicate()
+		while not rem_lc.is_empty():
+			var lc := IsleLifePickerScript.pick_top_k(rem_lc, rng_l, "score", 3)
+			rem_lc.erase(lc)
 			var lkind := String(lc["kind"])
 			var l_ok := false
 			if lkind == "fish":
 				l_ok = bool(try_hobby_fishing(k, cid, false).get("ok", false))
 				if not l_ok:
-					_fish_hobby_cd[cid] = 45.0
+					_fish_hobby_cd[cid] = 60.0
 			elif lkind == "venue":
 				_venue_visit_cd[cid] = VENUE_VISIT_COOLDOWN_SEC
 				l_ok = bool(try_visit_matching_venue(k, cid, false).get("ok", false))
@@ -546,6 +608,8 @@ func tick(k: Node, delta: float) -> void:
 				_homebody_cd[cid] = HOMEBODY_STAY_COOLDOWN_SEC
 				l_ok = bool(try_homebody_stay(k, cid, false).get("ok", false))
 			if l_ok:
+				if _life_picker != null:
+					_life_picker.record_activity(cid, "outing_" + lkind, 0.35)
 				_mark_outing_quiet(k, cid, st_cur, lkind)
 				break
 
@@ -1961,7 +2025,8 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 		var hb_hid := String(act.get("home_id", sub.trim_prefix("homebody_stay:")))
 		out = _complete_homebody_stay(k, key, hb_hid, false)
 
-	release_duty_target(tkey, key, claim_token)
+	if not (sub.begins_with("hobby_fish:") and bool(out.get("ok", false))):
+		release_duty_target(tkey, key, claim_token)
 	out["target_key"] = tkey
 	out["pid"] = pid
 	return out
@@ -3863,22 +3928,19 @@ func try_indoor_vignette(k: Node, cid: String, force: bool = false) -> Dictionar
 
 	if cands.is_empty():
 		return {"ok": false, "reason": "no_indoor_vignette"}
-	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
-	var chosen := cands[0]
-	if not force and cands.size() > 1:
+	if not force and _life_picker != null:
+		for ci_idx in range(cands.size()):
+			var cd_i := cands[ci_idx]
+			cd_i["score"] = float(cd_i["score"]) * _life_picker.fatigue_multiplier(key, "in_" + String(cd_i["kind"]))
+			cands[ci_idx] = cd_i
+	var chosen: Dictionary
+	if force or cands.size() == 1:
+		cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
+		chosen = cands[0]
+	else:
 		_vignette_pick_seq += 1
-		var top_n := mini(3, cands.size())
-		var tot_w := 0.0
-		for ti in range(top_n):
-			tot_w += maxf(0.1, float(cands[ti]["score"]))
 		var rng_v := Rng.for_stream(int(k.session.world_seed) if k.get("session") != null else 101, "in_vig_%s" % key, _vignette_pick_seq)
-		var roll_w := rng_v.randf() * tot_w
-		var acc_w := 0.0
-		for ti in range(top_n):
-			acc_w += maxf(0.1, float(cands[ti]["score"]))
-			if roll_w <= acc_w:
-				chosen = cands[ti]
-				break
+		chosen = IsleLifePickerScript.pick_top_k(cands, rng_v, "score", 3)
 	var ckind := String(chosen["kind"])
 	var cuid := String(chosen["uid"])
 	var ciid := String(chosen["item_id"])
@@ -3888,13 +3950,17 @@ func try_indoor_vignette(k: Node, cid: String, force: bool = false) -> Dictionar
 	if ckind == "bookshelf":
 		var rd_r: Dictionary = k.indoor_world.read_book_for(k, key, cuid, "")
 		if bool(rd_r.get("ok", false)):
-			return _activate_indoor_vignette_state(k, key, "bookshelf", cuid, ciid, cpos, st)
+			if not force and _life_picker != null:
+				_life_picker.record_activity(key, "in_" + ckind, 0.30)
+			return _activate_indoor_vignette_state(k, key, "bookshelf", cuid, ciid, cpos, st, "")
 	elif ckind == "seat":
 		var sit_r: Dictionary = k.indoor_world.sit_for(k, key, cuid, -1, "sit", "", false)
 		if bool(sit_r.get("ok", false)):
 			var sprop := "croissant" if (st != null and (st.traits.has("贪吃") or st.hobbies.has("美食"))) else ("tea_cup" if hr >= 15 else "coffee_cup")
 			k.indoor_world.set_indoor_prop_for(k, key, sprop)
-			return _activate_indoor_vignette_state(k, key, "seat", cuid, ciid, cpos, st)
+			if not force and _life_picker != null:
+				_life_picker.record_activity(key, "in_" + ckind, 0.30)
+			return _activate_indoor_vignette_state(k, key, "seat", cuid, ciid, cpos, st, sprop)
 
 	# Walk across the room to stand beside furniture when reachable (real visible indoor motion!)
 	if not force and not cuid.is_empty():
@@ -3910,9 +3976,13 @@ func try_indoor_vignette(k: Node, cid: String, force: bool = false) -> Dictionar
 				"control_gen": k.autonomy.get_control_gen(key),
 			})
 			if bool(wr.get("ok", false)):
+				if _life_picker != null:
+					_life_picker.record_activity(key, "in_" + ckind, 0.30)
 				return {"ok": true, "dispatched": true, "cid": key, "kind": ckind, "uid": cuid}
 
-	return _activate_indoor_vignette_state(k, key, ckind, cuid, ciid, cpos, st)
+	if not force and _life_picker != null:
+		_life_picker.record_activity(key, "in_" + ckind, 0.30)
+	return _activate_indoor_vignette_state(k, key, ckind, cuid, ciid, cpos, st, "")
 
 
 func on_indoor_vignette_arrived(k: Node, cid: String, pend: Dictionary) -> Dictionary:
@@ -3932,22 +4002,29 @@ func on_indoor_vignette_arrived(k: Node, cid: String, pend: Dictionary) -> Dicti
 	return _activate_indoor_vignette_state(k, key, vkind, uid, iid, focus, st)
 
 
-func _activate_indoor_vignette_state(k: Node, key: String, vkind: String, uid: String, iid: String, focus: Vector3, st: IsleResidentState) -> Dictionary:
+func _activate_indoor_vignette_state(k: Node, key: String, vkind: String, uid: String, iid: String, focus: Vector3, st: IsleResidentState, seat_prop: String = "") -> Dictionary:
+	var in_prop := "paintbrush" if vkind == "easel" else (seat_prop if vkind == "seat" else "")
+	var gen_v: int = int(k.autonomy.get_control_gen(key)) if (k != null and k.get("autonomy") != null) else -1
+	begin_activity_slot(k, key, "indoor_vignette:" + vkind, gen_v, [], in_prop, "indoor", 10.0, {"uid": uid, "item_id": iid})
 	if vkind == "easel":
 		k.indoor_world.set_indoor_prop_for(k, key, "paintbrush")
+	elif vkind == "seat" and not seat_prop.is_empty():
+		k.indoor_world.set_indoor_prop_for(k, key, seat_prop)
 	elif vkind not in ["bookshelf", "seat"]:
 		k.indoor_world.set_indoor_prop_for(k, key, "")
-	var dur := clampf(16.0 * Quirks.focus_duration_scale(st), 12.0, 28.0)
+	var is_main_hobby: bool = vkind in ["bookshelf", "easel", "instrument", "jukebox", "tabletop", "workbench", "seat"]
+	var dur := clampf(75.0 * Quirks.focus_duration_scale(st), 45.0, 120.0) if is_main_hobby else clampf(28.0 * Quirks.focus_duration_scale(st), 20.0, 40.0)
 	_indoor_vignette_state[key] = {
 		"cd": dur,
-		"beat_cd": 0.0,
+		"beat_cd": 12.0,
 		"kind": vkind,
 		"uid": uid,
 		"item_id": iid,
 		"last_kind": vkind,
 		"focus": focus,
 	}
-	_play_indoor_vignette_beat(k, key, _indoor_vignette_state[key] as Dictionary, true)
+	var allow_bub: bool = _life_picker == null or _life_picker.allow_ambient_bubble(key, "indoor_vignette", _sim_clock_s, 12.0)
+	_play_indoor_vignette_beat(k, key, _indoor_vignette_state[key] as Dictionary, allow_bub)
 	return {"ok": true, "cid": key, "kind": vkind, "uid": uid, "item_id": iid}
 
 
@@ -4043,6 +4120,7 @@ func _tick_indoor_resident_life(k: Node, cids: Array[String], delta: float) -> v
 		if not k.indoor_world.is_indoors(cid) or not _is_resident_autonomy_free(k, cid, false):
 			if _indoor_vignette_state.has(cid):
 				_indoor_vignette_state.erase(cid)
+				finish_activity_slot(k, cid, "indoor_exit")
 				k.indoor_world.clear_indoor_prop_for(k, cid)
 			continue
 		if k.indoor_world.is_resident_walking_indoors(cid):
@@ -4057,12 +4135,148 @@ func _tick_indoor_resident_life(k: Node, cids: Array[String], delta: float) -> v
 			try_indoor_vignette(k, cid, false)
 			continue
 		if beat_cd <= 0.0 and not String(vstate.get("kind", "")).is_empty():
-			vstate["beat_cd"] = 6.5
+			var seed_b: int = int(k.session.world_seed) if k.get("session") != null else 101
+			var rng_b := Rng.for_stream(seed_b, "in_beat_%s" % cid, int(_sim_clock_s))
+			vstate["beat_cd"] = rng_b.randf_range(10.0, 16.0)
 			_play_indoor_vignette_beat(k, cid, vstate, false)
 		else:
 			vstate["beat_cd"] = beat_cd
 		vstate["cd"] = cd
 		_indoor_vignette_state[cid] = vstate
+
+
+# =============================================================================
+# Shared Subtle Close-Camera Glance (reuses look_at_curiosity only, minute-scale CD)
+# =============================================================================
+static func is_camera_watching_closely(k: Node, actor_pos: Vector3, radius_m: float = 2.55) -> bool:
+	if k == null or k.get("camera_rig") == null:
+		return false
+	if k.has_method("is_desktop_pet_active") and bool(k.call("is_desktop_pet_active")):
+		return false
+	var cr: Variant = k.camera_rig
+	if bool(cr.get("overhead_view_active")) or bool(cr.get("desktop_pet_paused")):
+		return false
+	var step_now: int = int(cr.pixel_scale_step)
+	var zoomed_close := false
+	if bool(cr.indoor_mode):
+		var min_in: int = int(cr._min_pixel_scale()) if cr.has_method("_min_pixel_scale") else 2
+		zoomed_close = step_now >= mini(8, min_in + 1) or step_now >= 5
+	else:
+		zoomed_close = step_now >= 4
+	if not zoomed_close:
+		return false
+	var z_off: float = 0.15 if bool(cr.indoor_mode) else float((cr.follow_offset as Vector3).z)
+	var focus_xz := Vector2(float(cr.locked_target_pos.x), float(cr.locked_target_pos.z) - z_off)
+	return focus_xz.distance_to(Vector2(actor_pos.x, actor_pos.z)) <= radius_m
+
+
+func _resolve_visible_stage_actor(k: Node, cid: String) -> ValleyResidentActor:
+	var key := cid.strip_edges().to_lower()
+	if k == null or key.is_empty():
+		return null
+	if k.has_method("is_interior_active") and bool(k.call("is_interior_active")):
+		var stg: Variant = k.get("_interior_stage")
+		if stg == null or not is_instance_valid(stg):
+			return null
+		if key == "clover":
+			var pa: ValleyResidentActor = k.player_actor as ValleyResidentActor
+			return pa if (pa != null and is_instance_valid(pa) and pa.visible) else null
+		var in_a: ValleyResidentActor = stg._indoor_npc_actors.get(key, null) as ValleyResidentActor
+		return in_a if (in_a != null and is_instance_valid(in_a) and in_a.visible) else null
+	if key == "clover":
+		var pa_o: ValleyResidentActor = k.player_actor as ValleyResidentActor
+		return pa_o if (pa_o != null and is_instance_valid(pa_o) and pa_o.visible) else null
+	if k.get("world_props") != null and k.world_props.has_method("get_npc_actor"):
+		var oa: ValleyResidentActor = k.world_props.get_npc_actor(key) as ValleyResidentActor
+		return oa if (oa != null and is_instance_valid(oa) and oa.visible) else null
+	return null
+
+
+func try_subtle_camera_glance_for(k: Node, cid: String, force: bool = false) -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if k == null or key.is_empty() or not k.is_playable_resident(key):
+		return {"ok": false, "reason": "invalid_resident"}
+	if k.get("autonomy") == null or String(k.autonomy.get_owner(key)) != "autonomy":
+		return {"ok": false, "reason": "not_autonomy"}
+	if not _is_resident_awake(k, key):
+		return {"ok": false, "reason": "asleep"}
+	if k.is_resident_swimming(key) or (k.get("fishing") != null and k.fishing.is_resident_casting(key)):
+		return {"ok": false, "reason": "busy"}
+	if k.get("player_controller") != null and bool(k.player_controller.is_resident_moving(key)):
+		return {"ok": false, "reason": "moving"}
+	if not force and (_cam_glance_global_cd > 0.0 or _cam_glance_cd.has(key)):
+		return {"ok": false, "reason": "cooldown"}
+	var act := _resolve_visible_stage_actor(k, key)
+	if act == null or act.is_tool_action_active():
+		return {"ok": false, "reason": "unavailable"}
+	var cy := deg_to_rad(float(act.cam_yaw_deg))
+	# Check facing angle against camera direction so back-turned residents never burn the minute-scale cooldown.
+	var actor_yaw := cy
+	if act.is_seated_or_seating():
+		actor_yaw = deg_to_rad(float(act.seat_facing_deg))
+	elif bool(act.get("_has_world_facing")):
+		var wf_v: Variant = act.get("_world_facing_xz")
+		if wf_v is Vector2 and (wf_v as Vector2).length_squared() > 0.0004:
+			var wf := wf_v as Vector2
+			actor_yaw = atan2(wf.x, wf.y)
+	if absf(rad_to_deg(angle_difference(actor_yaw, cy))) > 105.0:
+		return {"ok": false, "reason": "facing_away"}
+	var head_y := 1.25 if act.is_seated_or_seating() else 1.55
+	var cam_lift := clampf(2.4 * tan(deg_to_rad(clampf(absf(float(act.cam_pitch_deg)), 15.0, 40.0))), 0.65, 1.45)
+	var gaze_target := act.current_anchor_pos + Vector3(sin(cy) * 2.4, head_y + cam_lift, cos(cy) * 2.4)
+	act.look_at_curiosity(gaze_target, 2.6, false)
+	var seed_g: int = int(k.session.world_seed) if k.get("session") != null else 101
+	var rng_g := Rng.for_stream(seed_g, "cam_glance_%s" % key, int(_sim_clock_s))
+	_cam_glance_cd[key] = rng_g.randf_range(CAMERA_GLANCE_CD_MIN_SEC, CAMERA_GLANCE_CD_MAX_SEC)
+	_cam_glance_global_cd = CAMERA_GLANCE_GLOBAL_CD_SEC
+	_cam_glance_watch_s[key] = 0.0
+	return {"ok": true, "cid": key, "gaze_target": gaze_target}
+
+
+func _tick_subtle_camera_glance(k: Node, cids: Array[String], delta: float) -> void:
+	if delta <= 0.0 or delta >= 0.5 or k == null:
+		return
+	if k.has_method("is_desktop_pet_active") and bool(k.call("is_desktop_pet_active")):
+		return
+	if k.get("ui_root") != null and bool(k.ui_root.is_input_blocked()):
+		return
+	if _cam_glance_global_cd > 0.0:
+		return
+	for cid in cids:
+		if _cam_glance_cd.has(cid):
+			_cam_glance_watch_s.erase(cid)
+			continue
+		if k.get("autonomy") == null or String(k.autonomy.get_owner(cid)) != "autonomy":
+			_cam_glance_watch_s.erase(cid)
+			continue
+		if not _is_resident_awake(k, cid) or k.is_resident_swimming(cid):
+			_cam_glance_watch_s.erase(cid)
+			continue
+		if k.get("fishing") != null and k.fishing.is_resident_casting(cid):
+			_cam_glance_watch_s.erase(cid)
+			continue
+		if k.get("player_controller") != null and bool(k.player_controller.is_resident_moving(cid)):
+			_cam_glance_watch_s.erase(cid)
+			continue
+		var act := _resolve_visible_stage_actor(k, cid)
+		if act == null or act.is_tool_action_active():
+			_cam_glance_watch_s.erase(cid)
+			continue
+		if is_camera_watching_closely(k, act.current_anchor_pos, 2.55):
+			var ws := float(_cam_glance_watch_s.get(cid, 0.0)) + delta
+			if ws >= CAMERA_GLANCE_WATCH_SEC:
+				var gl_r := try_subtle_camera_glance_for(k, cid, false)
+				if bool(gl_r.get("ok", false)):
+					return
+				_cam_glance_watch_s[cid] = 0.0
+			else:
+				_cam_glance_watch_s[cid] = ws
+		else:
+			var ws_d := maxf(0.0, float(_cam_glance_watch_s.get(cid, 0.0)) - delta * 1.5)
+			if ws_d <= 0.0:
+				_cam_glance_watch_s.erase(cid)
+			else:
+				_cam_glance_watch_s[cid] = ws_d
 
 
 # =============================================================================
@@ -4222,6 +4436,12 @@ func _start_resident_hobby_cast(k: Node, key: String, water_cell: Vector2i, shad
 		"water": water_cell,
 		"shadow_uid": shadow_uid,
 	}
+	var gen_f: int = int(k.autonomy.get_control_gen(key)) if k.get("autonomy") != null else -1
+	var sh_res: Array[Dictionary] = []
+	if not shadow_uid.is_empty():
+		var sh_k := IsleReservationsScript.PREFIX_FISH_SHADOW + shadow_uid
+		sh_res.append({"key": sh_k, "token": get_duty_claim_token(sh_k, key)})
+	begin_activity_slot(k, key, "hobby_fishing", gen_f, sh_res, "fishing_rod", "fishing", 2.0, {"water": water_cell, "shadow_uid": shadow_uid})
 	_fish_hobby_cd[key] = FISH_HOBBY_COOLDOWN_SEC
 	return {"ok": true, "cid": key, "casting": true, "water_cell": water_cell}
 
@@ -4232,6 +4452,7 @@ func cancel_hobby_fishing(k: Node, cid: String) -> void:
 		return
 	var frec := _active_hobby_fishers[key] as Dictionary
 	_active_hobby_fishers.erase(key)
+	finish_activity_slot(k, key, "fishing_cancelled")
 	if k == null:
 		return
 	if k.get("fishing") != null:
@@ -4285,6 +4506,7 @@ func _tick_resident_fishing(k: Node, _delta: float) -> void:
 			return fish
 		, "", {}, false, PackedStringArray(["residents", "critterpedia", "villagers"]))
 		_active_hobby_fishers.erase(key)
+		finish_activity_slot(k, key, "fishing_reeled")
 		# Restore borrowed rod slot OUTSIDE the reel transaction so even a failed reel always restores cleanly!
 		if borrowed and pk.equipped_slot != restore_s and k.get("session") != null and not k.session.read_only and not k.session.commit_unknown_locked:
 			k.session.commit_op("system", "stow_borrowed_rod", func() -> Dictionary:

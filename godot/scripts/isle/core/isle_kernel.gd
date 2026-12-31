@@ -333,6 +333,8 @@ var player_actor: ValleyResidentActor = null
 var view_cid: String = "clover"
 ## Who the player is currently controlling. "" = hands-off; world clicks never move anyone.
 var _resident_team := preload("res://scripts/isle/agents/isle_resident_team.gd").new()
+var reservations := preload("res://scripts/isle/agents/isle_reservations.gd").new()
+var life_picker := preload("res://scripts/isle/agents/isle_life_picker.gd").new()
 var personal_life := preload("res://scripts/isle/agents/isle_personal_life.gd").new()
 var island_tourists := preload("res://scripts/isle/agents/isle_island_tourists.gd").new()
 var controlled_cid: String = "clover"
@@ -1116,6 +1118,13 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	_swim_motors_by_cid["clover"] = swim_motor
 	_resident_angling.clear()
 	autonomy = IsleVillagerAutonomyScript.new()
+	autonomy.bind_reservations(reservations)
+	autonomy.bind_life_picker(life_picker)
+	if indoor_world != null:
+		indoor_world.bind_reservations(reservations)
+	if personal_life != null:
+		personal_life.bind_reservations(reservations)
+		personal_life.bind_life_picker(life_picker)
 	# Pure-runtime companion & emergent duo coordinators (0 save modules; materialized lazily on PHASE_ACTIVE)
 	_companion_moment = null
 	_duo_micro_events = null
@@ -3797,10 +3806,18 @@ func _on_session_world_imported() -> void:
 		_partner_stroll.call("reset_runtime", self)
 	if _partner_small_talk != null:
 		_partner_small_talk.call("reset_runtime")
-	if personal_life != null:
-		personal_life.reset_runtime()
 	if island_tourists != null:
 		island_tourists.reset_runtime(self)
+	if autonomy != null:
+		autonomy.clear_outdoor_seat_occupancy()
+	if indoor_world != null:
+		indoor_world.reset_runtime()
+	if personal_life != null:
+		personal_life.reset_runtime()
+	if reservations != null:
+		reservations.clear()
+	if life_picker != null:
+		life_picker.reset()
 	_sync_exhibition_season_runtime()
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
@@ -5913,9 +5930,8 @@ func _on_autonomy_control_changed(cid: String, prev_owner: String, new_owner: St
 	if new_owner != "autonomy":
 		if personal_life != null:
 			personal_life.cancel_hobby_fishing(self, cid)
+			personal_life.finish_activity_slot(self, cid, "preempted")
 			personal_life.release_all_claims_for(cid)
-		if indoor_world != null and indoor_world.has_method("clear_indoor_prop_for"):
-			indoor_world.clear_indoor_prop_for(self, cid)
 	if _resident_gateway != null and is_instance_valid(_resident_gateway) and _resident_gateway.has_method("on_resident_control_changed"):
 		_resident_gateway.call("on_resident_control_changed", cid, prev_owner, new_owner, new_gen)
 	if ui_root != null and ui_root.villager_modal != null and ui_root.villager_modal.is_open:
@@ -19920,10 +19936,13 @@ func _stand_up_if_seated(instant := true, for_cid: String = "") -> void:
 	var prev_seat_room := _indoor_seat_room
 	var prev_seat_uid := _indoor_seat_uid
 	var was_harbor_seat := (_outdoor_seated or _indoor_seated) and not _harbor_active_seat_uid.is_empty()
+	var prev_out_sock := String(player_actor.occupied_socket_uid) if _outdoor_seated else ""
 	_indoor_seated = false
 	_indoor_seat_room = ""
 	_indoor_seat_uid = ""
 	_outdoor_seated = false
+	if not prev_out_sock.is_empty() and reservations != null and not is_on_harbor() and not is_visiting_home():
+		reservations.release("outdoor_seat:" + prev_out_sock, active_actor_cid)
 	_harbor_active_seat_uid = ""
 	_harbor_seat_pending_ack = false
 	if was_harbor_seat and is_multiplayer_active() and harbor_net != null:
@@ -19992,6 +20011,9 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 	else:
 		_outdoor_stand_pos = player_actor.current_anchor_pos
 		_outdoor_seated = true
+		var out_sk := String(seat.get("socket_uid", ""))
+		if not out_sk.is_empty() and reservations != null and not is_on_harbor() and not is_visiting_home():
+			reservations.claim("outdoor_seat:" + out_sk, "clover", 0)
 	_sync_player_handheld_prop()
 	player_actor.sit_at_socket(seat, instant)
 	player_actor.set_activity_posture("sitting")
@@ -20504,10 +20526,18 @@ func shutdown_kernel() -> void:
 		_partner_stroll.call("reset_runtime", self)
 	if _partner_small_talk != null:
 		_partner_small_talk.call("reset_runtime")
-	if personal_life != null:
-		personal_life.reset_runtime()
 	if island_tourists != null:
 		island_tourists.reset_runtime(self)
+	if autonomy != null:
+		autonomy.clear_outdoor_seat_occupancy()
+	if indoor_world != null:
+		indoor_world.reset_runtime()
+	if personal_life != null:
+		personal_life.reset_runtime()
+	if reservations != null:
+		reservations.clear()
+	if life_picker != null:
+		life_picker.reset()
 	_free_stashed_main_terrain_chunks()
 	_invalidate_live_atmos_cache()
 	if _active_midi_dialog != null and is_instance_valid(_active_midi_dialog):

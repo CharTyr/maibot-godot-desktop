@@ -18,6 +18,7 @@ const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_w
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleSeatingScript = preload("res://scripts/isle/world/isle_seating.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
+const IsleReservationsScript = preload("res://scripts/isle/agents/isle_reservations.gd")
 
 const INDOOR_FURN_SCALE: float = 1.14
 const DEFAULT_WALK_SPEED_MPS: float = 2.9
@@ -40,8 +41,21 @@ const MULTI_SLOT_ITEMS_FALLBACK := {
 var _presence: Dictionary = {}
 # "home_id|room_id|furn_uid|slot" -> cid
 var _occupancy: Dictionary = {}
+# Unified pure-runtime reservation hub (shares IsleKernel.reservations when bound).
+var _reservations: IsleReservationsScript = IsleReservationsScript.new()
 # "home_id|room_id" -> {"sig": String, "walk": IsleInteriorWalkScript, "spec": Dictionary, "mask": Dictionary}
 var _walk_cache: Dictionary = {}
+
+
+func bind_reservations(res_hub: IsleReservationsScript) -> void:
+	if res_hub == null or res_hub == _reservations:
+		return
+	for ok_v in _occupancy.keys():
+		var oks := String(ok_v)
+		var who := String(_occupancy[ok_v])
+		if not oks.is_empty() and not who.is_empty():
+			res_hub.claim(IsleReservationsScript.PREFIX_INDOOR_SEAT + oks, who, 0)
+	_reservations = res_hub
 
 
 # =============================================================================
@@ -70,6 +84,8 @@ static func _room_cache_key(home_id: String, room_id: String) -> String:
 func reset_runtime() -> void:
 	_presence.clear()
 	_occupancy.clear()
+	if _reservations != null:
+		_reservations.clear_prefix(IsleReservationsScript.PREFIX_INDOOR_SEAT)
 	_walk_cache.clear()
 
 
@@ -185,7 +201,12 @@ func is_resident_walking_indoors(cid: String) -> bool:
 # =============================================================================
 func get_slot_occupant(home_id: String, room_id: String, furn_uid: String, slot: int) -> String:
 	var k := occupancy_key(home_id, room_id, furn_uid, slot)
-	return String(_occupancy.get(k, ""))
+	var cur := String(_occupancy.get(k, ""))
+	if not cur.is_empty():
+		return cur
+	if _reservations != null:
+		return _reservations.get_owner(IsleReservationsScript.PREFIX_INDOOR_SEAT + k)
+	return ""
 
 
 func get_furniture_occupants(home_id: String, room_id: String, furn_uid: String) -> Dictionary:
@@ -235,9 +256,11 @@ func claim_slot(k: Node, cid: String, home_id: String, room_id: String, furn_uid
 	if key.is_empty() or hid.is_empty() or rid.is_empty() or fuid.is_empty():
 		return {"ok": false, "reason": "invalid_seat"}
 	var occ_k := occupancy_key(hid, rid, fuid, sl)
-	var cur := String(_occupancy.get(occ_k, ""))
+	var cur := get_slot_occupant(hid, rid, fuid, sl)
 	if not cur.is_empty() and cur != key:
 		return {"ok": false, "reason": "seat_occupied", "occupant": cur}
+	if _reservations != null and _reservations.is_claimed(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k, key):
+		return {"ok": false, "reason": "seat_occupied", "occupant": _reservations.get_owner(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k)}
 	# Release any OTHER slot held by this resident before claiming the new one
 	var old_keys: Array[String] = []
 	for ek_v in _occupancy.keys():
@@ -247,9 +270,13 @@ func claim_slot(k: Node, cid: String, home_id: String, room_id: String, furn_uid
 	var touched_rooms: Dictionary = {}
 	for ok_rm in old_keys:
 		_occupancy.erase(ok_rm)
+		if _reservations != null:
+			_reservations.release(IsleReservationsScript.PREFIX_INDOOR_SEAT + ok_rm, key)
 		var parts := ok_rm.split("|")
 		if parts.size() >= 3:
 			touched_rooms["%s|%s" % [parts[0], parts[1]]] = [parts[0], parts[1]]
+	if _reservations != null and _reservations.claim(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k, key, 0) <= 0:
+		return {"ok": false, "reason": "seat_occupied", "occupant": _reservations.get_owner(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k)}
 	_occupancy[occ_k] = key
 	if k != null and k.has_method("get_home_by_id"):
 		var target_h := k.call("get_home_by_id", hid) as IsleHomeScript
@@ -276,9 +303,60 @@ func release_slots_for(k: Node, cid: String) -> void:
 				touched["%s|%s" % [parts[0], parts[1]]] = [parts[0], parts[1]]
 	for ek in to_erase:
 		_occupancy.erase(ek)
+		if _reservations != null:
+			_reservations.release(IsleReservationsScript.PREFIX_INDOOR_SEAT + ek, key)
 	for pair_v in touched.values():
 		var pair := pair_v as Array
 		sync_home_room_occupied_uids(k, String(pair[0]), String(pair[1]))
+
+
+func claim_seat_for_visitor(k: Node, home_id: String, room_id: String, furn_uid: String, slot: int, visitor_id: String) -> Dictionary:
+	## Public 4-tuple indoor seat claim API for ephemeral dock tourists (no direct `_occupancy` mutation).
+	var vid := visitor_id.strip_edges().to_lower()
+	var hid := home_id.strip_edges()
+	var rid := room_id.strip_edges()
+	var fuid := furn_uid.strip_edges()
+	var sl := maxi(0, slot)
+	if vid.is_empty() or hid.is_empty() or rid.is_empty() or fuid.is_empty():
+		return {"ok": false, "reason": "invalid_seat"}
+	var occ_k := occupancy_key(hid, rid, fuid, sl)
+	var cur := String(_occupancy.get(occ_k, ""))
+	if not cur.is_empty() and cur != vid:
+		return {"ok": false, "reason": "occupied"}
+	if _reservations != null and _reservations.is_claimed(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k, vid):
+		return {"ok": false, "reason": "occupied"}
+	_occupancy[occ_k] = vid
+	if _reservations != null:
+		_reservations.claim(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k, vid, 0)
+	if k != null and k.get("homes") != null:
+		var home_obj: IsleHomeScript = k.homes.get_home(hid)
+		if home_obj != null:
+			home_obj.set_runtime_occupied_uid(rid, fuid, true)
+	return {"ok": true, "occ_key": occ_k}
+
+
+func release_seat_for_visitor(k: Node, home_id: String, room_id: String, furn_uid: String, slot: int, visitor_id: String, occ_key_override: String = "") -> void:
+	## Public 4-tuple indoor seat release API for ephemeral dock tourists (ownership-checked).
+	var vid := visitor_id.strip_edges().to_lower()
+	var hid := home_id.strip_edges()
+	var rid := room_id.strip_edges()
+	if rid.is_empty():
+		rid = "main"
+	var fuid := furn_uid.strip_edges()
+	var occ_k := occ_key_override.strip_edges()
+	if occ_k.is_empty() and not hid.is_empty() and not fuid.is_empty() and slot >= 0:
+		occ_k = occupancy_key(hid, rid, fuid, slot)
+	if not occ_k.is_empty() and not vid.is_empty():
+		if String(_occupancy.get(occ_k, "")) == vid:
+			_occupancy.erase(occ_k)
+		if _reservations != null:
+			_reservations.release(IsleReservationsScript.PREFIX_INDOOR_SEAT + occ_k, vid)
+	if k == null or fuid.is_empty() or hid.is_empty() or k.get("homes") == null:
+		return
+	if not is_furniture_occupied(hid, rid, fuid):
+		var home_obj: IsleHomeScript = k.homes.get_home(hid)
+		if home_obj != null:
+			home_obj.set_runtime_occupied_uid(rid, fuid, false)
 
 
 func sync_home_room_occupied_uids(k: Node, home_id: String, room_id: String) -> void:

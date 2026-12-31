@@ -820,7 +820,8 @@ func try_auto_outfit(k: Node, cid: String, force: bool = false) -> Dictionary:
 		if k.has_method("refresh_resident_closet_appearance"):
 			k.call("refresh_resident_closet_appearance", key)
 		if k.get("ui_root") != null and k.ui_root.get("hud") != null and k.ui_root.hud.has_method("refresh_resident_rail"):
-			k.ui_root.hud.refresh_resident_rail(true)
+			# The rail already tracks each closet. Keep everyone else's cached portrait.
+			k.ui_root.hud.refresh_resident_rail(false)
 	return res
 
 

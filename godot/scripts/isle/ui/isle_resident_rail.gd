@@ -89,7 +89,9 @@ func invalidate_portraits(cid: String = "") -> void:
 	if cid.is_empty():
 		_portrait_cache.clear()
 	else:
-		_portrait_cache.erase(cid.strip_edges().to_lower())
+		# Re-read the recipe and decals, but keep the previous pixels for an exact comparison.
+		var entry: Dictionary = _portrait_cache.get(cid.strip_edges().to_lower(), {})
+		entry.erase("sig")
 	_last_sig = -1
 	queue_redraw()
 
@@ -502,6 +504,21 @@ static func render_pure_head_portrait(book: PaintBook, canvas_side: int = HEAD_P
 	return StudioThumbs._render_cpu_quads_thumb(clipped_quads, sheets, HEAD_PORTRAIT_YAW_DEG, HEAD_PORTRAIT_PITCH_DEG, canvas_side)
 
 
+static func _head_inputs(book: PaintBook) -> Array:
+	# Only runs on an appearance change. Compare the actual head layers, including
+	# hand-painted pixels, so body-only clothing edits reuse the same texture.
+	var inputs: Array = [book.clip_id, book.clip_dye, book.glasses_id]
+	for field: String in ["ratio", "hat", "bangs", "sides", "rear", "locks", "pin"]:
+		inputs.append(int(book.settings.get(field, 0)))
+	for layer: String in ["face", "skin", "hair", "hat"]:
+		var image := book.images.get(layer) as Image
+		if image == null:
+			inputs.append(null)
+		else:
+			inputs.append([image.get_size(), image.get_format(), image.get_data()])
+	return inputs
+
+
 func get_resident_portrait(cid: String) -> Texture2D:
 	var key := cid.strip_edges().to_lower()
 	var sig := _compute_portrait_sig(key)
@@ -541,14 +558,21 @@ func get_resident_portrait(cid: String) -> Texture2D:
 				look = applied as Dictionary
 
 	var tex: Texture2D = null
+	var inputs: Array = []
 	if not look.is_empty():
 		var book := Bridge.book_from_recipe(look, key)
-		tex = render_pure_head_portrait(book, HEAD_PORTRAIT_CANVAS_PX)
+		if book != null:
+			inputs = _head_inputs(book)
+			if inputs == cached.get("inputs", []) and cached.get("tex") is Texture2D:
+				cached["sig"] = sig
+				return cached["tex"] as Texture2D
+			tex = render_pure_head_portrait(book, HEAD_PORTRAIT_CANVAS_PX)
 	if tex == null:
+		inputs = []
 		var live_key := "isle_player_live" if key == "clover" else ("isle_manager_live" if key == "starter_uchi" else ("isle_resident_" + key))
 		tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), live_key)
 	if tex != null:
-		_portrait_cache[key] = {"sig": sig, "tex": tex}
+		_portrait_cache[key] = {"sig": sig, "tex": tex, "inputs": inputs}
 	return tex
 
 

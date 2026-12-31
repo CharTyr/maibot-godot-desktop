@@ -330,6 +330,17 @@ func _run_all() -> void:
 	_check(im_c != null and not im_c.is_empty() and _count_pure_black(im_c) == 0 and _count_border_opaque_px(im_c) == 0, "portrait_clover_valid_zero_black_unclipped")
 	_check(im_p != null and not im_p.is_empty() and _count_pure_black(im_p) == 0 and _count_border_opaque_px(im_p) == 0, "portrait_partner_valid_zero_black_unclipped")
 	_check(im_c != null and im_p != null and im_c.get_data() != im_p.get_data(), "portraits_distinct_between_residents")
+	rail.invalidate_portraits("clover")
+	_check(rail.get_resident_portrait("clover") == p_clover and rail.get_resident_portrait("starter_uchi") == p_partner, "unchanged_heads_reuse_textures_after_recipe_refresh")
+	var head_book := VoxelBridge.book_from_recipe(IsleOnboardingScript.get_preset_base_recipe("clover"), "clover")
+	var previous_inputs := IsleResidentRailScript._head_inputs(head_book)
+	head_book.settings["shoes"] = 99
+	_check(previous_inputs == IsleResidentRailScript._head_inputs(head_book), "shoes_do_not_change_head")
+	(head_book.images["face"] as Image).fill(Color("f6b495"))
+	_check(previous_inputs != IsleResidentRailScript._head_inputs(head_book), "in_place_face_paint_invalidates_head")
+	head_book = VoxelBridge.book_from_recipe(IsleOnboardingScript.get_preset_base_recipe("clover"), "clover")
+	head_book.settings["hat"] = 1 + int(head_book.settings.get("hat", 0))
+	_check(previous_inputs != IsleResidentRailScript._head_inputs(head_book), "new_hat_shape_invalidates_head")
 
 	# 2. Interaction Flow: single-click direct dispatch + 2-option popover + zero click-through!
 	# Ensure nobody has explicit hold initially

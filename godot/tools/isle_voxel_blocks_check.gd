@@ -582,6 +582,13 @@ func _run() -> void:
 	# 7. Phase 2: Walkable 3D Voxel Surfaces (Water Bridges, Cliff Stairs,
 	#    +1.00m Terraces, Tabletop/Pillar-Top Surface Placement & Anti-Float)
 	# --------------------------------------------------------------------------
+	# The next patch may overlap the pavilion. Clear the table and tea set together
+	# before the ground-only cleanup can remove their host.
+	var table_pid := String(tbl_place.get("entry", {}).get("id", ""))
+	var tea_pid := String(tea_place.get("entry", {}).get("id", ""))
+	var stowed_table := kernel.trees.pickup_placed_furniture(table_pid, tm, kernel.pockets, kernel.db, kernel.home)
+	_assert(stowed_table.get("ok", false) and not tm.placements.has(table_pid) and not tm.placements.has(tea_pid) and not tm.surface_children.has(table_pid),
+		"Phase 2: Stowing the pavilion table clears its tea set and surface index before patch reuse")
 	var p2 := _prepare_open_grass_block(tm, 16, 12, 1)
 	if p2.x < 0:
 		# Fallback: clear a fresh 16x12 flat L1 grass arena on the far side of blk

@@ -1033,6 +1033,255 @@ func _run() -> void:
 		{"active": _k.island_tourists.get_active_count(), "departed": _k.island_tourists.total_departed_count}
 	)
 
+	# =========================================================================
+	# [5/5] Cross-System Seam Regressions (Table Pins, Undo, Escrow, Multi-Home Overflow)
+	# =========================================================================
+	print("[5/5] Cross-System Seam Regressions")
+	const OutdoorHistoryScript = preload("res://scripts/isle/activities/isle_outdoor_history.gd")
+	const DayRolloverScript = preload("res://scripts/isle/world/isle_day_rollover.gd")
+
+	# 5A-1: Indoor host table move & stow after tabletop item sold out (pin moves with table, clears on stow)
+	var diner_h: IsleHomeScript = _k.homes.get_home(venue_diner_hid)
+	var tbl_uid := ""
+	if diner_h != null and diner_h.rooms.has("main"):
+		for rit_v in ((diner_h.rooms["main"] as Dictionary).get("items", []) as Array):
+			if rit_v is Dictionary and String((rit_v as Dictionary).get("id", "")) == "furn_dining_table":
+				tbl_uid = String((rit_v as Dictionary).get("uid", ""))
+				break
+	if not tbl_uid.is_empty():
+		var tbl_it0: Dictionary = diner_h.find_room_item("main", tbl_uid)
+		var tx0 := int(tbl_it0.get("x2", 8))
+		var tz0 := int(tbl_it0.get("z2", 8))
+		# Inject a sold-out pin hosted on tbl_uid (tabletop is currently empty or sold out)
+		IslePlayerCommerceScript._append_sold_out_pin(_k.tile_map, {
+			"pin_id": "pin_in_tbl_test",
+			"scope": "indoor",
+			"home_id": venue_diner_hid,
+			"room_id": "main",
+			"x2": tx0,
+			"z2": tz0,
+			"rot": 0,
+			"host_uid": tbl_uid,
+			"item_id": "fruit_apple",
+			"variant": "",
+			"dish_dna": "",
+			"price": 120,
+			"seller_cid": cid3,
+		})
+		# Remove any live surface children on tbl_uid first so stow tests pure empty-table with sold-out pin
+		var r_main_items: Array = (diner_h.rooms["main"] as Dictionary).get("items", []) as Array
+		var t_idx := diner_h._find_room_item_index(r_main_items, tbl_uid)
+		var s_idxs := IsleHomeScript.surface_indices(r_main_items, t_idx, _k.db)
+		s_idxs.sort()
+		for s_ri in range(s_idxs.size() - 1, -1, -1):
+			r_main_items.remove_at(s_idxs[s_ri])
+		(diner_h.rooms["main"] as Dictionary)["items"] = r_main_items
+
+		var mv_dx := 0
+		var mv_dz := 0
+		var mv_tbl: Dictionary = {"ok": false}
+		for cand_off in [Vector2i(0, 4), Vector2i(0, -4), Vector2i(4, 0), Vector2i(-4, 0), Vector2i(4, 4), Vector2i(-4, -4)]:
+			var try_mv := diner_h.apply_interior_op({"kind": "move", "room_id": "main", "uid": tbl_uid, "x2": tx0 + cand_off.x, "z2": tz0 + cand_off.y, "rot": 0}, pk4, _k.db, Vector2i(99999, 99999), _k.tile_map)
+			if bool(try_mv.get("ok", false)):
+				mv_tbl = try_mv
+				mv_dx = cand_off.x
+				mv_dz = cand_off.y
+				break
+		_assert(bool(mv_tbl.get("ok", false)), "Moved indoor host table with sold-out pin", mv_tbl)
+		var pins_after_mv := IslePlayerCommerceScript.get_sold_out_pins(_k.tile_map, "indoor", venue_diner_hid)
+		var moved_pin_x2 := -999
+		var moved_pin_z2 := -999
+		for pmv in pins_after_mv:
+			if String(pmv.get("pin_id", "")) == "pin_in_tbl_test":
+				moved_pin_x2 = int(pmv.get("x2", -999))
+				moved_pin_z2 = int(pmv.get("z2", -999))
+		_assert(moved_pin_x2 == tx0 + mv_dx and moved_pin_z2 == tz0 + mv_dz, "Indoor sold-out pin relocated alongside moved host table", [moved_pin_x2, moved_pin_z2])
+
+		var st_tbl := diner_h.apply_interior_op({"kind": "stow", "room_id": "main", "uid": tbl_uid}, pk4, _k.db, Vector2i(99999, 99999), _k.tile_map)
+		_assert(bool(st_tbl.get("ok", false)), "Stowed indoor host table after tabletop item sold out", st_tbl)
+		var pins_after_st := IslePlayerCommerceScript.get_sold_out_pins(_k.tile_map, "indoor", venue_diner_hid)
+		var orphan_in_found := false
+		for pst in pins_after_st:
+			if String(pst.get("pin_id", "")) == "pin_in_tbl_test":
+				orphan_in_found = true
+		_assert(not orphan_in_found, "Stowing indoor host table clears sold-out pin on empty tabletop")
+
+	# 5A-2: Outdoor host stall stow clears sold-out pin & OutdoorHistory Undo/Redo restores commerce_v1
+	if _k.tile_map.placements.has(stall_pid):
+		# Clear live children on stall_pid so only a sold_out_pin hosted on stall_pid remains
+		for ch_st in (_k.trees.Layout.children(_k.tile_map, stall_pid) as Array):
+			if ch_st is Dictionary:
+				_k.tile_map.remove_placement(String((ch_st as Dictionary).get("id", "")))
+		var st_pd_cur := _k.tile_map.placements[stall_pid] as Dictionary
+		IslePlayerCommerceScript._append_sold_out_pin(_k.tile_map, {
+			"pin_id": "pin_out_stall_test",
+			"scope": "outdoor",
+			"cx": int(st_pd_cur.get("cx", 0)),
+			"cz": int(st_pd_cur.get("cz", 0)),
+			"rot": 0,
+			"host_pid": stall_pid,
+			"surface_slot": 0,
+			"local_offset": [0.0, 1.0, 0.0],
+			"item_id": "fruit_apple",
+			"variant": "",
+			"dish_dna": "",
+			"price": 150,
+			"seller_cid": cid4,
+		})
+		var pk_hero: IslePockets = _k.get_resident_pockets("clover")
+		for psi in range(pk_hero.slots.size()):
+			var psd: Dictionary = pk_hero.get_slot(psi)
+			if not psd.is_empty():
+				pk_hero.remove_slot(psi, maxi(1, int(psd.get("qty", 1))))
+		var hist_before: Dictionary = OutdoorHistoryScript.capture(_k.tile_map, pk_hero, hero_home)
+		var stow_st_r: Dictionary = _k.trees.pickup_placed_furniture(stall_pid, _k.tile_map, pk_hero, _k.db, hero_home)
+		_assert(bool(stow_st_r.get("ok", false)), "Stowed outdoor host stall with empty tabletop & sold-out pin", stow_st_r)
+		var hist_rec := OutdoorHistoryScript.delta(hist_before, OutdoorHistoryScript.capture(_k.tile_map, pk_hero, hero_home))
+		var out_pins_stowed := IslePlayerCommerceScript.get_sold_out_pins(_k.tile_map, "outdoor", "")
+		var found_out_pin := false
+		for op_s in out_pins_stowed:
+			if String(op_s.get("pin_id", "")) == "pin_out_stall_test":
+				found_out_pin = true
+		_assert(not found_out_pin, "Stowing outdoor host stall clears hosted sold-out pin")
+
+		var undo_r := OutdoorHistoryScript.replay(hist_rec, false, _k.tile_map, pk_hero, hero_home, [], _k.autonomy)
+		_assert(bool(undo_r.get("ok", false)), "OutdoorHistory Undo succeeded after stowing stall", undo_r)
+		var out_pins_undone := IslePlayerCommerceScript.get_sold_out_pins(_k.tile_map, "outdoor", "")
+		var restored_out_pin := false
+		for op_u in out_pins_undone:
+			if String(op_u.get("pin_id", "")) == "pin_out_stall_test":
+				restored_out_pin = true
+		_assert(restored_out_pin and _k.tile_map.placements.has(stall_pid), "OutdoorHistory Undo restores both stall placement and sold-out pin in commerce_v1")
+
+	# 5B: Renovation escrow strips stale sale tags & prunes removed-room sold-out pins
+	if diner_h != null and diner_h.renovation != null:
+		diner_h.renovation._pack_to_escrow({}, {
+			"id": "furn_wood_chair",
+			"uid": "rf_esc_test",
+			"variant": "",
+			"durability": 0,
+			"meta": {"sale": {"price": 300, "seller_cid": cid3, "pinned": false, "mode": "consumable"}},
+		}, "left", "room_removed")
+		var esc_last: Dictionary = diner_h.renovation.temp_escrow_items.back() as Dictionary
+		var esc_meta: Dictionary = esc_last.get("meta", {}) as Dictionary
+		_assert(not esc_meta.has("sale"), "Renovation _pack_to_escrow strips stale sale price tag metadata", esc_meta)
+		IslePlayerCommerceScript._append_sold_out_pin(_k.tile_map, {
+			"pin_id": "pin_removed_room",
+			"scope": "indoor",
+			"home_id": venue_diner_hid,
+			"room_id": "upstairs",
+			"x2": 4,
+			"z2": 4,
+			"rot": 0,
+			"host_uid": "",
+			"item_id": "fruit_apple",
+			"variant": "",
+			"dish_dna": "",
+			"price": 100,
+			"seller_cid": cid3,
+		})
+		IslePlayerCommerceScript.prune_invalid_indoor_pins_for_home(_k.tile_map, venue_diner_hid, diner_h, _k.db)
+		var pruned_ok := true
+		for p_pr in IslePlayerCommerceScript.get_sold_out_pins(_k.tile_map, "indoor", venue_diner_hid):
+			if String(p_pr.get("pin_id", "")) == "pin_removed_room":
+				pruned_ok = false
+		_assert(pruned_ok, "prune_invalid_indoor_pins_for_home removes pins in deleted/locked rooms")
+
+	# 5C: Secondary home migration_overflow mails back on M3 bootstrap / day rollover
+	var sec_home: IsleHomeScript = _k.homes.get_home(home2_id)
+	if sec_home != null:
+		sec_home.migration_overflow.append({
+			"id": "furn_wood_chair",
+			"qty": 1,
+			"variant": "",
+			"meta": {"deposited_by": cid3},
+			"durability": -1,
+		})
+		var m3_b: Dictionary = _k._m3_bundle()
+		var pend_tasks := DayRolloverScript.pending_m3_bootstrap(m3_b)
+		_assert(pend_tasks.has("migration_overflow"), "pending_m3_bootstrap detects migration_overflow on secondary player home", pend_tasks)
+		DayRolloverScript.ensure_m3_bootstrap(_k.clock, _k.db, _k.session.world_seed, m3_b, _k.tile_map)
+		var latest_mail: Dictionary = _k.mailbox.letters[0] as Dictionary if not _k.mailbox.letters.is_empty() else {}
+		var att_mail: Dictionary = latest_mail.get("attachment", {}) as Dictionary
+		var att_meta: Dictionary = att_mail.get("meta", {}) as Dictionary if (att_mail.get("meta") is Dictionary) else {}
+		_assert(
+			sec_home.migration_overflow.is_empty() and String(att_mail.get("item_id", "")) == "furn_wood_chair" and not att_meta.has("deposited_by"),
+			"Secondary home migration_overflow drained to mailbox with internal deposited_by stripped",
+			latest_mail
+		)
+
+	# 5D: Stall manager _execute_tend_outdoor_stall never crafts missing pin stock for unrelated far pins
+	IslePlayerCommerceScript._append_sold_out_pin(_k.tile_map, {
+		"pin_id": "pin_far_unrelated",
+		"scope": "outdoor",
+		"cx": 16,
+		"cz": 16,
+		"rot": 0,
+		"host_pid": "",
+		"surface_slot": -1,
+		"item_id": "furn_wood_signpost",
+		"variant": "",
+		"dish_dna": "",
+		"price": 500,
+		"seller_cid": "clover",
+	})
+	if not _k.diy.learned_recipes.has("diy_wood_signpost"):
+		_k.diy.learned_recipes.append("diy_wood_signpost")
+	hero_home._append_or_merge_storage("mat_wood", 20, -1, "", {}, _k.db)
+	var sign_stock_before := IslePlayerCommerceScript.count_shared_sellable_stock(_k.homes, "furn_wood_signpost", "", "", false)
+	_k.personal_life._execute_tend_outdoor_stall(_k, cid4, stall_pid, true)
+	var sign_stock_after := IslePlayerCommerceScript.count_shared_sellable_stock(_k.homes, "furn_wood_signpost", "", "", false)
+	_assert(sign_stock_after == sign_stock_before, "Stall manager ignores unrelated far sold_out_pins during stock preparation", [sign_stock_before, sign_stock_after])
+
+	# 5E: Opus P1 — Other manager's stall pins NEVER pollute orphan_pins or starve cid4's own stall
+	IslePlayerCommerceScript._remove_sold_out_pin_by_id(_k.tile_map, "pin_far_unrelated")
+	var other_stall_pid := "p45_other_mgr_stall"
+	var st_pd_ref: Dictionary = _k.tile_map.placements[stall_pid] as Dictionary
+	var other_cx := clampi(int(st_pd_ref.get("cx", 40)) + 10, 12, IsleTileMapScript.WIDTH - 12)
+	var other_cz := clampi(int(st_pd_ref.get("cz", 40)), 12, IsleTileMapScript.HEIGHT - 12)
+	_k.tile_map.add_placement({
+		"id": other_stall_pid,
+		"kind": "furniture",
+		"item_id": "furn_wood_signpost",
+		"cx": other_cx,
+		"cz": other_cz,
+		"w": 1,
+		"h": 1,
+		"rot": 0,
+		"blocking": true,
+		"meta": {"stall": {"name": "麦麦花摊", "manager_cid": "clover", "sign_design_id": ""}},
+	})
+	for oi in range(3):
+		IslePlayerCommerceScript._append_sold_out_pin(_k.tile_map, {
+			"pin_id": "pin_other_mgr_%d" % oi,
+			"scope": "outdoor",
+			"cx": other_cx,
+			"cz": other_cz + 1,
+			"rot": 0,
+			"host_pid": "",
+			"surface_slot": -1,
+			"item_id": "fruit_apple",
+			"variant": "",
+			"dish_dna": "",
+			"price": 180,
+			"seller_cid": "clover",
+		})
+	# Ensure cid4 has '经营' duty and shared storage has apples to restock cid4's own stall (`pin_out_stall_test`)
+	var st4_comm: IsleResidentState = _k.residents.get_resident(cid4)
+	st4_comm.duties = ["经营"]
+	hero_home._append_or_merge_storage("fruit_apple", 4, -1, "", {}, _k.db)
+	_k.personal_life._manager_tend_cd.erase(cid4)
+	var duty_comm_r: Dictionary = _k.personal_life._run_duty_commerce(_k, cid4, true)
+	var own_pin_left := false
+	for p_chk in IslePlayerCommerceScript.get_sold_out_pins(_k.tile_map, "outdoor", ""):
+		if String(p_chk.get("pin_id", "")) == "pin_out_stall_test":
+			own_pin_left = true
+	_assert(
+		bool(duty_comm_r.get("ok", false)) and not own_pin_left,
+		"Opus P1: Other manager's stall pins never masquerade as orphan pins or starve cid4's own stall",
+		duty_comm_r
+	)
+
 	await _shutdown_kernel()
 	_remove_dir_recursive(_tmp_root)
 

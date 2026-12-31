@@ -1307,6 +1307,29 @@ class TestMcpStandbyTools(unittest.TestCase):
             cli.drain_events = orig_drain  # type: ignore[method-assign]
             self.assertFalse(res_cancel["ok"])
             self.assertEqual(res_cancel["reason"], "cancelled")
+            self.assertEqual(res_cancel["cursor"], start_cursor)
+            self.assertEqual(cli.event_cursor, start_cursor)
+
+            # Case 1b: cancel_event is triggered AFTER final observe() returns inside _finalize -> cursor MUST NOT advance
+            cancel_in_obs = threading.Event()
+            orig_obs_cancel = cli.observe
+
+            def _observe_then_cancel(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+                out_obs = orig_obs_cancel(*args, **kwargs)
+                cancel_in_obs.set()
+                return out_obs
+
+            cli.observe = _observe_then_cancel  # type: ignore[method-assign]
+            res_cancel_obs = cli.wait_interaction(
+                timeout_s=2.0,
+                token=token,
+                char_id="clover",
+                cancel_event=cancel_in_obs,
+            )
+            cli.observe = orig_obs_cancel  # type: ignore[method-assign]
+            self.assertFalse(res_cancel_obs["ok"])
+            self.assertEqual(res_cancel_obs["reason"], "cancelled")
+            self.assertEqual(res_cancel_obs["cursor"], start_cursor)
             self.assertEqual(cli.event_cursor, start_cursor)
 
             # Case 2: finalize observe fails transiently (e.g. busy) -> cursor MUST NOT advance

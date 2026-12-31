@@ -449,9 +449,7 @@ func _reanchor_room_wall_items(rid: String, out_items: Array, db_ref: IsleConten
 				it["x2"] = int(re["x2"])
 				it["z2"] = int(re["z2"])
 			else:
-				var evac_meta: Dictionary = _packed_meta(room_d, it) if not room_d.is_empty() else (
-					(it.get("meta", {}) as Dictionary).duplicate(true) if it.get("meta") is Dictionary else {}
-				)
+				var evac_meta: Dictionary = _packed_meta(room_d, it)
 				var evac := {
 					"id": iid,
 					"qty": 1,
@@ -1368,6 +1366,26 @@ func apply_interior_op(
 			carried_uids.append(String(cp["uid"]))
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
+		if tile_map != null:
+			var comm_mv := load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
+			var eff_hid_mv := bound_home_id.strip_edges() if not bound_home_id.strip_edges().is_empty() else "home_clover"
+			if comm_mv != null:
+				comm_mv.call(
+					"relocate_pins_for_indoor_host",
+					tile_map,
+					eff_hid_mv,
+					room_id,
+					uid,
+					iid,
+					old_x2,
+					old_z2,
+					old_rot,
+					nx2,
+					nz2,
+					nrot,
+					mask_info,
+					db
+				)
 		return {"ok": true, "moved": cur, "rot": nrot, "carried_uids": carried_uids}
 
 	if kind == "stow":
@@ -1475,6 +1493,12 @@ func apply_interior_op(
 			r_items.remove_at(remove_indices[ri])
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
+		if tile_map != null:
+			var comm_st := load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
+			var eff_hid_st := bound_home_id.strip_edges() if not bound_home_id.strip_edges().is_empty() else "home_clover"
+			if comm_st != null:
+				for pe_c in plan_entries:
+					comm_st.call("clear_pins_for_indoor_item_or_host", tile_map, eff_hid_st, room_id, pe_c, db)
 		return {"ok": true, "item_id": iid, "dest": dest, "variant": var_s, "stowed_surface": stowed_surface}
 
 	return {"ok": false, "reason": "unknown_interior_op"}
@@ -1505,7 +1529,7 @@ func place_furniture_in_room(room_id: String, slot_idx: int, gx: int, gz: int, p
 	return apply_interior_op({"kind": "place", "room_id": room_id, "source": "pocket", "source_idx": slot_idx, "x2": x2, "z2": z2, "rot": 0}, pockets, db, Vector2i(99999, 99999), null, nook_miles)
 
 
-func rotate_room_furniture(room_id: String, furn_uid: String, db: IsleContentDBScript = null) -> Dictionary:
+func rotate_room_furniture(room_id: String, furn_uid: String, db: IsleContentDBScript = null, tile_map: IsleTileMapScript = null) -> Dictionary:
 	if not rooms.has(room_id):
 		return {"ok": false, "reason": "room_locked"}
 	var room_d := rooms[room_id] as Dictionary
@@ -1515,7 +1539,7 @@ func rotate_room_furniture(room_id: String, furn_uid: String, db: IsleContentDBS
 		return {"ok": false, "reason": "not_found"}
 	var cur := r_items[idx] as Dictionary
 	var next_rot := posmod(int(cur.get("rot", 0)) + 90, 360)
-	return apply_interior_op({"kind": "move", "room_id": room_id, "uid": furn_uid, "x2": int(cur.get("x2", 0)), "z2": int(cur.get("z2", 0)), "rot": next_rot}, null, db)
+	return apply_interior_op({"kind": "move", "room_id": room_id, "uid": furn_uid, "x2": int(cur.get("x2", 0)), "z2": int(cur.get("z2", 0)), "rot": next_rot}, null, db, Vector2i(99999, 99999), tile_map)
 
 
 func stow_room_furniture(room_id: String, furn_uid: String, pockets: IslePocketsScript, db: IsleContentDBScript = null) -> Dictionary:

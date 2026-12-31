@@ -141,4 +141,12 @@ static func stow(tm, pk, home, db, entry: Dictionary) -> Dictionary:
 			return {"ok": false, "reason": "stow_denied", "label": reason}
 	for p in group:
 		tm.remove_placement(p.id)
+	var comm_sc := load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
+	if comm_sc != null and tm != null:
+		for p_v in group:
+			if p_v is Dictionary:
+				var pd := p_v as Dictionary
+				var pmd: Dictionary = pd.get("meta", {}) as Dictionary if (pd.get("meta") is Dictionary) else {}
+				comm_sc.call("clear_pins_at_outdoor_spot", tm, int(pd.get("cx", 0)), int(pd.get("cz", 0)), String(pmd.get("host_pid", "")), int(pmd.get("surface_slot", -1)))
+				comm_sc.call("clear_pins_for_outdoor_host", tm, String(pd.get("id", "")))
 	return {"ok": true}

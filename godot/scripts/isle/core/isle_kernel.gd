@@ -3940,7 +3940,7 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 						for bi_k in (bi_d as Dictionary).keys():
 							var bks := String(bi_k)
 							ren_deliv_items[bks] = int(ren_deliv_items.get(bks, 0)) + int((bi_d as Dictionary)[bi_k])
-				var deliv_res := ro_h.renovation.check_and_deliver_construction(ro_h, tile_map, onboarding, db, clock, mailbox)
+				var deliv_res := ro_h.renovation.check_and_deliver_construction(ro_h, tile_map, onboarding, db, clock, mailbox, null, homes)
 				if bool(deliv_res.get("delivered", false)):
 					if ro_hid == IsleHomesStoreScript.HERO_HOME_ID and ro_h.stage >= 1 and onboarding != null and onboarding.phone_unlocked and island_eval != null:
 						island_eval.island_designer_unlocked = true
@@ -16486,6 +16486,7 @@ func _find_adjacent_glow_hole(pc: Vector2i, fdir: Vector2i) -> String:
 func _m3_bundle() -> Dictionary:
 	return {
 		"home": home,
+		"homes": homes,
 		"shop": shop,
 		"nook_stop": nook_stop,
 		"mailbox": mailbox,
@@ -17715,7 +17716,7 @@ func _on_interior_op(op: Dictionary) -> void:
 		if bool(r_in.get("ok", false)) and kind == "place":
 			sync_decor_placed_peak()
 		if bool(r_in.get("ok", false)) and kind == "stow" and not pre_stow_item.is_empty():
-			IslePlayerCommerceScript.clear_pins_at_indoor_spot(tile_map, active_hid, target_rid, int(pre_stow_item.get("x2", -999)), int(pre_stow_item.get("z2", -999)))
+			IslePlayerCommerceScript.clear_pins_for_indoor_item_or_host(tile_map, active_hid, target_rid, pre_stow_item, db)
 		if bool(r_in.get("ok", false)) and kind == "stow" and active_hid == IsleHomesStoreScript.HERO_HOME_ID and concert != null and not concert.active_indoor_song_id.is_empty():
 			if not _house_has_any_jukebox():
 				concert.set_active_indoor_song("")
@@ -30085,7 +30086,9 @@ func _locate_tabletop_box_entities(box_id: String, actor_cid: String = "") -> Di
 	var out := {
 		"pocket_slots": [] as Array[int],
 		"storage_indices": [] as Array[int],
+		"storage_refs": [] as Array[Dictionary],
 		"overflow_indices": [] as Array[int],
+		"overflow_refs": [] as Array[Dictionary],
 		"placed_outdoor_count": 0,
 		"placed_indoor_count": 0,
 		"escrow_count": 0,
@@ -30103,9 +30106,17 @@ func _locate_tabletop_box_entities(box_id: String, actor_cid: String = "") -> Di
 			var m_d: Dictionary = sd.get("meta", {}) as Dictionary if sd.get("meta") is Dictionary else {}
 			if iid_s == expected_iid or _resolve_tabletop_box_id_from_placement(iid_s, m_d) == clean_id:
 				(out["pocket_slots"] as Array[int]).append(si)
-	if h_loc != null:
-		if h_loc.get("storage_items") is Array:
-			var st_arr: Array = h_loc.get("storage_items") as Array
+	var all_p_homes := IsleHomesteadStorageScript.collect_player_homes(homes, h_loc)
+	if h_loc != null and all_p_homes.has(h_loc):
+		all_p_homes.erase(h_loc)
+		all_p_homes.push_front(h_loc)
+	for ph_v in all_p_homes:
+		var ph := ph_v as IsleHomeScript
+		if ph == null:
+			continue
+		var ph_id := ph.bound_home_id if not ph.bound_home_id.is_empty() else IsleHomesStoreScript.HERO_HOME_ID
+		if ph.get("storage_items") is Array:
+			var st_arr: Array = ph.get("storage_items") as Array
 			for idx in range(st_arr.size()):
 				if not (st_arr[idx] is Dictionary):
 					continue
@@ -30113,9 +30124,11 @@ func _locate_tabletop_box_entities(box_id: String, actor_cid: String = "") -> Di
 				var iid_st := String(std.get("id", ""))
 				var m_st: Dictionary = std.get("meta", {}) as Dictionary if std.get("meta") is Dictionary else {}
 				if iid_st == expected_iid or _resolve_tabletop_box_id_from_placement(iid_st, m_st) == clean_id:
-					(out["storage_indices"] as Array[int]).append(idx)
-		if h_loc.get("migration_overflow") is Array:
-			var mo_arr: Array = h_loc.get("migration_overflow") as Array
+					if ph == h_loc:
+						(out["storage_indices"] as Array[int]).append(idx)
+					(out["storage_refs"] as Array[Dictionary]).append({"home": ph, "home_id": ph_id, "idx": idx})
+		if ph.get("migration_overflow") is Array:
+			var mo_arr: Array = ph.get("migration_overflow") as Array
 			for idx2 in range(mo_arr.size()):
 				if not (mo_arr[idx2] is Dictionary):
 					continue
@@ -30123,9 +30136,11 @@ func _locate_tabletop_box_entities(box_id: String, actor_cid: String = "") -> Di
 				var iid_mo := String(mod.get("id", ""))
 				var m_mo: Dictionary = mod.get("meta", {}) as Dictionary if mod.get("meta") is Dictionary else {}
 				if iid_mo == expected_iid or _resolve_tabletop_box_id_from_placement(iid_mo, m_mo) == clean_id:
-					(out["overflow_indices"] as Array[int]).append(idx2)
-		if h_loc.get("rooms") is Dictionary:
-			var rooms_d := h_loc.get("rooms") as Dictionary
+					if ph == h_loc:
+						(out["overflow_indices"] as Array[int]).append(idx2)
+					(out["overflow_refs"] as Array[Dictionary]).append({"home": ph, "home_id": ph_id, "idx": idx2})
+		if ph.get("rooms") is Dictionary:
+			var rooms_d := ph.get("rooms") as Dictionary
 			for rk in rooms_d.keys():
 				var rv: Variant = rooms_d[rk]
 				if rv is Dictionary and (rv as Dictionary).get("items") is Array:
@@ -30159,8 +30174,8 @@ func _locate_tabletop_box_entities(box_id: String, actor_cid: String = "") -> Di
 				if eid_i == expected_iid or _resolve_tabletop_box_id_from_placement(eid_i, em) == clean_id:
 					out["escrow_count"] = int(out["escrow_count"]) + 1
 	out["total_count"] = (out["pocket_slots"] as Array[int]).size() \
-		+ (out["storage_indices"] as Array[int]).size() \
-		+ (out["overflow_indices"] as Array[int]).size() \
+		+ (out["storage_refs"] as Array[Dictionary]).size() \
+		+ (out["overflow_refs"] as Array[Dictionary]).size() \
 		+ int(out["placed_outdoor_count"]) \
 		+ int(out["placed_indoor_count"]) \
 		+ int(out["escrow_count"])
@@ -30186,10 +30201,12 @@ func check_tabletop_box_take_pocket(box_id: String, actor_cid: String = "") -> D
 	var loc := _locate_tabletop_box_entities(box_id, eff_cid)
 	if not (loc["pocket_slots"] as Array[int]).is_empty():
 		return {"can_take": false, "mode": "already_in_pocket", "reason": "already_in_pocket", "label": "已在口袋", "toast": "该桌游盒已在口袋中"}
-	if not (loc["storage_indices"] as Array[int]).is_empty():
-		return {"can_take": true, "mode": "withdraw_storage", "storage_idx": (loc["storage_indices"] as Array[int])[0], "reason": "", "label": "从仓取出", "toast": ""}
-	if not (loc["overflow_indices"] as Array[int]).is_empty():
-		return {"can_take": true, "mode": "withdraw_overflow", "overflow_idx": (loc["overflow_indices"] as Array[int])[0], "reason": "", "label": "取回原件", "toast": ""}
+	if not (loc["storage_refs"] as Array[Dictionary]).is_empty():
+		var sref0 := (loc["storage_refs"] as Array[Dictionary])[0]
+		return {"can_take": true, "mode": "withdraw_storage", "storage_idx": int(sref0["idx"]), "target_home": sref0["home"], "reason": "", "label": "从仓取出", "toast": ""}
+	if not (loc["overflow_refs"] as Array[Dictionary]).is_empty():
+		var oref0 := (loc["overflow_refs"] as Array[Dictionary])[0]
+		return {"can_take": true, "mode": "withdraw_overflow", "overflow_idx": int(oref0["idx"]), "target_home": oref0["home"], "reason": "", "label": "取回原件", "toast": ""}
 
 	var lic := String(meta.get("license", "play_only"))
 	var ownership := String(meta.get("ownership", ""))
@@ -30239,10 +30256,13 @@ func grant_tabletop_box_to_pocket(box_id: String, actor_cid: String = "") -> Dic
 		return {"ok": false, "reason": "runtime_item_failed", "toast": "无法准备桌游盒物品"}
 
 	# Mode 1: Move physical original from Home Storage -> Pockets (100% preserves harbor_gift & 0G!)
-	if mode == "withdraw_storage" and h_gr != null:
+	var eff_st_home: IsleHomeScript = chk.get("target_home", h_gr) as IsleHomeScript
+	if eff_st_home == null:
+		eff_st_home = h_gr
+	if mode == "withdraw_storage" and eff_st_home != null:
 		var st_idx := int(chk.get("storage_idx", -1))
 		var wd_op := func() -> Dictionary:
-			return h_gr.withdraw_to_pocket(st_idx, 1, pk_gr, db)
+			return eff_st_home.withdraw_to_pocket(st_idx, 1, pk_gr, db)
 		var wd_r: Dictionary = main_sess.commit_op(commit_actor, "withdraw_tabletop_box_pocket", wd_op) as Dictionary if main_sess != null else wd_op.call()
 		if bool(wd_r.get("ok", false)):
 			wd_r["toast"] = "已从家中储物取出桌游盒原件"
@@ -30252,16 +30272,17 @@ func grant_tabletop_box_to_pocket(box_id: String, actor_cid: String = "") -> Dic
 		return wd_r
 
 	# Mode 2: Move physical original from migration_overflow -> Pockets (100% preserves harbor_gift & 0G!)
-	if mode == "withdraw_overflow" and h_gr != null and h_gr.get("migration_overflow") is Array:
+	if mode == "withdraw_overflow" and eff_st_home != null and eff_st_home.get("migration_overflow") is Array:
 		var ov_idx := int(chk.get("overflow_idx", -1))
 		var ov_op := func() -> Dictionary:
-			var mo: Array = h_gr.get("migration_overflow") as Array
+			var mo: Array = eff_st_home.get("migration_overflow") as Array
 			if ov_idx < 0 or ov_idx >= mo.size() or not (mo[ov_idx] is Dictionary):
 				return {"ok": false, "reason": "overflow_missing"}
 			var entry := (mo[ov_idx] as Dictionary).duplicate(true)
 			var e_iid := String(entry.get("id", iid))
 			var e_var := String(entry.get("variant", ""))
-			var e_meta: Dictionary = (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
+			var raw_e_meta: Dictionary = (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
+			var e_meta := IslePocketsScript.strip_depositor_meta(raw_e_meta)
 			if not pk_gr.can_add(e_iid, 1, e_var, e_meta):
 				return {"ok": false, "reason": "pocket_full"}
 			var add_r := pk_gr.add_item(e_iid, 1, int(entry.get("durability", -1)), e_var, e_meta)

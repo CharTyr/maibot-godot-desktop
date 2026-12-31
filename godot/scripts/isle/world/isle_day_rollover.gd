@@ -13,6 +13,7 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 
 const MAX_WEEDS: int = 150
 const MAX_DAILY_BRANCHES: int = 15
@@ -22,6 +23,67 @@ const MAX_LAKE_FORAGE: int = 10
 const MAX_LAKE_FORAGE_RAIN: int = 13
 
 
+static func _collect_all_player_homes(m3: Dictionary) -> Array:
+	var out: Array = []
+	var seen: Dictionary = {}
+	var hs: Variant = m3.get("homes", null)
+	if hs != null and hs is Object and (hs as Object).has_method("list_player_home_ids") and (hs as Object).has_method("get_home"):
+		for hid_v in ((hs as Object).call("list_player_home_ids") as Array):
+			var h_obj: Variant = (hs as Object).call("get_home", String(hid_v))
+			if h_obj != null and is_instance_valid(h_obj):
+				var iid := (h_obj as Object).get_instance_id()
+				if not seen.has(iid):
+					seen[iid] = true
+					out.append(h_obj)
+	var m3_h: Variant = m3.get("home", null)
+	if m3_h != null and is_instance_valid(m3_h):
+		var hiid := (m3_h as Object).get_instance_id()
+		if not seen.has(hiid):
+			seen[hiid] = true
+			out.append(m3_h)
+	return out
+
+
+static func _has_any_migration_overflow(m3: Dictionary) -> bool:
+	for h_v in _collect_all_player_homes(m3):
+		var mo_v: Variant = h_v.get("migration_overflow")
+		if mo_v is Array and not (mo_v as Array).is_empty():
+			return true
+	return false
+
+
+static func _drain_all_migration_overflow(m3: Dictionary, db: IsleContentDBScript, cur_dk: int) -> int:
+	var mb: Variant = m3.get("mailbox", null)
+	if mb == null or db == null or not mb.has_method("deliver_letter"):
+		return 0
+	var sent := 0
+	for h_v in _collect_all_player_homes(m3):
+		var mo_v: Variant = h_v.get("migration_overflow")
+		if not (mo_v is Array) or (mo_v as Array).is_empty():
+			continue
+		var mo_arr := mo_v as Array
+		for item_v in mo_arr:
+			if not (item_v is Dictionary):
+				continue
+			var item := item_v as Dictionary
+			var iid := String(item.get("id", ""))
+			if iid.is_empty():
+				continue
+			var name := db.get_item_name(iid)
+			var raw_meta: Dictionary = item.get("meta", {}) as Dictionary if (item.get("meta") is Dictionary) else {}
+			var clean_meta := IslePocketsScript.strip_depositor_meta(raw_meta)
+			var attachment := {
+				"item_id": iid,
+				"qty": maxi(1, int(item.get("qty", 1))),
+				"variant": String(item.get("variant", "")),
+				"meta": clean_meta,
+			}
+			mb.call("deliver_letter", "服务处搬家队", "暂存家具「%s」已寄达" % name, "旧室迁居时有家具暂无法摆下，已为您稳妥装盒寄回信箱。", cur_dk, attachment)
+			sent += 1
+		mo_arr.clear()
+	return sent
+
+
 static func pending_m3_bootstrap(m3: Dictionary) -> Array[String]:
 	var tasks: Array[String] = []
 	var manager_only := m3.get("villagers") != null and bool(m3.villagers.manager_only)
@@ -29,7 +91,7 @@ static func pending_m3_bootstrap(m3: Dictionary) -> Array[String]:
 		tasks.append("shop")
 	if m3.get("nook_stop") != null and m3.nook_stop.daily_specials_day < 0:
 		tasks.append("nook_stop")
-	if m3.get("home") != null and m3.get("mailbox") != null and not m3.home.migration_overflow.is_empty():
+	if m3.get("mailbox") != null and _has_any_migration_overflow(m3):
 		tasks.append("migration_overflow")
 	return tasks
 
@@ -63,11 +125,7 @@ static func ensure_m3_bootstrap(
 		if int(m3_stop.get("orders_high_water_day_key")) < hw_stop:
 			m3_stop.set("orders_high_water_day_key", hw_stop)
 	if "migration_overflow" in tasks:
-		for item in m3_home.migration_overflow:
-			var name := db.get_item_name(item.id)
-			var attachment := {"item_id": item.id, "qty": int(item.qty), "variant": item.get("variant", ""), "meta": item.get("meta", {})}
-			m3_mailbox.deliver_letter("服务处搬家队", "暂存家具「%s」已寄达" % name, "旧室迁居时有家具暂无法摆下，已为您稳妥装盒寄回信箱。", cur_dk, attachment)
-		m3_home.migration_overflow.clear()
+		_drain_all_migration_overflow(m3, db, cur_dk)
 	return not tasks.is_empty()
 
 
@@ -475,6 +533,8 @@ static func apply_rollover_days(
 			"is_raining": IsleWeatherScript.is_precipitating(world_seed, deal_dk, clock.hemisphere),
 			"manager_only": is_mgr_only_ro,
 		})
+	if not rolled_back and (delta_days > 0 or not sim_days.is_empty()) and _has_any_migration_overflow(m3):
+		summary["migration_overflow_mailed"] = _drain_all_migration_overflow(m3, db, cur_dk)
 	if trees != null and trees.daily_secret_day < 0:
 		trees.roll_daily_tree_secrets(cur_dk, world_seed)
 	return summary

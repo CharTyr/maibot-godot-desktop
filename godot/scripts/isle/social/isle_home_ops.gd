@@ -831,7 +831,7 @@ func _indoor(req: Dictionary) -> Dictionary:
 		var before_pk := JSON.stringify(k.pockets.slots)
 		var before_st := JSON.stringify(k.home.storage_items)
 		op["prefer_pocket"] = true
-		res = k.home.apply_interior_op(op, pk, k.db)
+		res = k.home.apply_interior_op(op, pk, k.db, Vector2i(99999, 99999), k.tile_map)
 		if not res.ok:
 			return res
 		if JSON.stringify(k.pockets.slots) != before_pk or JSON.stringify(k.home.storage_items) != before_st:
@@ -844,7 +844,7 @@ func _indoor(req: Dictionary) -> Dictionary:
 		if take_back.is_empty() or take_back.size() > 6:
 			return {"ok":false,"reason":"take_back_unsafe"}
 	else:
-		res = k.home.rotate_room_furniture(rid,pid,k.db) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db)
+		res = k.home.rotate_room_furniture(rid,pid,k.db,k.tile_map) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db,Vector2i(99999, 99999),k.tile_map)
 		if not res.ok:
 			return res
 		if req.op == "place":

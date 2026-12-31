@@ -1397,6 +1397,9 @@ class MaiValleyResidentClient:
         elif not cur_stream_id and self._event_anchor_char_id == expected_cid:
             cur_stream_id = self.event_stream_id
 
+        saved_cursor = cur_cursor
+        saved_stream_id = cur_stream_id
+
         base_step = max(0.01, float(poll_interval_s))
         max_step = max(base_step, float(max_poll_interval_s))
         current_step = base_step
@@ -1446,15 +1449,24 @@ class MaiValleyResidentClient:
                     if re_err is not None:
                         re_err.setdefault("char_id", expected_cid)
                         re_err["released_lease"] = released_lease
-                        re_err["cursor"] = cur_cursor
-                        re_err["stream_id"] = cur_stream_id
+                        re_err["cursor"] = saved_cursor
+                        re_err["stream_id"] = saved_stream_id
                         return re_err
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "ok": False,
+                    "reason": "cancelled",
+                    "char_id": expected_cid,
+                    "released_lease": released_lease,
+                    "cursor": saved_cursor,
+                    "stream_id": saved_stream_id,
+                }
             if not isinstance(obs, dict) or not obs.get("ok"):
                 err_out = dict(obs) if isinstance(obs, dict) else {"ok": False, "reason": "observe_failed"}
                 err_out.setdefault("char_id", expected_cid)
                 err_out["released_lease"] = released_lease
-                err_out["cursor"] = cur_cursor
-                err_out["stream_id"] = cur_stream_id
+                err_out["cursor"] = saved_cursor
+                err_out["stream_id"] = saved_stream_id
                 return err_out
             ctx = extract_resident_context(obs, expected_cid)
             obs_sid, obs_cur = extract_context_cursor_state(obs)
@@ -1505,8 +1517,8 @@ class MaiValleyResidentClient:
                     "reason": "cancelled",
                     "char_id": expected_cid,
                     "released_lease": released_lease,
-                    "cursor": cur_cursor,
-                    "stream_id": cur_stream_id,
+                    "cursor": saved_cursor,
+                    "stream_id": saved_stream_id,
                 }
             try:
                 drained = self.drain_events(
@@ -1545,8 +1557,8 @@ class MaiValleyResidentClient:
                         "reason": "cancelled",
                         "char_id": expected_cid,
                         "released_lease": released_lease,
-                        "cursor": cur_cursor,
-                        "stream_id": cur_stream_id,
+                        "cursor": saved_cursor,
+                        "stream_id": saved_stream_id,
                     }
                 current_step = min(max_step, current_step * 1.5)
                 try:
@@ -1599,8 +1611,8 @@ class MaiValleyResidentClient:
                         "reason": "cancelled",
                         "char_id": expected_cid,
                         "released_lease": released_lease,
-                        "cursor": cur_cursor,
-                        "stream_id": cur_stream_id,
+                        "cursor": saved_cursor,
+                        "stream_id": saved_stream_id,
                     }
                 try:
                     return _finalize(events, drained.get("primary_event"), timed_out=False)
@@ -1610,8 +1622,8 @@ class MaiValleyResidentClient:
                         "reason": "connection_lost",
                         "char_id": expected_cid,
                         "released_lease": released_lease,
-                        "cursor": cur_cursor,
-                        "stream_id": cur_stream_id,
+                        "cursor": saved_cursor,
+                        "stream_id": saved_stream_id,
                     }
 
             left = deadline - time.monotonic()
@@ -1622,8 +1634,8 @@ class MaiValleyResidentClient:
                         "reason": "cancelled",
                         "char_id": expected_cid,
                         "released_lease": released_lease,
-                        "cursor": cur_cursor,
-                        "stream_id": cur_stream_id,
+                        "cursor": saved_cursor,
+                        "stream_id": saved_stream_id,
                     }
                 try:
                     return _finalize([], None, timed_out=True)
@@ -1633,8 +1645,8 @@ class MaiValleyResidentClient:
                         "reason": "connection_lost",
                         "char_id": expected_cid,
                         "released_lease": released_lease,
-                        "cursor": cur_cursor,
-                        "stream_id": cur_stream_id,
+                        "cursor": saved_cursor,
+                        "stream_id": saved_stream_id,
                     }
 
             if _sleep_cancelable(min(left, current_step)):
@@ -1643,8 +1655,8 @@ class MaiValleyResidentClient:
                     "reason": "cancelled",
                     "char_id": expected_cid,
                     "released_lease": released_lease,
-                    "cursor": cur_cursor,
-                    "stream_id": cur_stream_id,
+                    "cursor": saved_cursor,
+                    "stream_id": saved_stream_id,
                 }
             current_step = min(max_step, current_step * 1.5)
 

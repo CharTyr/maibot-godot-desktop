@@ -692,6 +692,7 @@ func pickup_placed_furniture(
 				String(sp_m.get("host_pid", "")),
 				int(sp_m.get("surface_slot", -1))
 			)
+			IslePlayerCommerceScript.clear_pins_for_outdoor_host(tm, String(sp_d.get("id", "")))
 	var cx := int(entry.get("cx", 0))
 	var cz := int(entry.get("cz", 0))
 	var w_t := maxi(1, int(entry.get("w", 1)))
@@ -784,6 +785,14 @@ func move_placed_furniture(
 		linked.cz = new_cell.y
 		linked.rot = posmod(int(linked.get("rot", 0)) + norm_rot - int(old_entry.get("rot", 0)), 360)
 		tm.add_placement(linked)
+	IslePlayerCommerceScript.relocate_pins_for_outdoor_host(
+		tm,
+		pid,
+		new_cell.x,
+		new_cell.y,
+		norm_rot - int(old_entry.get("rot", 0)),
+		not snap.is_empty()
+	)
 	var touched_acres := _collect_touched_acres(old_cx, old_cz, old_w, old_h)
 	for ac in _collect_touched_acres(new_cell.x, new_cell.y, w_t, h_t):
 		if not touched_acres.has(ac):

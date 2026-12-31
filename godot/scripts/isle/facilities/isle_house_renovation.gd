@@ -2093,6 +2093,10 @@ func check_and_deliver_construction(
 
 	# Reconcile rooms & evacuate displaced furniture into FREE temp_escrow_items (ZERO loss!)
 	var escrowed_now := _reconcile_rooms_and_escrow(home, tgt_bp, db)
+	if tile_map != null:
+		var comm_ren := load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
+		if comm_ren != null:
+			comm_ren.call("prune_invalid_indoor_pins_for_home", tile_map, hid, home, db)
 	var proj_title := String(active_project.get("title", "住宅改建工程"))
 	active_project = {}
 
@@ -2204,6 +2208,10 @@ func _reconcile_rooms_and_escrow(home: Variant, tgt_bp: Dictionary, db: IsleCont
 
 func _pack_to_escrow(room_d: Dictionary, item: Dictionary, from_room: String, reason: String) -> void:
 	var meta: Dictionary = (item.get("meta", {}) as Dictionary).duplicate(true) if item.get("meta") is Dictionary else {}
+	meta.erase("sale")
+	meta.erase("stall")
+	meta.erase("for_sale")
+	meta.erase("sale_price")
 	var uid := String(item.get("uid", ""))
 	if room_d.get("lamp_states") is Dictionary and (room_d["lamp_states"] as Dictionary).has(uid):
 		if not bool((room_d["lamp_states"] as Dictionary)[uid]):
@@ -2231,6 +2239,10 @@ func withdraw_escrow_item(idx: int, to_storage: bool, home: Variant, pockets: Is
 	var dur := int(entry.get("durability", 0))
 	var var_s := String(entry.get("variant", ""))
 	var meta := (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
+	meta.erase("sale")
+	meta.erase("stall")
+	meta.erase("for_sale")
+	meta.erase("sale_price")
 
 	var has_storage_cap := home != null and int(home.call("get_storage_capacity")) > 0
 	var dest := ""

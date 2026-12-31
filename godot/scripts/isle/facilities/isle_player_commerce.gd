@@ -676,6 +676,275 @@ static func clear_pins_at_outdoor_spot(tile_map: Variant, cx: int, cz: int, host
 	})
 
 
+static func clear_pins_for_outdoor_host(tile_map: Variant, host_pid: String) -> void:
+	var clean_host := host_pid.strip_edges()
+	if tile_map == null or clean_host.is_empty():
+		return
+	var cd := _get_commerce_landmark_readonly(tile_map)
+	if cd.is_empty() or not (cd.get("sold_out_pins") is Array):
+		return
+	var pins: Array = (cd["sold_out_pins"] as Array).duplicate(true)
+	var removed := false
+	for i in range(pins.size() - 1, -1, -1):
+		if not (pins[i] is Dictionary):
+			continue
+		var p := pins[i] as Dictionary
+		if String(p.get("scope", "")) == "outdoor" and String(p.get("host_pid", "")).strip_edges() == clean_host:
+			pins.remove_at(i)
+			removed = true
+	if removed:
+		var lm_cd := _ensure_commerce_landmark(tile_map)
+		lm_cd["sold_out_pins"] = pins
+		tile_map.landmarks[LANDMARK_KEY] = lm_cd
+		_prune_commerce_landmark(tile_map)
+
+
+static func relocate_pins_for_outdoor_host(
+	tile_map: Variant,
+	host_pid: String,
+	new_cx: int,
+	new_cz: int,
+	delta_rot: int = 0,
+	clear_instead: bool = false
+) -> void:
+	var clean_host := host_pid.strip_edges()
+	if tile_map == null or clean_host.is_empty():
+		return
+	if clear_instead or not IsleTileMapScript.in_bounds(new_cx, new_cz):
+		clear_pins_for_outdoor_host(tile_map, clean_host)
+		return
+	var cd := _get_commerce_landmark_readonly(tile_map)
+	if cd.is_empty() or not (cd.get("sold_out_pins") is Array):
+		return
+	var pins: Array = (cd["sold_out_pins"] as Array).duplicate(true)
+	var changed := false
+	for i in range(pins.size()):
+		if not (pins[i] is Dictionary):
+			continue
+		var p := (pins[i] as Dictionary).duplicate(true)
+		if String(p.get("scope", "")) == "outdoor" and String(p.get("host_pid", "")).strip_edges() == clean_host:
+			p["cx"] = new_cx
+			p["cz"] = new_cz
+			p["rot"] = posmod(int(p.get("rot", 0)) + delta_rot, 360)
+			pins[i] = p
+			changed = true
+	if changed:
+		var lm_cd := _ensure_commerce_landmark(tile_map)
+		lm_cd["sold_out_pins"] = pins
+		tile_map.landmarks[LANDMARK_KEY] = lm_cd
+		_prune_commerce_landmark(tile_map)
+
+
+static func clear_pins_for_indoor_item_or_host(
+	tile_map: Variant,
+	home_id: String,
+	room_id: String,
+	item: Dictionary,
+	db_v: Variant = null
+) -> void:
+	var clean_hid := home_id.strip_edges()
+	var clean_rid := room_id.strip_edges()
+	if tile_map == null or clean_hid.is_empty() or clean_rid.is_empty() or item.is_empty():
+		return
+	var cd := _get_commerce_landmark_readonly(tile_map)
+	if cd.is_empty() or not (cd.get("sold_out_pins") is Array):
+		return
+	var uid := String(item.get("uid", "")).strip_edges()
+	var iid := String(item.get("id", "")).strip_edges()
+	var ix2 := int(item.get("x2", -999))
+	var iz2 := int(item.get("z2", -999))
+	var irot := posmod(int(item.get("rot", 0)), 360)
+	var db: IsleContentDBScript = db_v as IsleContentDBScript if (db_v is IsleContentDBScript) else null
+	var has_host_rect := false
+	var host_rect := Rect2i()
+	if db != null and not iid.is_empty() and _is_indoor_display_host(iid, db):
+		var h_fp := IsleRoomLayoutScript.get_item_footprint(iid, db, irot)
+		host_rect = Rect2i(ix2, iz2, h_fp.x, h_fp.y)
+		has_host_rect = true
+
+	var pins: Array = (cd["sold_out_pins"] as Array).duplicate(true)
+	var removed := false
+	for i in range(pins.size() - 1, -1, -1):
+		if not (pins[i] is Dictionary):
+			continue
+		var p := pins[i] as Dictionary
+		if String(p.get("scope", "")) != "indoor":
+			continue
+		if String(p.get("home_id", "")) != clean_hid or String(p.get("room_id", "")) != clean_rid:
+			continue
+		var px2 := int(p.get("x2", -998))
+		var pz2 := int(p.get("z2", -998))
+		var p_huid := String(p.get("host_uid", "")).strip_edges()
+		var hit := (px2 == ix2 and pz2 == iz2) or (not uid.is_empty() and p_huid == uid)
+		if not hit and has_host_rect and db != null:
+			var piid := String(p.get("item_id", ""))
+			var prot := posmod(int(p.get("rot", 0)), 360)
+			var p_fp := IsleRoomLayoutScript.get_item_footprint(piid, db, prot) if db.has_item(piid) else Vector2i(2, 2)
+			hit = host_rect.intersects(Rect2i(px2, pz2, p_fp.x, p_fp.y))
+		if hit:
+			pins.remove_at(i)
+			removed = true
+	if removed:
+		var lm_cd := _ensure_commerce_landmark(tile_map)
+		lm_cd["sold_out_pins"] = pins
+		tile_map.landmarks[LANDMARK_KEY] = lm_cd
+		_prune_commerce_landmark(tile_map)
+
+
+static func relocate_pins_for_indoor_host(
+	tile_map: Variant,
+	home_id: String,
+	room_id: String,
+	host_uid: String,
+	host_iid: String,
+	old_x2: int,
+	old_z2: int,
+	old_rot: int,
+	nx2: int,
+	nz2: int,
+	nrot: int,
+	_mask_info: Dictionary,
+	db_v: Variant
+) -> void:
+	var clean_hid := home_id.strip_edges()
+	var clean_rid := room_id.strip_edges()
+	var clean_uid := host_uid.strip_edges()
+	if tile_map == null or clean_hid.is_empty() or clean_rid.is_empty() or clean_uid.is_empty() or not (db_v is IsleContentDBScript):
+		return
+	var db := db_v as IsleContentDBScript
+	if not _is_indoor_display_host(host_iid, db):
+		return
+	var cd := _get_commerce_landmark_readonly(tile_map)
+	if cd.is_empty() or not (cd.get("sold_out_pins") is Array):
+		return
+	var old_fp := IsleRoomLayoutScript.get_item_footprint(host_iid, db, old_rot)
+	var new_fp := IsleRoomLayoutScript.get_item_footprint(host_iid, db, nrot)
+	var old_rect := Rect2i(old_x2, old_z2, old_fp.x, old_fp.y)
+	var delta_rot := posmod(nrot - old_rot, 360)
+	var dx := nx2 - old_x2
+	var dz := nz2 - old_z2
+	var old_cx := float(old_x2) + float(old_fp.x) * 0.5
+	var old_cz := float(old_z2) + float(old_fp.y) * 0.5
+	var new_cx := float(nx2) + float(new_fp.x) * 0.5
+	var new_cz := float(nz2) + float(new_fp.y) * 0.5
+
+	var pins: Array = (cd["sold_out_pins"] as Array).duplicate(true)
+	var changed := false
+	for i in range(pins.size() - 1, -1, -1):
+		if not (pins[i] is Dictionary):
+			continue
+		var p := (pins[i] as Dictionary).duplicate(true)
+		if String(p.get("scope", "")) != "indoor":
+			continue
+		if String(p.get("home_id", "")) != clean_hid or String(p.get("room_id", "")) != clean_rid:
+			continue
+		var piid := String(p.get("item_id", ""))
+		var sx2 := int(p.get("x2", 0))
+		var sz2 := int(p.get("z2", 0))
+		var srot := posmod(int(p.get("rot", 0)), 360)
+		var sfp_old := IsleRoomLayoutScript.get_item_footprint(piid, db, srot) if db.has_item(piid) else Vector2i(2, 2)
+		var p_huid := String(p.get("host_uid", "")).strip_edges()
+		var matches_host := (p_huid == clean_uid) or (p_huid.is_empty() and old_rect.encloses(Rect2i(sx2, sz2, sfp_old.x, sfp_old.y)))
+		if not matches_host:
+			continue
+		var snrot := posmod(srot + delta_rot, 360)
+		var sfp_new := IsleRoomLayoutScript.get_item_footprint(piid, db, snrot) if db.has_item(piid) else Vector2i(2, 2)
+		var snx2 := sx2 + dx
+		var snz2 := sz2 + dz
+		if delta_rot != 0:
+			var rx := (float(sx2) + float(sfp_old.x) * 0.5) - old_cx
+			var rz := (float(sz2) + float(sfp_old.y) * 0.5) - old_cz
+			var rad := deg_to_rad(float(delta_rot))
+			var cs := cos(rad)
+			var sn := sin(rad)
+			var rrx := rx * cs + rz * sn
+			var rrz := -rx * sn + rz * cs
+			snx2 = clampi(int(roundf(new_cx + rrx - float(sfp_new.x) * 0.5)), nx2, nx2 + maxi(0, new_fp.x - sfp_new.x))
+			snz2 = clampi(int(roundf(new_cz + rrz - float(sfp_new.y) * 0.5)), nz2, nz2 + maxi(0, new_fp.y - sfp_new.y))
+		var new_host_rect := Rect2i(nx2, nz2, new_fp.x, new_fp.y)
+		if not new_host_rect.encloses(Rect2i(snx2, snz2, sfp_new.x, sfp_new.y)):
+			pins.remove_at(i)
+			changed = true
+			continue
+		p["x2"] = snx2
+		p["z2"] = snz2
+		p["rot"] = snrot
+		p["host_uid"] = clean_uid
+		pins[i] = p
+		changed = true
+	if changed:
+		var lm_cd := _ensure_commerce_landmark(tile_map)
+		lm_cd["sold_out_pins"] = pins
+		tile_map.landmarks[LANDMARK_KEY] = lm_cd
+		_prune_commerce_landmark(tile_map)
+
+
+static func prune_invalid_indoor_pins_for_home(
+	tile_map: Variant,
+	home_id: String,
+	home_obj: Variant,
+	db_v: Variant
+) -> void:
+	var clean_hid := home_id.strip_edges()
+	if tile_map == null or clean_hid.is_empty() or home_obj == null or not (home_obj.get("rooms") is Dictionary):
+		return
+	var cd := _get_commerce_landmark_readonly(tile_map)
+	if cd.is_empty() or not (cd.get("sold_out_pins") is Array):
+		return
+	var db: IsleContentDBScript = db_v as IsleContentDBScript if (db_v is IsleContentDBScript) else null
+	var rooms_d := home_obj.get("rooms") as Dictionary
+	var pins: Array = (cd["sold_out_pins"] as Array).duplicate(true)
+	var removed := false
+	for i in range(pins.size() - 1, -1, -1):
+		if not (pins[i] is Dictionary):
+			continue
+		var p := pins[i] as Dictionary
+		if String(p.get("scope", "")) != "indoor" or String(p.get("home_id", "")) != clean_hid:
+			continue
+		var rid := String(p.get("room_id", ""))
+		if not rooms_d.has(rid) or not (rooms_d[rid] is Dictionary):
+			pins.remove_at(i)
+			removed = true
+			continue
+		var rd := rooms_d[rid] as Dictionary
+		var r_items: Array = rd.get("items", []) as Array if (rd.get("items") is Array) else []
+		var huid := String(p.get("host_uid", "")).strip_edges()
+		if not huid.is_empty():
+			var found_host: Dictionary = {}
+			for it_v in r_items:
+				if it_v is Dictionary and String((it_v as Dictionary).get("uid", "")) == huid:
+					found_host = it_v as Dictionary
+					break
+			if found_host.is_empty():
+				pins.remove_at(i)
+				removed = true
+				continue
+			if db != null:
+				var hiid_p := String(found_host.get("id", ""))
+				var h_fp_p := IsleRoomLayoutScript.get_item_footprint(hiid_p, db, int(found_host.get("rot", 0))) if db.has_item(hiid_p) else Vector2i(2, 2)
+				var h_rect_p := Rect2i(int(found_host.get("x2", 0)), int(found_host.get("z2", 0)), h_fp_p.x, h_fp_p.y)
+				var piid_h := String(p.get("item_id", ""))
+				var p_fp_h := IsleRoomLayoutScript.get_item_footprint(piid_h, db, posmod(int(p.get("rot", 0)), 360)) if db.has_item(piid_h) else Vector2i(2, 2)
+				if not h_rect_p.encloses(Rect2i(int(p.get("x2", 0)), int(p.get("z2", 0)), p_fp_h.x, p_fp_h.y)):
+					pins.remove_at(i)
+					removed = true
+					continue
+		elif db != null and home_obj.has_method("get_room_mask_info"):
+			var minfo: Dictionary = home_obj.call("get_room_mask_info", rid) as Dictionary
+			var piid := String(p.get("item_id", ""))
+			var prot := posmod(int(p.get("rot", 0)), 360)
+			if not minfo.is_empty() and db.has_item(piid):
+				var chk_m := IsleRoomLayoutScript.can_place([], minfo, piid, int(p.get("x2", 0)), int(p.get("z2", 0)), prot, db)
+				if not bool(chk_m.get("ok", false)):
+					pins.remove_at(i)
+					removed = true
+	if removed:
+		var lm_cd := _ensure_commerce_landmark(tile_map)
+		lm_cd["sold_out_pins"] = pins
+		tile_map.landmarks[LANDMARK_KEY] = lm_cd
+		_prune_commerce_landmark(tile_map)
+
+
 # =============================================================================
 # Payee & Outdoor Stall Signboard Resolution
 # =============================================================================
@@ -1800,6 +2069,8 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 				r_items2.remove_at(item_idx)
 				rd["items"] = r_items2
 				home_obj.rooms[room_id] = rd
+				if tile_map != null:
+					clear_pins_for_indoor_item_or_host(tile_map, home_id, room_id, item_d, db)
 				if pinned and tile_map != null:
 					var existing_p := get_sold_out_pins(tile_map)
 					var new_pid := _alloc_pin_id(session, existing_p)
@@ -1832,6 +2103,7 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 				var rm_p: Dictionary = tile_map.remove_placement(pid) as Dictionary
 				if rm_p.is_empty():
 					return {"ok": false, "reason": "remove_placement_failed"}
+				clear_pins_for_outdoor_host(tile_map, pid)
 				if pinned:
 					var existing_po := get_sold_out_pins(tile_map)
 					var new_pido := _alloc_pin_id(session, existing_po)

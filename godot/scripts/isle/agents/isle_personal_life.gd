@@ -1724,7 +1724,7 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 			if dist_p > STALL_TEND_MAX_DIST_M:
 				out = {"ok": false, "reason": "too_far_from_stall"}
 			else:
-				out = _execute_tend_outdoor_stall(k, key, hpid_p, false)
+				out = _execute_tend_outdoor_stall(k, key, "", false)
 	elif sub.begins_with("enter_venue:"):
 		var parts_v := sub.trim_prefix("enter_venue:").split(":", false)
 		var v_hid := String(act.get("home_id", parts_v[0] if parts_v.size() >= 1 else ""))
@@ -1868,13 +1868,11 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 		var scx := int(st_d.get("cx", 0))
 		var scz := int(st_d.get("cz", 0))
 		var s_xz := TileMapData.cell_center_xz(scx, scz)
+		if (k.tile_map.placements as Dictionary).has(spid) and (k.tile_map.placements as Dictionary)[spid] is Dictionary:
+			s_xz = PlayerCommerce._placement_world_center_xz(k.tile_map, (k.tile_map.placements as Dictionary)[spid] as Dictionary)
 		var stall_pins: Array[Dictionary] = []
 		for op in all_out_pins:
-			var hpid := String(op.get("host_pid", ""))
-			var pcx := int(op.get("cx", -1))
-			var pcz := int(op.get("cz", -1))
-			var near_stall := (hpid == spid) or (pcx >= 0 and TileMapData.cell_center_xz(pcx, pcz).distance_to(s_xz) <= PlayerCommerce.STALL_LINK_RADIUS_M + 0.0001)
-			if near_stall:
+			if PlayerCommerce._outdoor_pin_matches_restock_scope(k.tile_map, op, spid, s_xz):
 				stall_pins.append(op)
 				var pid_s := String(op.get("pin_id", ""))
 				if not pid_s.is_empty():
@@ -1892,15 +1890,28 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 		var orphan_pins: Array[Dictionary] = []
 		for op in all_out_pins:
 			var pid_s := String(op.get("pin_id", ""))
-			if pid_s.is_empty() or not claimed_pin_ids.has(pid_s):
-				orphan_pins.append(op)
+			if not pid_s.is_empty() and claimed_pin_ids.has(pid_s):
+				continue
+			if not PlayerCommerce._outdoor_pin_matches_restock_scope(k.tile_map, op, "", Vector2.ZERO):
+				continue
+			var op_hpid := String(op.get("host_pid", "")).strip_edges()
+			if not op_hpid.is_empty() and not (k.tile_map.placements as Dictionary).has(op_hpid):
+				continue
+			orphan_pins.append(op)
 		if not orphan_pins.is_empty():
 			var p0 := orphan_pins[0]
+			var p0_hpid := String(p0.get("host_pid", "")).strip_edges()
+			var p0_cx := int(p0.get("cx", 0))
+			var p0_cz := int(p0.get("cz", 0))
+			if not p0_hpid.is_empty() and (k.tile_map.placements as Dictionary).has(p0_hpid):
+				var p0_hpd := (k.tile_map.placements as Dictionary)[p0_hpid] as Dictionary
+				p0_cx = int(p0_hpd.get("cx", p0_cx))
+				p0_cz = int(p0_hpd.get("cz", p0_cz))
 			cands.append({
 				"kind": "out_pin",
-				"stall_pid": String(p0.get("host_pid", "")),
-				"cx": int(p0.get("cx", 0)),
-				"cz": int(p0.get("cz", 0)),
+				"stall_pid": p0_hpid,
+				"cx": p0_cx,
+				"cz": p0_cz,
 				"is_mine": false,
 				"pins": orphan_pins,
 			})
@@ -2008,7 +2019,7 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 				# Pathfinding / arrival failed: strictly NEVER teleport-restock; try next candidate!
 				release_duty_target(tkey_s, key, c_tok_s)
 				continue
-			var ex_r := _execute_tend_outdoor_stall(k, key, spid, is_mine_c)
+			var ex_r := _execute_tend_outdoor_stall(k, key, spid if ckind == "stall" else "", is_mine_c)
 			release_duty_target(tkey_s, key, c_tok_s)
 			if bool(ex_r.get("ok", false)):
 				return ex_r
@@ -2019,8 +2030,19 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 
 
 func _execute_tend_outdoor_stall(k: Node, cid: String, stall_pid: String, is_assigned_manager: bool = false) -> Dictionary:
-	var out_pins: Array[Dictionary] = PlayerCommerce.get_sold_out_pins(k.tile_map, "outdoor", "")
-	_try_prepare_missing_pin_stock(k, cid, out_pins)
+	var clean_mgr := cid.strip_edges().to_lower()
+	var anchor_xz := Vector2.ZERO
+	if not stall_pid.is_empty():
+		var pre_st := PlayerCommerce._validate_outdoor_stall_anchor(k.tile_map, stall_pid, clean_mgr)
+		if not bool(pre_st.get("ok", false)):
+			return {"ok": false, "reason": String(pre_st.get("reason", "stall_signboard_missing")), "scope": "outdoor"}
+		anchor_xz = pre_st.get("anchor_xz", Vector2.ZERO) as Vector2
+	var all_out_pins: Array[Dictionary] = PlayerCommerce.get_sold_out_pins(k.tile_map, "outdoor", "")
+	var scoped_pins: Array[Dictionary] = []
+	for p in all_out_pins:
+		if PlayerCommerce._outdoor_pin_matches_restock_scope(k.tile_map, p, stall_pid, anchor_xz):
+			scoped_pins.append(p)
+	_try_prepare_missing_pin_stock(k, cid, scoped_pins)
 	var restock_r: Dictionary = PlayerCommerce.restock_venue_or_stall_by_manager({
 		"session": k.session,
 		"scope": "outdoor",
@@ -2036,11 +2058,18 @@ func _execute_tend_outdoor_stall(k: Node, cid: String, stall_pid: String, is_ass
 	var restocked_cnt := int(restock_r.get("total_placed", restock_r.get("placed_total", 0)))
 	if k.get("world_props") != null:
 		if restocked_cnt > 0:
+			var dirty_acres: Array[Vector2i] = []
 			if not stall_pid.is_empty() and (k.tile_map.placements as Dictionary).has(stall_pid):
 				var pd := (k.tile_map.placements as Dictionary)[stall_pid] as Dictionary
-				k.world_props.sync_active_props(TileMapData.cell_to_acre(int(pd.get("cx", 0)), int(pd.get("cz", 0))), 1, true)
-			else:
-				k.world_props.rebuild_all()
+				dirty_acres.append(TileMapData.cell_to_acre(int(pd.get("cx", 0)), int(pd.get("cz", 0))))
+			for rp_v in (restock_r.get("restocked_pins", []) as Array):
+				if rp_v is Dictionary:
+					var rpd := rp_v as Dictionary
+					var ac_r := TileMapData.cell_to_acre(int(rpd.get("cx", 0)), int(rpd.get("cz", 0)))
+					if not dirty_acres.has(ac_r):
+						dirty_acres.append(ac_r)
+			for ac_sync in dirty_acres:
+				k.world_props.sync_active_props(ac_sync, 1, true)
 		if k.world_props.has_method("sync_venue_and_stall_lamps_now"):
 			k.world_props.call("sync_venue_and_stall_lamps_now")
 	if restocked_cnt == 0 and not is_assigned_manager:

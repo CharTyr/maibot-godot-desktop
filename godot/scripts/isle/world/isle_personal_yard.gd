@@ -159,7 +159,7 @@ static func capture(tm: Map, who: String, enabled := true, homes_store: Variant 
 
 static func inventory_item(p: Dictionary) -> Dictionary:
 	var md: Dictionary = p.get("meta", {}).duplicate(true)
-	for key in ["host_pid", "surface_slot", "local_offset"]:
+	for key in ["host_pid", "surface_slot", "local_offset", "sale", "stall", "for_sale", "sale_price"]:
 		md.erase(key)
 	var iid: String = p.get("item_id", "")
 	if p.kind == "shrub":
@@ -208,10 +208,20 @@ static func finish(tm: Map, home, snapshot: Dictionary, villagers = null, homes_
 				placed = false
 				break
 		if placed:
+			var comm_yd_mv := load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
+			if comm_yd_mv != null and not group.is_empty() and group[0] is Dictionary:
+				var hp0 := group[0] as Dictionary
+				comm_yd_mv.call("relocate_pins_for_outdoor_host", tm, String(hp0.get("id", "")), int(hp0.get("cx", 0)) + delta.x, int(hp0.get("cz", 0)) + delta.y, 0, false)
 			moved += group.size()
 			continue
+		var comm_yd_st := load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
 		for p in group:
 			tm.remove_placement(p.id)
+			if comm_yd_st != null and p is Dictionary:
+				var pd_y := p as Dictionary
+				var pm_y: Dictionary = pd_y.get("meta", {}) as Dictionary if (pd_y.get("meta") is Dictionary) else {}
+				comm_yd_st.call("clear_pins_at_outdoor_spot", tm, int(pd_y.get("cx", 0)), int(pd_y.get("cz", 0)), String(pm_y.get("host_pid", "")), int(pm_y.get("surface_slot", -1)))
+				comm_yd_st.call("clear_pins_for_outdoor_host", tm, String(pd_y.get("id", "")))
 			var it := inventory_item(p)
 			it.meta.yard_origin = {"rot": p.get("rot", 0), "uid": p.id, "kind": p.kind}
 			for key in ["host_pid", "surface_slot", "local_offset"]:

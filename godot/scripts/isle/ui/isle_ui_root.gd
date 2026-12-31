@@ -816,6 +816,7 @@ func _sync_viewport_sizes() -> void:
 		var next_vp_sz := Vector2i(vp_w, vp_h)
 		if ui_sub_viewport.size != next_vp_sz:
 			ui_sub_viewport.size = next_vp_sz
+			mark_ui_viewport_dirty()
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
@@ -865,6 +866,8 @@ func _input(event: InputEvent) -> void:
 		else:
 			_pan_wheel_accum = 0.0
 	if event is InputEventMouseMotion:
+		if _last_ui_hovered_ctrl != null and not is_instance_valid(_last_ui_hovered_ctrl):
+			_last_ui_hovered_ctrl = null
 		var hov := ui_sub_viewport.gui_get_hovered_control()
 		if hov != _last_ui_hovered_ctrl or hov != null:
 			_last_ui_hovered_ctrl = hov

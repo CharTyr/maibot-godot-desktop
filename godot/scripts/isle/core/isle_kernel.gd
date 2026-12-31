@@ -8526,6 +8526,21 @@ func _prop_mesh_hit(pid: String, ro: Vector3, rd: Vector3) -> float:
 		var t := _ray_aabb_t(inv * ro, inv.basis * rd, mi.mesh.get_aabb())
 		if t >= 0:
 			best = minf(best, t)
+	for mmi_v in node.find_children("*", "MultiMeshInstance3D", true, false):
+		var mmi := mmi_v as MultiMeshInstance3D
+		if mmi == null or not mmi.is_visible_in_tree() or mmi.multimesh == null or mmi.multimesh.mesh == null or mmi.multimesh.instance_count <= 0:
+			continue
+		var g_xf := mmi.global_transform
+		var inv_outer := g_xf.affine_inverse()
+		if _ray_aabb_t(inv_outer * ro, inv_outer.basis * rd, mmi.get_aabb()) < 0.0:
+			continue
+		var mm := mmi.multimesh
+		var m_aabb := mm.mesh.get_aabb()
+		for idx in range(mm.instance_count):
+			var inv_i := (g_xf * mm.get_instance_transform(idx)).affine_inverse()
+			var t_i := _ray_aabb_t(inv_i * ro, inv_i.basis * rd, m_aabb)
+			if t_i >= 0.0:
+				best = minf(best, t_i)
 	return best
 
 

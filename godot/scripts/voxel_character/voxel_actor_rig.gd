@@ -401,8 +401,10 @@ func reindex() -> void:
 	show_layers()
 	_recompute_local_aabb()
 	if _occlusion_enabled:
-		_ensure_occlusion_materials()
+		var occ_created := _ensure_occlusion_materials()
 		_sync_occlusion_xform(true)
+		if occ_created:
+			_sync_pixel_snap_origin(true)
 	_sync_surface_render_flags()
 
 
@@ -778,6 +780,8 @@ func _ensure_occlusion_materials() -> bool:
 		_atlas_occ_mat.set_shader_parameter("solid", false)
 		_atlas_occ_mat.set_shader_parameter("paint", _atlas_tex_closed if closed else _atlas_tex_open)
 		_atlas_occ_mat.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
+		_atlas_occ_mat.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+		_atlas_occ_mat.set_shader_parameter("rig_world_origin", _last_snap_origin)
 		created = true
 	for layer: String in maps:
 		if not occ_mats.has(layer):

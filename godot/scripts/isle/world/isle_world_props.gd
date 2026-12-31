@@ -1481,7 +1481,6 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			queue_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "island_black_pine", 0.98, float(((si * 67) % 50) - 25), si % 2, false)
 			queue_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "island_oak" if (si % 2 == 0) else "island_cedar", 0.90, float(((si * 113 + 35) % 50) - 25), (si + 1) % 2, false)
 			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
-		_instance_repeated_static_submeshes(root, "HorizonStatic", {})
 
 	# Commit all horizon tree MultiMeshInstance3D batches (INSTANCE_CUSTOM carries bounce + recede; instance uniform = 0!)
 	# Strictly reuse bound ArrayMesh + materials across spatial zones (zero duplicate mesh/material variants).
@@ -8770,8 +8769,6 @@ func _flush_ambient_flora_multimeshes() -> void:
 
 func _instance_repeated_static_submeshes(root: Node3D, name_prefix: String, excl_set: Dictionary) -> void:
 	if root == null or name_prefix.contains("Horizon") or name_prefix.contains("Boundary"):
-		return
-	if root == null:
 		return
 	var groups: Dictionary = {} # sig -> {mesh: Mesh, mats: Array, cast: int, layers: int, items: Array}
 	var queue: Array[Dictionary] = []

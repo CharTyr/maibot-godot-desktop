@@ -809,18 +809,6 @@ func _gui_input(event: InputEvent) -> void:
 	if not is_open or _overlay_covered:
 		return
 	if stage < STAGE_SETTLED:
-		if event is InputEventMouseButton:
-			var mb_s := event as InputEventMouseButton
-			if mb_s.button_index == MOUSE_BUTTON_LEFT and mb_s.pressed:
-				skip_boot_to_settled()
-				accept_event()
-				return
-		elif event is InputEventScreenTouch:
-			var st_e := event as InputEventScreenTouch
-			if st_e.pressed:
-				skip_boot_to_settled()
-				accept_event()
-				return
 		accept_event()
 		return
 
@@ -865,7 +853,6 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var vp := get_viewport()
 	if stage < STAGE_SETTLED:
-		skip_boot_to_settled()
 		if vp != null:
 			vp.set_input_as_handled()
 		return
@@ -901,11 +888,7 @@ func _compute_terminal_layout(scr_r: Rect2) -> Dictionary:
 	# Reserve footer (progress bar + prompt) from bottom first so diagnostic rows never collide!
 	var bar_h := 14.0 if is_compact else 16.0
 	var bar_y := roundf(scr_r.end.y - pad - bar_h)
-	var skip_txt := "点击跳过"
-	var skip_w := M.measure_text_px(skip_txt, 12)
-	var bar_w := clampf(iw - skip_w - 16.0, 100.0, 240.0)
-	var bar_r := Rect2(ix, bar_y, bar_w, bar_h)
-	var skip_r := Rect2(roundf(ix + iw - skip_w), bar_y, skip_w, bar_h)
+	var bar_r := Rect2(ix, bar_y, iw, bar_h)
 
 	var prompt_h := 16.0
 	var prompt_gap := 3.0 if is_tight else 4.0
@@ -937,8 +920,6 @@ func _compute_terminal_layout(scr_r: Rect2) -> Dictionary:
 		"pill_h": pill_h,
 		"prompt_r": prompt_r,
 		"bar_r": bar_r,
-		"skip_r": skip_r,
-		"skip_txt": skip_txt,
 	}
 
 
@@ -980,8 +961,6 @@ func get_layout_audit() -> Dictionary:
 		for j in range(i + 1, term_rows.size()):
 			if _rects_overlap(term_rows[i], term_rows[j]):
 				term_overlaps += 1
-	if _rects_overlap(tl["bar_r"] as Rect2, tl["skip_r"] as Rect2):
-		term_overlaps += 1
 
 	return {
 		"tier": _tier,
@@ -1283,11 +1262,9 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 			M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), "OK", HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_MINT)
 			M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(diag_lines[i], txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
 
-	# Bottom section: live stage status + percentage + 12-segment pixel progress bar + "点击跳过"
+	# Bottom section: live stage status + percentage + 12-segment pixel progress bar
 	var prompt_r: Rect2 = tl["prompt_r"] as Rect2
 	var bar_r: Rect2 = tl["bar_r"] as Rect2
-	var skip_r: Rect2 = tl["skip_r"] as Rect2
-	var skip_txt: String = String(tl["skip_txt"])
 	var frac := clampf(boot_elapsed_s / maxf(0.01, T_TERMINAL_END), 0.0, 1.0)
 	if use_live_staged:
 		frac = clampf(maxf(0.04, _staged_boot_progress), 0.04, 0.98)
@@ -1329,9 +1306,6 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 			draw_rect(Rect2(sr.position.x, sr.position.y, sr.size.x, 1.0), COL_CRT_AMBER, true)
 		else:
 			draw_rect(sr, COL_CRT_TRACK, true)
-
-	# Bottom-right skip prompt
-	M.draw_text(self, f, Vector2(skip_r.position.x, M.text_baseline_y(skip_r.position.y, skip_r.size.y, 12)), skip_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_DIM)
 
 
 func _draw_settled_on_canvas(ci: CanvasItem) -> void:

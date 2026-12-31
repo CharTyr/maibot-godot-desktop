@@ -829,16 +829,16 @@ func _run_all() -> void:
 	ts.set_boot_time_for_preview(2.50)
 	_assert(ts.stage == IsleTitleScreenScript.STAGE_PUSH and not ts._reveal_rect.visible, "1.13 Stage 2 (2.50s) is PUSH with bezel zoom-out")
 
-	# Mouse press directly on primary CTA rect during Stage 0 skips to STAGE_SETTLED and does NOT trigger CTA!
+	# Mouse press on primary CTA rect during Stage 0 is swallowed: boot keeps playing and CTA does NOT fire
 	ts.set_boot_time_for_preview(0.40)
 	var click_skip := InputEventMouseButton.new()
 	click_skip.button_index = MOUSE_BUTTON_LEFT
 	click_skip.pressed = true
 	click_skip.position = ts._btn_primary_rect.get_center()
 	ts._gui_input(click_skip)
-	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing() and not cta_fired[0], "1.14 Left-click during boot skips to STAGE_SETTLED without triggering CTA")
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_TERMINAL and not cta_fired[0], "1.14 Left-click during boot does not skip and does not trigger CTA")
 
-	# Modifier key does NOT skip; Space key DOES skip during Stage 1 without triggering CTA
+	# Neither modifier keys nor Space skip the boot sequence
 	ts.set_boot_time_for_preview(1.55)
 	var shift_ev := InputEventKey.new()
 	shift_ev.keycode = KEY_SHIFT
@@ -849,7 +849,7 @@ func _run_all() -> void:
 	space_ev.keycode = KEY_SPACE
 	space_ev.pressed = true
 	ts._unhandled_input(space_ev)
-	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing() and not cta_fired[0], "1.16 Space key skips boot cleanly without triggering CTA")
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_REVEAL and not cta_fired[0], "1.16 Space key does not skip boot and does not trigger CTA")
 	ts.new_homestead_requested.disconnect(on_new_probe)
 
 	# Reduced motion flag skips immediately with 0 boot cues and 0 Ambience ducking

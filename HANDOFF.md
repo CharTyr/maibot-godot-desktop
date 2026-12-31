@@ -2,7 +2,7 @@
 
 > 上一会话：[网页端全链路性能优化](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0854e8cd-25db-4f38-b66a-e0aa9701f706)（已并入原启动线 [Windows 网页端千禧终端卡死](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/9c776494-4bcc-4925-ba5c-724e806fe9e7)）  
 > 总控线程：[MaiValley 总控](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0b6a5036-e449-45c9-833b-809f311e4beb)（`0b6a5036-e449-45c9-833b-809f311e4beb`）  
-> 分支与基线：`main`，本地代码提交至 `1319a4e1`（另附本交接单提交，均未推送；工作区已完全干净）
+> 分支与基线：`main`，最新代码提交至 `8c24f35c`（已通过总控复审与真实 Web 导出验收，并与 `origin` / `upstream` 同步，工作区干净）
 
 ---
 
@@ -18,7 +18,7 @@
 
 ## 2. 已完成改动清单
 
-### 2.1 已落盘本地提交（`main`，未推送）
+### 2.1 已落盘提交（`main`）
 
 1. **`3741c642`** — `修复 Web 入住基准并分测默认开场、选档、1% Low 和进程负载`
    - `tools/benchmark_web.js`：分离 rAF 与默认帧缓冲 WebGL2 提交时间线，统计 `1% Low` 与绘制次数。
@@ -38,6 +38,19 @@
    - `godot/scripts/isle/agents/isle_personal_life.gd`：`try_auto_outfit` 改为 `refresh_resident_rail(false)`，不再清空全体居民头像缓存。
    - `godot/scripts/isle/ui/isle_resident_rail.gd`：`invalidate_portraits(cid)` 仅清除该居民 `sig` 并保留旧贴图和头部输入快照；新增 `_head_inputs(book)` 比对实际影响头部的字段（`clip_id`、`clip_dye`、`glasses_id`、`ratio`/`hat`/`bangs`/`sides`/`rear`/`locks`/`pin` 以及 `face`/`skin`/`hair`/`hat` 四层 `Image` 的尺寸/格式/像素字节），身体服装或鞋子变化时直接复用旧头像贴图。
    - `godot/tools/isle_resident_rail_check.gd`：新增 4 项回归断言（配方刷新复用、换鞋不重绘、手绘面部像素必失效、换帽形必失效）。
+6. **`83acdeb7` + `b4acb940`** — `扩展 Web 基准：补齐回车首帧呈现打点、回环地址参数与慢速帧入住同步`
+   - `godot/scripts/main_valley_v3.gd`：`switch_isle_slot` 在 Web 端通过 `RenderingServer.frame_post_draw` 发 `mv:slot_frame_ready`。
+   - `tools/benchmark_web.py` / `tools/test_benchmark_web.py`：等待 `mv:slot_frame_ready` 并统计 `enter_to_frame_ms`，新增 `--host` 与 `channel` 兼容，加大慢速帧入住 rAF 步进等待（适配小地图 6 帧候选生成）。
+7. **`6a7ab480`** — `优化 Web 渲染与启动尖峰：角色索引网格与骨骼图集合批、按区块视锥 MultiMesh、像素 UI 按需重绘及角色着色器预热`
+   - `godot/scripts/voxel_character/voxel_patch_mesh.gd`：移除 `SurfaceTool`，直建 `Packed*Array` + `ARRAY_INDEX` 索引网格（每面 4 顶点 6 索引）。
+   - `godot/scripts/voxel_character/voxel_actor_rig.gd` + `godot/scripts/valley_resident_actor.gd`：运行时角色开启 `runtime_bone_batch_enabled`，将 7 层贴图合入 `128×256` 单图集（带 4px 纵向间距，无重叠），按 8 根主骨骼合并静态子网格（保留头部薄壳独立防刘海投影到眼部），同步眨眼/遮挡剪影/像素对齐与换装重建。
+   - `godot/scripts/isle/world/isle_world_props.gd` + `godot/scripts/isle/agents/isle_agent_vision.gd`：环境草花合并为 `FloraMM_*` `MultiMeshInstance3D`；挂果、摇钱树钱袋、孟德尔花丛、花箱花丛及地标/建筑重复静态子网格转为 `MultiMeshInstance3D`；视线检测 `_hits_mesh` 兼容 `MultiMeshInstance3D`。
+   - `godot/scripts/isle/ui/isle_ui_root.gd` + `godot/scripts/isle/ui/isle_hud.gd`：户外无弹窗/无动画时将 `ui_sub_viewport` 切到 `VIEWPORT_UPDATE_ONCE` 按需重绘，挂载 `CanvasItem` 脏信号与 HUD modulate 动画判定。
+8. **`8c24f35c`** — `修复 Web 渲染优化复审检出的 4 处边界`（总控复审补齐）
+   - `godot/scripts/isle/ui/isle_ui_root.gd`：`_sync_viewport_sizes()` 修改 `ui_sub_viewport.size` 后立即 `mark_ui_viewport_dirty()`（防休眠态缩放清空成黑/透明），并为 `_last_ui_hovered_ctrl` 补 `is_instance_valid()` 保护。
+   - `godot/scripts/voxel_character/voxel_actor_rig.gd`：新建 `_atlas_occ_mat` 时补齐 `snap_to_pixel_grid` 与 `rig_world_origin` 初值，并在 `reindex()` 新建材质时强制同步像素原点。
+   - `godot/scripts/isle/core/isle_kernel.gd`：`_prop_mesh_hit()` 补齐 `MultiMeshInstance3D` 射线-AABB 精确拾取，与 `isle_agent_vision.gd` 对齐。
+   - `godot/scripts/isle/world/isle_world_props.gd`：清理地平线构建中被拦截的死调用与重复判空。
 
 ### 2.2 证据与复现脚本归档
 
@@ -49,60 +62,48 @@
 
 ## 3. 已运行验证与真实结果
 
-### 3.1 契约门禁与原生无头回归（当前工作区全部通过）
+### 3.1 契约门禁与原生无头/实机回归（`8c24f35c` 全部通过）
 
-- `python3 tools/lint_valley_contracts.py --with-godot`
-  - 结果：**PASS** — `VALLEY_CONTRACTS_PASS checks=7 errors=0 elapsed=12.701s`（M1/M2/M4/M5/M6/M7/M8 全绿）。
-- `/tmp/mv-chain.ASLebI/py/bin/python -m unittest tools/test_benchmark_web.py`
-  - 结果：**PASS** — `Ran 16 tests in 0.165s ... OK`。
-  - 注：直接用系统默认 `python3` 运行会在依赖 Pillow 的 2 个用例上报错 `ModuleNotFoundError: No module named 'PIL'`，属运行环境缺少 Pillow，非代码故障。
-- `HOME="$TMPH" XDG_DATA_HOME="$TMPH/xdg" /Applications/Godot.app/Contents/MacOS/Godot --headless --path godot --script res://tools/isle_resident_rail_check.gd -- --no-resident-gateway`
-  - 结果：**PASS** — `ISLE_RESIDENT_RAIL_PASS passed=86 failed=0`。
-- `HOME="$TMPH" XDG_DATA_HOME="$TMPH/xdg" /Applications/Godot.app/Contents/MacOS/Godot --headless --path godot --script res://tools/isle_staged_startup_check.gd -- --no-resident-gateway`（串行）
-  - 结果：**PASS** — `ISLE_STAGED_STARTUP checks=43 failed=0`（`STAGED_BOOT selector_input_us=871346 checkin_us=4282396`）。
-  - 注：`chain/rail-isle_staged_startup_check.log` 里记录的 `ERROR: IsleKernel boot failed: invalid_startup_preview` 是此前并发在临时副本跑测试撞状态所致，串行独立运行已确认 0 失败。
-- `godot/tools/midi_sequencer_check.gd`（`chain/rail-midi_sequencer_check.log`）
-  - 结果：**PASS** — `VALLEY_MIDI_SEQUENCER_CHECK pass=28 fail=0`。
-- 移动等价与微基准（`chain/ab.log`，原生 Godot 4.7.2，覆盖 `island`/`lake`/`harbor_bay`）：
-  - 结果：**PASS** — `EQUAL cells=33516 moves=15000`（含 808 次脱困纠偏完全一致），原生耗时从 ~450–637 ms 降至 ~220–229 ms（约 2.2×），但在 Web 4× 整局基准里无稳定整局 FPS 提升（首移镜原版 `55.79 / 56.00 FPS` vs 补丁 `56.14 / 54.64 FPS`）。
+- `python3 tools/lint_valley_contracts.py --with-godot`：**PASS** — `VALLEY_CONTRACTS_PASS checks=7 errors=0`（M1/M2/M4/M5/M6/M7/M8 全绿）。
+- `/tmp/mv-chain.ASLebI/py/bin/python -m unittest tools/test_benchmark_web.py`：**PASS** — `Ran 16 tests ... OK`（需带 Pillow 的 Python 环境）。
+- 18 套针对性 Godot 无头回归（`6a7ab480` 全过，共计 2,369+ 断言 0 失败，并在 `8c24f35c` 复跑 9 套直接关联回归 1,044 断言全绿）：含 `character_maker_check`、`isle_voxel_wardrobe_check`、`isle_critter_pixel_clean_check`、`isle_desktop_pet_mode_check`、`isle_flora_and_save_cache_check`、`isle_tree_grounding_check`、`isle_boundary_streaming_check`、`isle_lake_horizon_culling_check`、`isle_m7_genetics_farm_check`、`isle_mv03_camera_follow_check`、`isle_resident_rail_check`（86/86）、`isle_web_runtime_check`、`isle_boot_warmup_check`、`isle_pickup_interaction_anim_check`、`mc_skin_import_check`、`isle_staged_startup_check`（串行 43/43）、`isle_hud_phone_dblclick_r34_check`（85/85）、`isle_perf_smoke_check`、`isle_tabletop_ui_and_harbor_check`（124/124）、`midi_sequencer_check`（28/28）。
+- **角色图集合批真实渲染逐像素对比**（`gl_compatibility`）：默认麦麦、全裙配饰、换装刷新 3 组画面 **99.988% 逐像素一致**（16,384 像素中仅 2 个边角绘制序差异），树后剪影正常。
+- 移动等价与微基准（`chain/ab.log`）：`EQUAL cells=33516 moves=15000`（含 808 次脱困纠偏完全一致），原生耗时 ~2.2× 提速，Web 4× 整局无稳定 FPS 收益。
 
-### 3.2 Web 端真实导出实测（均在 M4 Mac、ANGLE Metal、1320×828 DPR 1、50 Mbps / 40 ms 下测得；未接 Windows 实机）
+### 3.2 Web 端真实导出实测对比（均在 M4 Mac、ANGLE Metal、Chrome 159、1320×828 DPR 1、50 Mbps / 40 ms 下测得；未接 Windows 实机）
 
-1. **显式选档 + 直达入住 + 户外 4× CPU 限速基线**（Chrome 159，`chain/smoke.txt` / `profile.txt` / `profile2.txt`）：
-   - 显式选档冷/暖启动：`8,064 / 2,854–2,882 ms`；直达入住：`8,135–8,185 ms`；入住最长主线程任务：`985–1,046 ms`。
-   - 户外 4× 限速 WebGL：`idle` `57.36–57.39 FPS`（`1% Low 10.44–11.03 FPS`，max `156.2–165.1 ms`）；`pan` `55.79–56.00 FPS`（`1% Low 17.59–17.72 FPS`，max `92.0–92.4 ms`）；`replay` `55.62–59.75 FPS`（max `26.4–33.5 ms`）；`zoom` `59.69–60.10 FPS`（max `32.1–37.0 ms`）。
-   - 持续负载与绘制：Renderer CPU `96.9%–103.6%`，GPU 进程 CPU `13.9%–15.6%`，WASM 堆容量固定 `494.75 MiB`，每帧 draw calls 约 `630–645`（zoom 约 `504`），户外 Renderer RSS 常见 `1,050–1,168 MiB`（GC 后偶见回落至 `537 MiB`）。
-2. **默认千禧终端启动全链路**（`chain/bootC.txt` / `bootE.txt` / `bootC4.txt`）：
-   - **Chrome 159 1×（`bootC`）**：冷启动 `title_mounted=8,079 ms`、`preview_ready=14,966 ms`、`title_settled=16,733 ms`、`link_status=258.8 ms`（max `12.2 ms`）、最长阻塞 `1,072 ms`（`leaves_loaded -> kernel_loaded`）；暖启动 `preview_ready=9,810 ms`、`title_settled=11,557 ms`、`link_status=68.1 ms`，按回车 `enter_to_slot=752 ms` / `enter_max_task=1,760 ms`；RSS Renderer `1,070–1,138 MiB` / GPU `205–219 MiB`。
-   - **Mac Edge 159 1×（`bootE`）**：冷启动 `preview_ready=24,526 ms`、`title_settled=27,275 ms`、`link_status=7,009.2 ms`（max `321.1 ms`），最长阻塞集中在 `warm_03_meadow_grass`（`2,253 ms`）、`warm_04_acnh_water`（`1,497 ms`）、`leaves_loaded -> kernel_loaded`（`1,134 ms`）、`warm_05/06_toon_palette`（`909 ms`）；暖启动 `link_status` 降到 `80.7 ms`，但内核编译仍连占 `1,127 ms`，回车 `enter_to_slot=733 ms` 却出现 `enter_max_task=7,500 ms`。
-   - **Chrome 159 全程 4× 限速（`bootC4`）**：冷启动 `preview_ready=43,868 ms`、`title_settled=46,112 ms`，单次最长阻塞 `leaves_loaded -> kernel_loaded` 达 `4,617 ms`（暖启动 `5,034 ms`），`leaf_isle_world_props` 单次阻塞 `1,582–1,723 ms`，暖启动回车 `enter_to_slot=3,004 ms` / `enter_max_task=4,717 ms`。
+1. **户外 4× CPU 限速运行期对比（旧基线 `a36525cc` -> 最新 `6a7ab480`）**：
+   - **每帧 WebGL draw calls**：`idle` `645 -> 516`（**-20.0%**）；`pan` `631 -> 513`（**-18.6%**）；`replay` `637 -> 520`（**-18.4%**）；`zoom` `504 -> 427`（**-15.3%**）。
+   - **帧率与卡顿**：`idle` `57.38 -> 58.04 FPS`（`1% Low 10.44–11.03 -> 12.67 FPS`，max `159–165 -> 136.4 ms`）；`pan` `55.79–56.00 -> 57.97 FPS`（**+2.0 FPS**，max `92.3 -> 93.5 ms`）；`replay` `55.62–58.63 -> 59.75 FPS`（max `28.0 ms`）；`zoom` `59.7 -> 60.09 FPS`（max `32–37 -> 27.1 ms`）。
+   - **资源占用**：`idle` Renderer/GPU CPU `97–98% / 13.9–14.3% -> 95.37% / 12.86%`；`zoom` Renderer/GPU CPU `97–98.5% / 14.4–15.2% -> 92.48% / 11.71%`；入住最长阻塞 `985–1,046 -> 969 ms`；户外 Renderer RSS `1,050–1,168 -> 1,175–1,202 MiB`，WASM 堆容量保持 `494.75 MiB`。
+2. **默认千禧终端全链路启动对比（旧基线 `bootC.txt` -> 最新 `6a7ab480`）**：
+   - **Chrome 159 1×**：
+     - 冷启动：`preview_ready` `14,966 -> 14,095 ms`（**-871 ms**），`title_settled` `16,733 -> 15,878 ms`（**-855 ms**），`link_status` `258.8 -> 249.9 ms`，最长阻塞仍为 `leaves_loaded -> kernel_loaded`（`1,072 -> 1,059 ms`）。
+     - 暖启动：`preview_ready` `9,810 -> 8,734 ms`（**-1,076 ms**），`title_settled` `11,557 -> 10,484 ms`（**-1,073 ms**）；其中 `preview_scene_prepared -> preview_stream_done` 从 `729 ms` 降至 **`383 ms`（-47%）**；按回车 `enter_to_slot_ms=721 ms`、**`enter_to_frame_ms=1,702 ms`**、`enter_max_task_ms=1,672 ms`。
+   - **参考历史对比（基线期已测，待本轮优化后按需复测）**：
+     - Mac Edge 159 1×（`chain/bootE.txt`）：冷启动 `preview_ready=24,526 ms`、`title_settled=27,275 ms`、`link_status=7,009.2 ms`（集中于 `warm_03_meadow_grass` 2,253 ms、`warm_04_acnh_water` 1,497 ms、`warm_05/06_toon_palette` 909 ms）；暖启动回车出现 `enter_max_task=7,500 ms`。
+     - Chrome 159 全程 4× 限速（`chain/bootC4.txt`）：冷启动 `title_settled=46,112 ms`，`leaves_loaded -> kernel_loaded` 单次阻塞 `4,617–5,034 ms`，`leaf_isle_world_props` `1,582–1,723 ms`。
 3. **运行时插桩热点与音色无损加速实测**（`chain/traceA.log` vs `traceAudio.log` & `pcm.log`，Chrome 4× 限速）：
    - 音色逐字节校验（`pcm.log`）：`35/35` 组全部 `equal=true`（总计 `2,676,132` 字节），总耗时从 `2,292.6 ms` 降至 `194.4 ms`（约 **11.8×** 提速）。
-   - 插桩对比（`traceA.log -> traceAudio.log`）：`_bake_swar_zone` 35 次累计 `2,293.2 ms -> 164.7 ms`（max `136.4 ms -> 10.4 ms`）；`_tick_soundbank_warmup` 累计 `2,318.2 ms -> 184.7 ms`（max `137.0 ms -> 11.3 ms`）。
-   - 其余已定位运行时热点（`traceAudio.log`）：`isle_kernel._process`（1,182 次共 `4,454.8 ms`，max `324.8 ms`）、`isle_session.commit_op`（7 次共 `660.4 ms`，max `415.5 ms`）、`isle_kernel._sync_main_island_npcs`（2 次共 `341.3 ms`，max `289.2 ms`）、`isle_onboarding_ui._draw`（5 次共 `265.3 ms`，max `252.7 ms`）、`valley_character_registry.register_runtime_recipe`（8 次共 `204.1 ms`）、`isle_closet.bake_live_player_record`（7 次共 `169.0 ms`）、`isle_personal_life.tick`（13 次共 `146.8 ms`，max `94.8 ms`）、`isle_resident_rail._draw`（2 次共 `126.6 ms`，max `64.0 ms`）。
+   - 其余已定位运行时热点（`traceAudio.log`）：`isle_kernel._process`（1,182 次共 `4,454.8 ms`，max `324.8 ms`）、`isle_session.commit_op`（7 次共 `660.4 ms`，max `415.5 ms`）、`isle_kernel._sync_main_island_npcs`（2 次共 `341.3 ms`，max `289.2 ms`）、`isle_onboarding_ui._draw`（5 次共 `265.3 ms`，max `252.7 ms`）、`valley_character_registry.register_runtime_recipe`（8 次共 `204.1 ms`）、`isle_closet.bake_live_player_record`（7 次共 `169.0 ms`）、`isle_personal_life.tick`（13 次共 `146.8 ms`，max `94.8 ms`）。
 
 ### 3.3 当前仍存在的待验证项与缺口
 
-1. 已提交的 `f49843c4`（音色预热）与 `1319a4e1`（头像栏复用）已通过原生回归与插桩实测，尚待在**无插桩干净 Web 导出**上对比 `bd96c78f` vs `1319a4e1` 复核整局收益。
-2. `tools/benchmark_web.py` 的 `title_timing` 回车后目前只等到 `mv:slot_ready` + 2 次 rAF；`bootE` 暖启动 `enter_to_slot=733 ms` 却出现 `enter_max_task=7,500 ms`，说明 `slot_ready` 发出时首个稳定可交互呈现帧尚未完成，需补齐「首个稳定可见呈现帧」的基准指标。
-3. 尚无 Windows 实机（Edge / Chrome 低配集显）实测数据。
+1. 尚无 Windows 实机（Edge / Chrome 低配集显）实测数据。
+2. 尚未复测优化后在 Mac Edge 1× 与 Chrome 全程 4× 限速下的冷/暖启动及 `--minute` 60 秒长挂内存与帧率趋势。
 
 ---
 
-## 4. 未完成事项与下一步第一条指令
+## 4. 未完成事项与下一步主攻方向
 
-### 新会话接手后立刻执行的 1~3 步
-
-1. **第一步（可按需补齐回车首帧计时与干净 Web 导出对照）**：
-   - 先读本 `HANDOFF.md` 与 `renders/web-perf-handoff-20261231/startup/README.md`，了解已提交改动（`3741c642`..`1319a4e1`）与现有实测基线。
-   - 在 `tools/benchmark_web.py` / `tools/benchmark_web.js`（以及必要的打点处）补齐回车进入存档后的**首个稳定可见呈现帧**计时，避免 `slot_ready` 提前结束掩盖 `enter_max_task`。
-   - 可选对比 `bd96c78f` 与 `1319a4e1` 的干净无插桩 Web 导出（Chrome 159 `play-cpu-rate 4` 含 `--profile` 与 `--title-only`），复核音色预热与换装头像复用在真实整局下的收益。
-2. **第二步（攻克启动端头号阻塞：内核编译 + 着色器链接 + 回车尖峰）**：
-   - 拆解 `leaves_loaded -> kernel_loaded`（1× `1.1 s` / 4× `4.6–5.0 s`）与 `leaf_isle_world_props`（4× `1.6–1.7 s`）的同步编译依赖，研究将 `isle_kernel.gd` / `isle_world_props.gd` 及未拆分的大脚本链按模块或阶段进一步解耦分帧，压低最长单任务阻塞而不转嫁到回车操作。
-   - 剖析冷启动 Edge `7.0 s` 的着色器链接等待（重点 `warm_03_meadow_grass`、`warm_04_acnh_water`、`warm_05/06_toon_palette`）与回车后 `1.76–7.5 s` 长任务尖峰，验证无损预热步进、着色器去冗余变体或管线整理方案。
-3. **第三步（攻克运行期持续高负载与高内存：~645 draw calls/frame、Renderer ~100% CPU、~1.1 GiB RSS）**：
-   - 剖析户外每帧 ~645 次 WebGL draw call 的构成（地形/草地/建筑/树/道具/阴影/后处理/SubViewport/UI），推进无损合批、Instancing/MultiMesh 复用与无效每帧更新消除。
-   - 拆解 `isle_kernel._process`、`isle_session.commit_op`、`_sync_main_island_npcs`、`isle_onboarding_ui._draw` 尖峰以及 `494.75 MiB` WASM 堆 + `~1.1 GiB` Renderer RSS 的内存大头；补测进出建筑、菜单、自动保存与 `--minute` 长挂内存/帧率曲线。
+1. **启动与进档单次长阻塞（低配机防“网页无响应”头号矛盾）**：
+   - `leaves_loaded -> kernel_loaded` 单次阻塞在 1× 仍占 `1.06 s`（4× 达 `4.6–5.0 s`），`leaf_isle_world_props` 在 4× 达 `1.6–1.7 s`；研究拆解 `isle_kernel.gd` / `isle_world_props.gd` 同步编译依赖链并分帧，而不转嫁到回车首次操作。
+   - 剖析暖启动回车后 `enter_to_frame_ms=1,702 ms` / `enter_max_task_ms=1,672 ms`（Edge 暖启动曾达 `7,500 ms`）以及冷启动 Edge `7.0 s` 着色器链接等待（重点 `warm_03_meadow_grass`、`warm_04_acnh_water`、`warm_05/06_toon_palette`）。
+2. **剩余 ~513–520 draw calls/帧与 4× 下 ~95–100% Renderer CPU**：
+   - 继续剖析剩余 ~515 次/帧 WebGL 绘制调用的构成（地形区块、阴影 pass、水面/建筑/树木/道具/后处理等），推进进一步无损合批、剔除或冗余 pass 消除。
+   - 拆解 `isle_kernel._process`（累计 4.45 s）、`isle_session.commit_op`（415 ms 尖峰）、`_sync_main_island_npcs`（289 ms）与 `isle_onboarding_ui._draw`（253 ms）等 CPU 热点。
+3. **内存大头与长挂稳定性**：
+   - 剖析户外 Renderer RSS `1.18–1.20 GiB` 与 WASM 堆 `494.75 MiB` 的内存构成（贴图/图像缓存、音频缓冲、静态资源、场景切换释放），补测进出建筑、开关高频菜单、自动保存、多居民长挂 `--minute` 曲线与 Windows 低配实机验证。
 
 ---
 
@@ -121,7 +122,8 @@
    - 原 `renders/web-perf-handoff-20261231/startup/loader-order-250ms.patch` 在 `chain/orderC.txt` 与 `chain/budgetC.txt` 上严格拆变量复测：重排顺序无收益（冷/暖 `title_settled` `17,337 / 11,950 ms` vs 基线 `16,733 / 11,557 ms`），250 ms 预算反而把前期最大长任务从 `519 / 379 ms` 恶化到 `987 / 865 ms`。`web_boot_loader.gd` 已回退至 `HEAD`，不要再用。
 2. **`isle_motor.gd` 移动通行格微优化不是 Web 整局瓶颈**：
    - 已提交 `e0d417ca`（原生微基准 2.2× 且 100% 等价），但 Web 4× 整局无稳定 FPS 提升；不要继续微抠移动碰撞，优先攻克启动编译、着色器、draw calls 与内存大头。
-3. **测试与环境坑**：
+3. **渲染与引擎行为坑（已实证验证）**：
+   - `SubViewport` 通过 `RenderingServer.viewport_set_update_mode(..., VIEWPORT_UPDATE_ONCE)` 按需休眠后，`queue_redraw()` 会经 `CanvasItem.draw` 正常唤醒，但**仅修改 `modulate` 不会触发重绘**，且**修改 `SubViewport.size` 必须手动标脏**，否则新纹理会清空成透明黑；新增户外 UI 动画需纳入 `_needs_continuous_ui_viewport()` 或显式 `mark_ui_viewport_dirty()`。
    - `godot/tools/isle_staged_startup_check.gd` 必须**串行 + 独立 `TMP_HOME`**运行，与其它 Godot 检查并行会报伪失败 `invalid_startup_preview`。
    - `tools/test_benchmark_web.py` 需带 Pillow 的 Python 环境（当前可用 `/tmp/mv-chain.ASLebI/py/bin/python`）。
    - Mac Chrome 传 `--use-angle=gl` 会静默回退到 SwiftShader，切勿误当硬件 GL 后端。

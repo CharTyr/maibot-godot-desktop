@@ -968,10 +968,10 @@ func _draw() -> void:
 		var face_bh := M.draw_keycap(self, _build_home_rect, "normal", _kstate.is_pressed("build_home"), _kstate.is_hovered("build_home"))
 		M.draw_text(self, f, Vector2(face_bh.position.x, M.text_baseline_y(face_bh.position.y, face_bh.size.y, 12)), M.fit_text_px("+ 建新屋", face_bh.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face_bh.size.x, 12, M.COL_INK_DEEP)
 	if _add_resident_rect.has_area():
-		var face_add := M.draw_keycap(self, _add_resident_rect, "mint", _kstate.is_pressed("add_res"), _kstate.is_hovered("add_res"))
+		var face_add := M.draw_keycap(self, _add_resident_rect, "normal", _kstate.is_pressed("add_res"), _kstate.is_hovered("add_res"))
 		var add_lbl := "+ 新增居民"
 		var add_fs := 12
-		M.draw_text(self, f, Vector2(face_add.position.x, M.text_baseline_y(face_add.position.y, face_add.size.y, add_fs)), M.fit_text_px(add_lbl, face_add.size.x - 4.0, add_fs), HORIZONTAL_ALIGNMENT_CENTER, face_add.size.x, add_fs, M.COL_ON_INK)
+		M.draw_text(self, f, Vector2(face_add.position.x, M.text_baseline_y(face_add.position.y, face_add.size.y, add_fs)), M.fit_text_px(add_lbl, face_add.size.x - 4.0, add_fs), HORIZONTAL_ALIGNMENT_CENTER, face_add.size.x, add_fs, M.COL_INK_DEEP)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# Single Recessed LCD split by 1px vertical hairline (hidden while full-width subview is open)
@@ -1025,7 +1025,6 @@ func _draw_resident_cards(f: Font, reg: ValleyCharacterRegistry) -> void:
 		var lines := M.wrap_text_px(_resident_display_name(ids[start + i]), card_w - 10.0, BODY_FS)
 		names.append(lines)
 		label_h = maxf(label_h, lines.size() * 14.0)
-	var status_h := 0.0 if two_rows else 18.0
 	for i in range(count):
 		var vid := ids[start + i]
 		var pos := grid.position + Vector2(i % 2 * (card_w + gap), floorf(i * 0.5) * (card_h + gap))
@@ -1036,7 +1035,7 @@ func _draw_resident_cards(f: Font, reg: ValleyCharacterRegistry) -> void:
 		if selected:
 			M.draw_focus_brackets(self, card, 0.0, M.COL_HOT)
 		var inner := face.grow(-4.0)
-		var art := Rect2(inner.position, Vector2(inner.size.x, inner.size.y - label_h - status_h - 3.0))
+		var art := Rect2(inner.position, Vector2(inner.size.x, inner.size.y - label_h - 3.0))
 		var tex := _get_full_body_tex(reg, vid)
 		var paper := Color("#ECF8E9") if selected else Color("#FFFDF6")
 		M._draw_round_box(self, art, paper, Color.TRANSPARENT, 0, 5)
@@ -1049,8 +1048,6 @@ func _draw_resident_cards(f: Font, reg: ValleyCharacterRegistry) -> void:
 		for line in names[i]:
 			M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(y, 14.0, BODY_FS)), line, HORIZONTAL_ALIGNMENT_CENTER, inner.size.x, BODY_FS, M.COL_ON_INK if selected else M.COL_INK_DEEP)
 			y += 14.0
-		if not two_rows:
-			M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(inner.end.y - status_h, status_h, BODY_FS)), _resident_control_badge(vid), HORIZONTAL_ALIGNMENT_CENTER, inner.size.x, BODY_FS, M.COL_INK_DEEP if selected else M.COL_SCREEN_DIM)
 		if is_camera_following_resident(vid):
 			M.draw_led(self, inner.position + Vector2(2, 2), true)
 		# Keep the displayed texture alive until redraw, even if an outfit update replaces the registry entry.
@@ -1220,7 +1217,7 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		M.draw_icon_keycap(self, _control_rect, "hand", "放手" if is_ctl else "操控", "coral" if is_ctl else "normal", _kstate.is_pressed("control"), _kstate.is_hovered("control"))
 	# Row 2: Island Chat + Companion Settings + Gift (self-gift is never offered).
 	if _chat_rect.has_area():
-		M.draw_icon_keycap(self, _chat_rect, "chat", "聊天", "mint", _kstate.is_pressed("chat"), _kstate.is_hovered("chat"))
+		M.draw_icon_keycap(self, _chat_rect, "chat", "聊天", "normal", _kstate.is_pressed("chat"), _kstate.is_hovered("chat"))
 	if _cfg_rect.has_area():
 		M.draw_icon_keycap(self, _cfg_rect, "gear", "接入", "normal", _kstate.is_pressed("cfg"), _kstate.is_hovered("cfg"))
 	if _cta_rect.has_area() and _selected_vid != "clover":

@@ -68,10 +68,6 @@ var _recent_pastimes: Array[String] = []
 var _pending_wave_rem := 0.0
 var _pending_wave_pos := Vector3.ZERO
 var _dream_seq: int = 0
-var _cam_watch_s := 0.0
-var _cam_react_cd := 0.0
-var _pending_rps_rem := 0.0
-var _pending_rps_won := false
 var _outdoor_roam_cd := 26.0
 var _co_focus_settle_cd := 4.5
 var _co_focus_active_style: Dictionary = {}
@@ -513,13 +509,17 @@ func tick(k: Node, delta: float) -> void:
 		else:
 			var in_ph_leave: bool = (k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))) or (clover_on_stage and stg_t != null and InteriorSpecs.is_player_home_site(String(stg_t.site_id)))
 			if in_ph_leave:
-				# A rested resident can stay in for the rest of the night.
-				if local(k) and Quirks.is_night(Quirks.settings(k.villagers, "clover"), k.clock.get_datetime().hour):
-					if life.fullness > Life.HUNGRY or _meal(k):
-						return
+				# A rested resident can stay in for the rest of the night; a tired one stays in and
+				# falls through to the bed search below instead of idling awake until morning.
+				var night_in: bool = local(k) and Quirks.is_night(Quirks.settings(k.villagers, "clover"), k.clock.get_datetime().hour)
+				var bed_due: bool = night_in and _needs_rest(k, true)
+				if night_in and not bed_due and (life.fullness > Life.HUNGRY or _meal(k)):
+					return
 				resume_after_rest = false
 				leave_home = false
-				if k.has_method("exit_interior_for_clover"):
+				if bed_due:
+					pass
+				elif k.has_method("exit_interior_for_clover"):
 					k.exit_interior_for_clover()
 				elif k.get("indoor_world") != null:
 					k.indoor_world.exit_home_for(k, "clover", false)
@@ -1530,14 +1530,9 @@ func _meal(k: Node) -> bool:
 
 func _finish_meal(k: Node, result: Dictionary) -> bool:
 	if result.ok:
-		if local(k) and String(result.get("item_id", "")).begins_with("dish_"):
-			# Tomodachi Life "Super All-Time Favorite" gourmet cooked-dish bliss spin!
-			k.player_actor.play_tool_action("food_bliss_spin")
-			k.player_actor.show_pixel_bubble("heart", "", 2.8)
-		else:
-			if local(k):
-				k.player_actor.play_tool_action("eat_item")
-			k.player_actor.show_pixel_bubble("apple", "", 2.6)
+		if local(k):
+			k.player_actor.play_tool_action("eat_item")
+		k.player_actor.show_pixel_bubble("heart" if String(result.get("item_id", "")).begins_with("dish_") else "apple", "", 2.6)
 		k.ui_root.refresh_all_views()
 	return result.ok
 
@@ -1566,7 +1561,7 @@ func targets(k: Node, limit := 10) -> Array:
 				task = "water"
 				if c_md.get("watered_today", false) or k.is_currently_raining():
 					continue
-				if k._find_tool_slot_by_kind("watering_can") < 0 and (not k.villagers.cabin.stock.has(CAN) or k.wallet.pocket_bells + k.wallet.abd_bells < int(k.db.get_item(CAN).buy_price)):
+				if k._find_tool_slot_by_kind("watering_can") < 0 and (not k.villagers.cabin.stock.has(CAN) or not _can_auto_buy_tool(k, CAN)):
 					continue
 		elif p.kind == "fruit_tree" and int(p.get("fruit_count", 3)) > 0:
 			task = "harvest"
@@ -1833,9 +1828,12 @@ func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 		if k._find_tool_slot_by_kind("watering_can") < 0:
 			if not automatic:
 				return {"ok": false, "reason": "need_watering_can"}
+			if not _can_auto_buy_tool(k, CAN):
+				return {"ok": false, "reason": "need_watering_can"}
 			var bought: Dictionary = k.villagers.cabin.buy(k, CAN, k.villagers.cabin.stock.get(CAN, ""))
 			if not bought.ok:
 				return bought
+			_mark_auto_tool_purchase(k)
 			cost = bought.price
 		var watered: Dictionary = k.farming.water_crop_area(cell, k.tile_map, false, "clover")
 		if watered.ok:
@@ -1963,13 +1961,31 @@ func fishing_spots(k: Node, include_shadow := false) -> Array:
 	return out
 
 
+func _can_auto_buy_tool(k: Node, item_id: String) -> bool:
+	## Autonomous top-up of a missing basic tool (rod / watering can): at most one auto purchase
+	## per day, shared with personal shopping via the persisted last_auto_shop_day.
+	## The 2400 G reserve is not required here because the hero starts with no rod and a near-empty
+	## wallet; isle_full_day_check expects the first day to include fishing.
+	var price := int(k.db.get_item(item_id).get("buy_price", 0))
+	if price <= 0 or House.funds(k) < price:
+		return false
+	var st: IsleResidentState = k.residents.get_resident("clover") if k.get("residents") != null else null
+	return st != null and st.last_auto_shop_day != int(k.clock.get_current_day_key())
+
+
+func _mark_auto_tool_purchase(k: Node) -> void:
+	var st: IsleResidentState = k.residents.get_resident("clover") if k.get("residents") != null else null
+	if st != null:
+		st.last_auto_shop_day = int(k.clock.get_current_day_key())
+
+
 func _walk_fish(k: Node) -> bool:
 	if k.pockets.count_free_slots() == 0 or k.seasonal_events.is_derby_running_for("fish"):
 		return false
 	if k._find_tool_slot_by_kind("rod") < 0:
 		if k.pockets.count_free_slots() < 2 or not k.villagers.cabin.stock.has("tool_flimsy_rod"):
 			return false
-		if k.wallet.pocket_bells + k.wallet.abd_bells < k.db.get_item("tool_flimsy_rod").buy_price:
+		if not _can_auto_buy_tool(k, "tool_flimsy_rod"):
 			return false
 	for target in fishing_spots(k).slice(0, 6):
 		var face: Vector3 = k.tile_map.cell_center_world(target.x, target.z)
@@ -1987,10 +2003,13 @@ func cast(k: Node, water: Vector2i, automatic: bool) -> Dictionary:
 	if k.pockets.count_free_slots() < 1 or k.seasonal_events.is_derby_running_for("fish"):
 		return {"ok": false, "reason": "cannot_fish"}
 	if k._find_tool_slot_by_kind("rod") < 0 and automatic and k.pockets.count_free_slots() >= 2:
+		if not _can_auto_buy_tool(k, "tool_flimsy_rod"):
+			return {"ok": false, "reason": "need_rod"}
 		var shop: Cabin = k.villagers.cabin
 		var purchase := shop.buy(k, "tool_flimsy_rod", shop.stock.get("tool_flimsy_rod", ""))
 		if not purchase.ok:
 			return purchase
+		_mark_auto_tool_purchase(k)
 	var prev_eq: int = k.pockets.equipped_slot
 	var rod: int = k._find_tool_slot_by_kind("rod")
 	if rod < 0 or not k.pockets.equip_slot(rod):
@@ -2120,8 +2139,6 @@ func _clear_micro_runtime(k: Node) -> void:
 	_watch_uid = ""
 	_shop_resume_rem = 0.0
 	_pending_wave_rem = 0.0
-	_pending_rps_rem = 0.0
-	_cam_watch_s = 0.0
 	if k != null and k.player_actor != null:
 		k.player_actor.clear_curiosity_gaze()
 
@@ -2142,91 +2159,6 @@ func _refresh_rest_dream_bubble(k: Node) -> void:
 	else:
 		k.player_actor.show_pixel_bubble("sleep", "", 8.6)
 		rest_bubble = 8.8
-
-
-static func is_camera_watching_closely(k: Node, actor_pos: Vector3, radius_m: float = 2.65) -> bool:
-	if k == null or k.camera_rig == null:
-		return false
-	var cr = k.camera_rig
-	var step_now: int = int(cr.pixel_scale_step)
-	var zoomed_close := false
-	if bool(cr.indoor_mode):
-		var min_in: int = int(cr._min_pixel_scale()) if cr.has_method("_min_pixel_scale") else 2
-		zoomed_close = step_now >= mini(8, min_in + 1) or step_now >= 5
-	else:
-		zoomed_close = step_now >= 4
-	if not zoomed_close:
-		return false
-	var z_off: float = 0.15 if bool(cr.indoor_mode) else float((cr.follow_offset as Vector3).z)
-	var focus_xz := Vector2(float(cr.locked_target_pos.x), float(cr.locked_target_pos.z) - z_off)
-	return focus_xz.distance_to(Vector2(actor_pos.x, actor_pos.z)) <= radius_m
-
-
-func trigger_fourth_wall_reaction(k: Node) -> bool:
-	if k == null or k.player_actor == null or not local(k) or blocked(k) or angling or walking or k.villagers.life.mode != "awake":
-		return false
-	_cam_react_cd = 38.0
-	_cam_watch_s = 0.0
-	var actor: ValleyResidentActor = k.player_actor
-	actor.clear_curiosity_gaze()
-	if not actor.is_seated_or_seating():
-		var cy := deg_to_rad(actor.cam_yaw_deg)
-		actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(sin(cy), 0.0, cos(cy)) * 2.2, 4.2)
-	var temp := Quirks.resolve_temperament(k.villagers, "clover")
-	var react := Quirks.fourth_wall_reaction_for(temp, _rng_micro(k).randf())
-	actor.play_tool_action(String(react.get("action", "fourth_wall_wave")))
-	actor.show_pixel_bubble(String(react.get("emote", "happy")), "", 2.6)
-	return true
-
-
-func _tick_fourth_wall_and_duo_timers(k: Node, delta: float) -> void:
-	if _cam_react_cd > 0.0:
-		_cam_react_cd = maxf(0.0, _cam_react_cd - delta)
-	if _pending_rps_rem > 0.0:
-		_pending_rps_rem -= delta
-		if _pending_rps_rem <= 0.0 and local(k) and not blocked(k) and not walking and not angling and k.player_actor != null:
-			if _pending_rps_won:
-				k.player_actor.play_tool_action("rps_win")
-				k.player_actor.show_pixel_bubble("happy", "", 2.3)
-			else:
-				k.player_actor.play_tool_action("rps_lose")
-				k.player_actor.show_pixel_bubble("sweat", "", 2.3)
-	if delta >= 0.5 or k == null or k.player_actor == null or not local(k) or blocked(k) or walking or angling or k.player_controller.is_moving():
-		_cam_watch_s = 0.0
-		return
-	if _cam_react_cd <= 0.0 and not k.player_actor.is_tool_action_active() and is_camera_watching_closely(k, k.player_actor.current_anchor_pos):
-		_cam_watch_s += delta
-		if _cam_watch_s >= 2.5:
-			trigger_fourth_wall_reaction(k)
-	else:
-		_cam_watch_s = maxf(0.0, _cam_watch_s - delta * 1.5)
-
-
-func notify_partner_duo_game(k: Node, game_kind: String, partner_pos: Vector3, clover_wins: bool = true) -> bool:
-	if k == null or k.player_actor == null or not local(k) or blocked(k) or angling or walking or k.villagers.life.mode != "awake":
-		return false
-	if is_co_focus_serene(k) and game_kind in ["rps", "sync_dance"]:
-		return false
-	if k.player_actor.is_seated_or_seating() or k.player_controller.is_moving() or not activity.is_empty():
-		return false
-	var actor: ValleyResidentActor = k.player_actor
-	actor.clear_curiosity_gaze()
-	if game_kind == "rps":
-		actor.face_towards_world_pos(partner_pos, 4.0)
-		actor.play_tool_action("rps_throw", partner_pos)
-		actor.show_pixel_bubble("think", "", 1.15)
-		_pending_rps_rem = 1.16
-		_pending_rps_won = clover_wins
-		_idle_act_cd = maxf(_idle_act_cd, 10.0)
-		return true
-	if game_kind == "sync_dance":
-		var cy := deg_to_rad(actor.cam_yaw_deg)
-		actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(sin(cy), 0.0, cos(cy)) * 2.2, 4.0)
-		actor.play_tool_action("sync_happy_dance")
-		actor.show_pixel_bubble("music", "", 2.4)
-		_idle_act_cd = maxf(_idle_act_cd, 10.0)
-		return true
-	return false
 
 
 func notify_partner_wave(k: Node, partner_pos: Vector3) -> void:
@@ -2255,7 +2187,6 @@ func _process_pending_partner_wave(k: Node, delta: float) -> void:
 
 func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 	_process_pending_partner_wave(k, delta)
-	_tick_fourth_wall_and_duo_timers(k, delta)
 	if k.player_actor == null or k.player_actor.is_tool_action_active():
 		return
 	var r := _rng_micro(k)
@@ -2280,7 +2211,6 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 	if _micro_cd > 0.0:
 		return
 	var serene_focus := is_co_focus_serene(k)
-	var focus_style := get_co_focus_style(k) if serene_focus else {}
 	var hour: int = int(k.clock.get_datetime().get("hour", 12))
 	match activity:
 		"read":
@@ -2315,10 +2245,7 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 					k.player_actor.look_at_curiosity(s_focus, 3.0, true)
 		"vignette":
 			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(4.6, 7.2)
-			if serene_focus and _vignette_kind == "rug_roll":
-				k.player_actor.play_tool_action(String(focus_style.get("action", "sip_drink")))
-			else:
-				_replay_vignette_beat(k)
+			_replay_vignette_beat(k)
 		"view":
 			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else r.randf_range(6.4, 11.5)
 			var v_focus := _scan_curiosity_target(k)
@@ -2385,7 +2312,6 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 
 func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 	_process_pending_partner_wave(k, delta)
-	_tick_fourth_wall_and_duo_timers(k, delta)
 	if delta >= 0.5 or k.player_actor == null or blocked(k) or angling:
 		return
 	if inside and not _clover_on_active_stage(k):
@@ -2409,10 +2335,7 @@ func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 				if not cf_prop.is_empty() and micro_prop != cf_prop:
 					micro_prop = cf_prop
 					k._sync_player_handheld_prop()
-				var cf_act := String(cf_st.get("action", "hum_sway"))
-				if cf_act in ["sync_happy_dance", "floor_roll"]:
-					cf_act = "hum_sway"
-				k.player_actor.play_tool_action(cf_act)
+				k.player_actor.play_tool_action(String(cf_st.get("action", "hum_sway")))
 		return
 	_gaze_cd -= delta
 	if _gaze_cd <= 0.0:
@@ -2452,13 +2375,9 @@ func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 		_idle_act_cd = r.randf_range(14.5, 23.5)
 		var fire_p := _nearest_outdoor_campfire_pos(k, 3.8)
 		var hr_i := int(k.clock.get_datetime().get("hour", 12))
-		var chilly_or_wet: bool = bool(k.is_currently_raining()) or hr_i >= 21 or hr_i < 6
 		var temp_i := Quirks.resolve_temperament(k.villagers, "clover")
 		if not inside and fire_p.is_finite():
 			k.player_actor.play_tool_action("warm_hands", fire_p)
-		elif chilly_or_wet and r.randf() < 0.22:
-			k.player_actor.play_tool_action("cute_sneeze_hiccup")
-			k.player_actor.show_pixel_bubble("sweat", "", 2.1)
 		elif not inside and (k.is_currently_raining() or hr_i >= 19 or hr_i < 5) and r.randf() < 0.58:
 			k.player_actor.play_tool_action("sky_gaze_wish")
 		else:
@@ -2719,7 +2638,7 @@ func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 			if not vkind.is_empty():
 				cands.append({"kind": "vignette", "uid": uid, "room": rid, "vignette_kind": vkind, "item_id": iid})
 	var r := _rng_micro(k)
-	# Tomodachi Life ("人森") spatial room vignettes in current room: rug/floor rolling, floor sitting & window peeking!
+	# Spatial room vignettes in current room: floor sitting & window peeking.
 	for spot_opt in _collect_tomodachi_room_spots(k, r):
 		cands.append(spot_opt)
 	if cands.is_empty():
@@ -2743,13 +2662,13 @@ func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 	return false
 
 
-func _collect_tomodachi_room_spots(k: Node, r: RandomNumberGenerator) -> Array[Dictionary]:
+func _collect_tomodachi_room_spots(k: Node, _r: RandomNumberGenerator) -> Array[Dictionary]:
 	var spots: Array[Dictionary] = []
 	var stage: Variant = k.get("_interior_stage")
 	if stage == null or not is_instance_valid(stage) or not stage.is_active or not InteriorSpecs.is_player_home_site(String(stage.site_id)) or stage.walk == null:
 		return spots
 	var cur_room: String = stage.room_id
-	# 1. Rug or open living-room floor spot for carefree floor_roll (ゴロゴロ) / floor_sit_relax
+	# 1. Rug or open living-room floor spot for floor_sit_relax
 	var floor_spot := Vector3.INF
 	for it_v in stage.get_room_items():
 		var it := it_v as Dictionary
@@ -2762,20 +2681,19 @@ func _collect_tomodachi_room_spots(k: Node, r: RandomNumberGenerator) -> Array[D
 		if not ent.has("world_pos"):
 			continue
 		var rp := Vector3((ent.world_pos as Vector3).x, 0.0, (ent.world_pos as Vector3).z)
-		if _has_floor_roll_clearance(stage, rp):
+		if _has_floor_sit_clearance(stage, rp):
 			floor_spot = rp
 			break
 	if not floor_spot.is_finite():
 		for probe in [Vector3(0.0, 0.0, 0.35), Vector3(0.0, 0.0, -0.35), Vector3(-0.75, 0.0, 0.35), Vector3(0.75, 0.0, 0.35)]:
-			if _has_floor_roll_clearance(stage, probe):
+			if _has_floor_sit_clearance(stage, probe):
 				floor_spot = probe
 				break
 	if floor_spot.is_finite():
-		var v_fl := "rug_roll" if r.randf() < 0.62 else "floor_sit"
 		spots.append({
 			"kind": "spot_vignette",
 			"room": cur_room,
-			"vignette_kind": v_fl,
+			"vignette_kind": "floor_sit",
 			"stand_pos": floor_spot,
 			"face_pos": floor_spot + Vector3(0.0, 0.0, 1.8),
 		})
@@ -2821,7 +2739,7 @@ func _collect_tomodachi_room_spots(k: Node, r: RandomNumberGenerator) -> Array[D
 	return spots
 
 
-static func _has_floor_roll_clearance(stage: Variant, p: Vector3) -> bool:
+static func _has_floor_sit_clearance(stage: Variant, p: Vector3) -> bool:
 	if stage == null or stage.walk == null:
 		return false
 	for off in [Vector2.ZERO, Vector2(-0.58, 0.0), Vector2(0.58, 0.0), Vector2(0.0, -0.45), Vector2(0.0, 0.55)]:
@@ -2993,11 +2911,6 @@ func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
 			k.player_actor.play_tool_action("interact_touch", wp)
 			var c_em: String = "fish" if (k.db != null and (bool(k.db.item_has_tag(_vignette_item_id, "fish")) or bool(k.db.item_has_tag(_vignette_item_id, "sea")))) else "leaf"
 			k.player_actor.show_pixel_bubble(c_em, "", 2.4)
-		"rug_roll":
-			var cam_f: Vector3 = (k.player_actor.current_anchor_pos as Vector3) + Vector3(0.0, 0.0, 2.0)
-			k.player_actor.face_towards_world_pos(cam_f, 4.5)
-			k.player_actor.play_tool_action("floor_roll")
-			k.player_actor.show_pixel_bubble("happy" if _rng_micro(k).randf() < 0.6 else "music", "", 2.5)
 		"floor_sit":
 			var cam_f2: Vector3 = (k.player_actor.current_anchor_pos as Vector3) + Vector3(0.0, 0.0, 2.0)
 			k.player_actor.face_towards_world_pos(cam_f2, 4.5)
@@ -3013,14 +2926,10 @@ func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
 			var w_em: String = "leaf" if bool(k.is_currently_raining()) else ("star" if (hr_wp >= 19 or hr_wp < 6) else "sun")
 			k.player_actor.show_pixel_bubble(w_em, "", 2.5)
 		"workbench":
-			if _rng_micro(k).randf() < 0.55:
-				k.player_actor.play_tool_action("chin_think_eureka", wp)
-				k.player_actor.show_pixel_bubble("lamp", "", 2.3)
-			else:
-				k.player_actor.play_tool_action("interact_touch", wp)
-				k.player_actor.show_pixel_bubble("sparkle", "", 2.3)
+			k.player_actor.play_tool_action("interact_touch", wp)
+			k.player_actor.show_pixel_bubble("lamp" if _rng_micro(k).randf() < 0.55 else "sparkle", "", 2.3)
 		"bookshelf_browse":
-			k.player_actor.play_tool_action("chin_think_eureka", wp)
+			k.player_actor.play_tool_action("interact_touch", wp)
 			k.player_actor.show_pixel_bubble("book", "", 2.3)
 		"guest_chat":
 			var gf := _vignette_focus
@@ -3341,17 +3250,13 @@ func _replay_outdoor_micro_excursion_beat(k: Node, r: RandomNumberGenerator) -> 
 			if _stroll_focus.is_finite():
 				k.player_actor.face_towards_world_pos(_stroll_focus, 4.2)
 				k.player_actor.look_at_curiosity(_stroll_focus + Vector3(0.0, 0.85, 0.0), 3.0, false)
-			if r.randf() < 0.58:
-				k.player_actor.play_tool_action("chin_think_eureka", _stroll_focus)
-				k.player_actor.show_pixel_bubble("lamp", "", 2.3)
-			else:
-				k.player_actor.play_tool_action("interact_touch", _stroll_focus)
-				k.player_actor.show_pixel_bubble("sparkle", "", 2.2)
+			k.player_actor.play_tool_action("interact_touch", _stroll_focus)
+			k.player_actor.show_pixel_bubble("lamp" if r.randf() < 0.58 else "sparkle", "", 2.2)
 		"bulletin":
 			if _stroll_focus.is_finite():
 				k.player_actor.face_towards_world_pos(_stroll_focus, 4.2)
 				k.player_actor.look_at_curiosity(_stroll_focus + Vector3(0.0, 1.1, 0.0), 3.2, false)
-			k.player_actor.play_tool_action("chin_think_eureka", _stroll_focus)
+			k.player_actor.play_tool_action("sky_gaze_wish", _stroll_focus)
 			k.player_actor.show_pixel_bubble("question" if r.randf() < 0.5 else "lamp", "", 2.2)
 		"music":
 			if _stroll_focus.is_finite():
@@ -3359,7 +3264,7 @@ func _replay_outdoor_micro_excursion_beat(k: Node, r: RandomNumberGenerator) -> 
 			if is_co_focus_serene(k):
 				k.player_actor.play_tool_action("hum_sway", _stroll_focus)
 			else:
-				k.player_actor.play_tool_action("sync_happy_dance" if r.randf() < 0.45 else "hum_sway", _stroll_focus)
+				k.player_actor.play_tool_action("hum_sway", _stroll_focus)
 				k.player_actor.show_pixel_bubble("music", "", 2.4)
 		"bug_watch":
 			if _stroll_focus.is_finite():

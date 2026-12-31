@@ -2322,6 +2322,35 @@ static func _validate_placement_sale_meta(raw: Variant, errs: Array[String]) -> 
 		return
 
 
+func _validate_surface_child_host(pd: Dictionary, pmeta: Dictionary, errs: Array[String]) -> void:
+	## Tabletop children must reference a live (or voxel-surface) host and sit inside the map / host rect.
+	if not (pmeta["host_pid"] is String):
+		errs.append("invalid_surface_child_host_pid")
+		return
+	var hpid := String(pmeta["host_pid"])
+	var ccx := int(pd.get("cx", -1))
+	var ccz := int(pd.get("cz", -1))
+	if not in_bounds(ccx, ccz):
+		errs.append("surface_child_out_of_bounds")
+		return
+	if is_voxel_surface_host(hpid):
+		if parse_voxel_surface_host(hpid) != Vector2i(ccx, ccz):
+			errs.append("surface_child_voxel_host_mismatch")
+		return
+	var host_v: Variant = placements.get(hpid, null)
+	if hpid.is_empty() or not (host_v is Dictionary):
+		errs.append("surface_child_missing_host")
+		return
+	var host := host_v as Dictionary
+	var hmeta_v: Variant = host.get("meta", null)
+	if hmeta_v is Dictionary and (hmeta_v as Dictionary).has("host_pid"):
+		errs.append("surface_child_nested_host")
+		return
+	var hr := Rect2i(int(host.get("cx", 0)), int(host.get("cz", 0)), maxi(1, int(host.get("w", 1))), maxi(1, int(host.get("h", 1))))
+	if not hr.has_point(Vector2i(ccx, ccz)):
+		errs.append("surface_child_outside_host")
+
+
 static func _validate_placement_stall_meta(raw: Variant, errs: Array[String]) -> void:
 	if not (raw is Dictionary):
 		errs.append("invalid_placement_stall_type")
@@ -2519,6 +2548,8 @@ func validate_state() -> Array[String]:
 				_validate_placement_sale_meta(pmeta["sale"], errs)
 			if pmeta.has("stall"):
 				_validate_placement_stall_meta(pmeta["stall"], errs)
+			if pmeta.has("host_pid"):
+				_validate_surface_child_host(pd, pmeta, errs)
 	if landmarks.has("commerce_v1"):
 		_validate_commerce_v1_landmark(landmarks["commerce_v1"], errs)
 	if landmarks.has("voxel_blocks_v1"):

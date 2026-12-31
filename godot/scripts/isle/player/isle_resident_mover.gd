@@ -128,6 +128,7 @@ var nav_prio: int = PRIO_PLAYER_OR_AGENT
 var autonomy_plan_seq: int = -1
 var autonomy_target_cell: Vector2i = Vector2i(-99, -99)
 var autonomy_mode: String = ""
+var autonomy_personal_duty: String = ""
 
 # Subtle 3D ground destination ring showing where this resident is walking.
 var _dest_ring_node: MeshInstance3D = null
@@ -313,10 +314,12 @@ func _begin_execution(p_source: String, p_meta: Dictionary, act: Dictionary) -> 
 		autonomy_plan_seq = int(p_meta.get("plan_seq", -1))
 		autonomy_target_cell = p_meta.get("target_cell", Vector2i(-99, -99)) as Vector2i
 		autonomy_mode = String(p_meta.get("mode", "walk"))
+		autonomy_personal_duty = String(p_meta.get("personal_duty", "")).strip_edges()
 	else:
 		autonomy_plan_seq = -1
 		autonomy_target_cell = Vector2i(-99, -99)
 		autonomy_mode = ""
+		autonomy_personal_duty = ""
 	execution_started.emit(active_execution_id)
 	return active_execution_id
 
@@ -345,6 +348,7 @@ func get_autonomy_tag() -> Dictionary:
 		"plan_seq": autonomy_plan_seq,
 		"target_cell": autonomy_target_cell,
 		"mode": autonomy_mode,
+		"personal_duty": autonomy_personal_duty,
 	}
 
 

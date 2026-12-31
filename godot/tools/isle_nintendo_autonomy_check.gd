@@ -1,12 +1,13 @@
 extends "res://tools/isle_home_routine_check.gd"
-## End-to-End Verification of Nintendo & Tomodachi Life ("人森") Offline Resident Micro-Theatre & Co-Living Chemistry:
-##   1. All 23 3D voxel micro-life & Tomodachi Life choreographies, floor-roll hat clearance (>0.01m), seated leg-dangle, cup-to-mouth lift, and clean zero-drift rest
+## End-to-End Verification of Offline Resident Micro-Life & Co-Living Chemistry:
+##   1. All 13 natural 3D voxel micro-life choreographies, floor-sit hat clearance, seated leg-dangle, cup-to-mouth lift, and clean zero-drift rest
+##      (removed signature stunts must normalize to "")
 ##   2. Smooth 3D curiosity head-gaze tracking & clean zero-angle snap on release
 ##   3. Offline Hero weather/night auto-poise (rain umbrella, starlight lantern) + instant player/indoor preemption
-##   4. Multi-room home discovery, domestic hobby vignettes + Tomodachi Life rug floor-rolling & window-peeking
-##   5. Read-only personality temperament derivation (zero profile mutations), sleep dream thought-clouds, dish_* food_bliss_spin, fourth-wall close-up camera reaction
+##   4. Multi-room home discovery, domestic hobby vignettes + floor sitting & window-peeking
+##   5. Read-only personality temperament derivation (zero profile mutations), sleep dream thought-clouds, calm cooked-dish meal
 ##   6. Two-resident co-living chemistry: per-socket plaza bench duet, mutual proximity wave, daytime porch tea breather,
-##      indoor shopkeeper micro-life, evening Partner house-call visit, and 2-person RPS duel & synchronized happy dance
+##      indoor shopkeeper micro-life, evening Partner house-call visit
 
 const ToolMotion = preload("res://scripts/isle/world/isle_voxel_tool_motion.gd")
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
@@ -66,7 +67,7 @@ static func _rm_tree(abs_dir: String) -> void:
 	DirAccess.remove_absolute(abs_dir)
 
 
-func _min_rig_surface_local_y(actor: ValleyResidentActor) -> float:
+func _min_rig_surface_local_y(actor: ValleyResidentActor, under_node: String = "") -> float:
 	var rig: VoxelActorRig = actor.voxel_rig
 	var min_y := INF
 	for item_v in rig.surfaces:
@@ -75,9 +76,14 @@ func _min_rig_surface_local_y(actor: ValleyResidentActor) -> float:
 			continue
 		var xf := Transform3D.IDENTITY
 		var cur: Node3D = mi
+		var in_branch := under_node.is_empty()
 		while cur != null and cur != actor:
 			xf = cur.transform * xf
+			if String(cur.name) == under_node:
+				in_branch = true
 			cur = cur.get_parent() as Node3D
+		if not in_branch:
+			continue
 		var bb := mi.mesh.get_aabb()
 		for ix in [0.0, 1.0]:
 			for iy in [0.0, 1.0]:
@@ -85,6 +91,11 @@ func _min_rig_surface_local_y(actor: ValleyResidentActor) -> float:
 					var p_loc := xf * Vector3(bb.position.x + bb.size.x * ix, bb.position.y + bb.size.y * iy, bb.position.z + bb.size.z * iz)
 					min_y = minf(min_y, p_loc.y)
 	return min_y
+
+
+static func removed_motion_kinds() -> Array[String]:
+	return ["floor_roll", "food_bliss_spin", "sync_happy_dance", "rps_throw", "rps_win", "rps_lose",
+		"fourth_wall_wave", "camera_shy_blush", "cute_sneeze_hiccup", "chin_think_eureka"]
 
 
 func _verify_micro_choreographies_and_curiosity_gaze() -> void:
@@ -98,31 +109,60 @@ func _verify_micro_choreographies_and_curiosity_gaze() -> void:
 		"stretch_yawn", "sip_drink", "turn_page", "swing_legs", "doze_nod",
 		"hum_sway", "warm_hands", "admire_mirror", "sketch_paint",
 		"play_instrument", "sky_gaze_wish",
-		"floor_roll", "floor_sit_relax", "fourth_wall_wave", "camera_shy_blush",
-		"chin_think_eureka", "food_bliss_spin", "cute_sneeze_hiccup", "window_peek",
-		"rps_throw", "rps_win", "rps_lose", "sync_happy_dance",
+		"floor_sit_relax", "window_peek",
 	]
 	for ck in choreo_kinds:
 		check(ToolMotion.normalize_kind(ck) == ck, "normalize_kind " + ck)
+		check(ToolMotion.ACTION_DURATIONS.has(ck) and float(ToolMotion.ACTION_DURATIONS[ck]) > 0.0, "positive duration for " + ck)
 		var pose := ToolMotion.eval_rig_pose(ck, 0.42, 1, false, true)
 		check(not pose.is_empty(), "non-empty rig pose for " + ck)
+	check(ToolMotion.normalize_kind("floor_sit") == "floor_sit_relax" and ToolMotion.normalize_kind("peek_window") == "window_peek",
+		"floor_sit / peek_window aliases stay")
 
-	# Verify Tomodachi Life floor_roll keeps hats/hair cleanly above ground (y >= 0.0) across roll extremes & returns to exact rest!
+	# The removed signature stunts are fully gone: aliases, durations and hand-tuck kinds.
+	var removed_kinds: Array[String] = [
+		"floor_roll", "gorogoro", "rug_roll",
+		"food_bliss_spin", "favorite_food_spin",
+		"sync_happy_dance", "happy_dance",
+		"rps_throw", "rps_win", "rps_lose",
+		"fourth_wall_wave", "screen_wave", "camera_shy_blush", "shy_blush",
+		"cute_sneeze_hiccup", "sneeze",
+		"chin_think_eureka", "eureka",
+	]
+	for rk in removed_kinds:
+		check(ToolMotion.normalize_kind(rk) == "", "removed motion normalizes to empty: " + rk)
+		check(not ToolMotion.ACTION_DURATIONS.has(rk) and not ToolMotion.TWO_HAND_TUCK_KINDS.has(rk), "removed motion has no duration/hand kind: " + rk)
+		check(not actor.play_tool_action(rk), "actor refuses removed motion " + rk)
+	var quirk_fns: Array[String] = []
+	for m_d in (Quirks as Script).get_script_method_list():
+		quirk_fns.append(String((m_d as Dictionary).get("name", "")))
+	check(not quirk_fns.has("fourth_wall_reaction_for") and quirk_fns.has("pick_signature_idle_quirk") and not k.hero_life.has_method("trigger_fourth_wall_reaction")
+		and not k.hero_life.has_method("notify_partner_duo_game"), "camera fourth-wall and duo-game triggers removed")
+	for temp_q in ["dreamy", "lively", "thinker", "cool"]:
+		for roll_q in [0.05, 0.30, 0.50, 0.70, 0.95]:
+			for wet_q in [false, true]:
+				var qk_act := String(Quirks.pick_signature_idle_quirk(temp_q, wet_q, roll_q).get("action", ""))
+				check(qk_act in choreo_kinds, "idle quirk stays natural %s/%.2f/%s" % [temp_q, roll_q, str(wet_q)], qk_act)
+
+	# floor_sit_relax keeps hats/hair above the floor and returns to exact rest.
 	actor.unequip_handheld_prop()
-	check(actor.play_tool_action("floor_roll"), "trigger floor_roll")
-	var min_roll_y := INF
-	var max_abs_pelvis_x := 0.0
+	check(actor.play_tool_action("floor_sit"), "trigger floor_sit_relax via floor_sit alias")
+	check(actor.get_tool_action_kind() == "floor_sit_relax", "floor_sit alias plays floor_sit_relax", actor.get_tool_action_kind())
+	var min_head_y := INF
 	for sample_u in [0.22, 0.35, 0.50, 0.65, 0.78]:
 		actor._tool_action_t = actor._tool_action_dur * float(sample_u)
 		actor._sync_voxel_rig(0.016, true)
-		min_roll_y = minf(min_roll_y, _min_rig_surface_local_y(actor))
-		max_abs_pelvis_x = maxf(max_abs_pelvis_x, absf(rig.root_pelvis.position.x))
-	check(min_roll_y > 0.005, "floor_roll keeps all hair/hat voxel meshes cleanly above floor y=0", min_roll_y)
-	check(max_abs_pelvis_x > 0.18, "floor_roll translates body laterally across rug without sliding", max_abs_pelvis_x)
+		min_head_y = minf(min_head_y, _min_rig_surface_local_y(actor, "Head"))
+	check(min_head_y > 0.30, "floor_sit_relax keeps head, hair and hat well above floor y=0", min_head_y)
 	actor._tick_tool_action_and_fx(actor._tool_action_dur + 0.05)
 	actor._sync_voxel_rig(0.016, true)
 	check(is_zero_approx(rig.root_pelvis.position.x) and rig.root_pelvis.rotation_degrees.is_zero_approx(),
-		"floor_roll restores exact upright zero-offset pelvis on finish", [rig.root_pelvis.position, rig.root_pelvis.rotation_degrees])
+		"floor_sit_relax restores exact upright zero-offset pelvis on finish", [rig.root_pelvis.position, rig.root_pelvis.rotation_degrees])
+	check(actor.play_tool_action("window_peek", actor.current_anchor_pos + Vector3(0.0, 1.0, 2.0)) and actor.get_tool_action_kind() == "window_peek",
+		"window_peek plays", actor.get_tool_action_kind())
+	actor._tick_tool_action_and_fx(actor._tool_action_dur + 0.05)
+	actor._sync_voxel_rig(0.016, true)
+	check(not actor.is_tool_action_active() and rig.root_pelvis.rotation_degrees.is_zero_approx(), "window_peek returns to rest")
 
 	# 3D Curiosity Head-Gaze: smooth yaw & pitch toward target, then exact 0.0 snap on clear
 	actor.clear_curiosity_gaze()
@@ -251,8 +291,8 @@ func _verify_multi_room_discovery_and_hobby_vignettes() -> void:
 	await physics_frame
 	var spots := k.hero_life._collect_tomodachi_room_spots(k, k.hero_life._rng_micro(k))
 	var spot_kinds := spots.map(func(s): return String(s.get("vignette_kind", "")))
-	check(("rug_roll" in spot_kinds or "floor_sit" in spot_kinds) and "window_peek" in spot_kinds,
-		"Tomodachi Life spatial room scanner discovers open-floor roll/sit and window_peek spots", spot_kinds)
+	check("floor_sit" in spot_kinds and "window_peek" in spot_kinds and not ("rug_roll" in spot_kinds),
+		"spatial room scanner discovers open-floor sit and window_peek spots only", spot_kinds)
 
 	var serial_before: int = k.villagers.life.serial
 	check(k.hero_life._try_start_room_vignette(k, true), "start indoor domestic or spatial vignette")
@@ -332,7 +372,6 @@ func _verify_two_resident_bench_duet_and_social_chemistry() -> void:
 	p_plan["waypoint_timer"] = 8.0
 	k.autonomy.plans["starter_uchi"] = p_plan
 	k.autonomy._greet_cds.erase("starter_uchi")
-	k.autonomy.on_duo_game_player = Callable()
 	k.player_actor.clear_pixel_bubble()
 	k.autonomy.on_greet_player = func(_cid: String, p_pos: Vector3) -> void:
 		k.hero_life.notify_partner_wave(k, p_pos)
@@ -383,29 +422,9 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 	var rev_after_player: int = int(k.villagers.document("clover").get("revision", 0))
 	check(Quirks.resolve_temperament(k.villagers, "clover") == "dreamy", "Prose cannot change the selected local temperament")
 	check(int(k.villagers.document("clover").get("revision", 0)) == rev_after_player, "autonomy read leaves document revision untouched")
-	# Restore dreamy profile for shy camera blush check
 	check(k.villagers.write_document("clover", "## 性格与喜好\n温柔安静喜欢发呆喝茶的慢热少女\n", rev_after_player).ok, "set dreamy OC profile")
 
-	# 2. Fourth-Wall Close-Up Camera Awareness (zoom in pixel_scale_step >= 4 -> look into lens & react!)
-	k.hero_life.player_hold = 0.0
-	k.hero_life._cam_react_cd = 0.0
-	k.hero_life._cam_watch_s = 0.0
-	k.player_actor._tick_tool_action_and_fx(5.0)
-	var prev_step: int = k.camera_rig.pixel_scale_step
-	k.camera_rig.snap_immediate(k.player_actor.current_anchor_pos)
-	k.camera_rig.pixel_scale_step = 5
-	k.camera_rig._sync_zoom_scale_from_step()
-	check(k.hero_life.is_camera_watching_closely(k, k.player_actor.current_anchor_pos), "camera close-up focus detected at pixel_scale_step=5")
-	for _i in 30:
-		k.hero_life.tick(k, 0.10)
-	check(k.player_actor.get_tool_action_kind() in ["camera_shy_blush", "fourth_wall_wave"],
-		"close-up camera linger triggers fourth-wall reaction", k.player_actor.get_tool_action_kind())
-	check(k.player_actor.active_bubble_info.get("full_text", "") == "", "fourth-wall reaction strictly symbol-only")
-	k.camera_rig.pixel_scale_step = prev_step
-	k.camera_rig._sync_zoom_scale_from_step()
-	k.player_actor._tick_tool_action_and_fx(3.0)
-
-	# 3. "Super All-Time Favorite" Cooked Dish Gourmet Bliss Spin (dish_* -> food_bliss_spin + heart!)
+	# 2. Cooked dish: plain eat_item with a warm heart bubble, no spin stunt.
 	var dish_id := ""
 	for cand_d in ["dish_fruit_tart", "dish_tomato_pasta", "dish_sugarcane_pancakes", "dish_pumpkin_pie", "dish_veggie_curry"]:
 		if k.db.has_item(cand_d) and k.db.get_edible_stamina(cand_d) > 0:
@@ -416,24 +435,24 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 		k.pockets.add_item(dish_id, 1)
 		k.villagers.life.fullness = 20.0
 		check(k.hero_life._meal(k), "offline Clover eats cooked dish")
-		check(k.player_actor.get_tool_action_kind() == "food_bliss_spin" and k.player_actor.active_bubble_info.get("emote", "") == "heart",
-			"cooked dish triggers Tomodachi Life food_bliss_spin + heart bubble", [k.player_actor.get_tool_action_kind(), k.player_actor.active_bubble_info])
+		check(k.player_actor.get_tool_action_kind() == "eat_item" and k.player_actor.active_bubble_info.get("emote", "") == "heart",
+			"cooked dish plays eat_item + heart bubble", [k.player_actor.get_tool_action_kind(), k.player_actor.active_bubble_info])
 		k.player_actor._tick_tool_action_and_fx(3.0)
 	else:
-		check(false, "skipped cooked dish gourmet bliss spin assertions because no dish_id was found")
+		check(false, "skipped cooked dish meal assertions because no dish_id was found")
 
-	# 4. Sleep Dream Thought-Clouds (alternating Zzz and stepped wish:* dream clouds while resting!)
+	# 3. Sleep Dream Thought-Clouds (alternating Zzz and stepped wish:* dream clouds while resting!)
 	check(k.hero_life.request_rest(k, "rest", true).ok, "enter offline rest state")
 	check(k.player_actor.active_bubble_info.get("emote", "") == "sleep", "rest opens with sleep Zzz bubble")
 	k.hero_life.rest_bubble = 0.05
 	k.hero_life.tick(k, 0.10)
 	var dream_em := String(k.player_actor.active_bubble_info.get("emote", ""))
 	check(dream_em.begins_with("wish:") and k.player_actor.active_bubble_info.get("kind", "") == "wish" and k.player_actor.active_bubble_info.get("full_text", "") == "",
-		"sleeping resident floats stepped Tomodachi Life dream cloud", k.player_actor.active_bubble_info)
+		"sleeping resident floats stepped dream cloud", k.player_actor.active_bubble_info)
 	check(k.hero_life.request_rest(k, "awake", true).ok, "wake cleanly from dream rest")
 	k.player_actor._tick_tool_action_and_fx(3.0)
 
-	# 5. Evening Partner House-Call Visit in home:player + 2-Resident RPS Duel & Synchronized Happy Dance!
+	# 4. Evening Partner House-Call Visit in home:player
 	var saved_u2 := k.clock.sim_now_utc_override
 	var dt2: Dictionary = k.clock.get_datetime()
 	k.clock.sim_now_utc_override = saved_u2 + (21 - int(dt2.get("hour", 12))) * 3600
@@ -449,38 +468,13 @@ func _verify_tomodachi_dream_life_expansion() -> void:
 		check(bool(home_guest.get_meta("_visit_greet_done", false)) and home_guest.active_bubble_info.get("full_text", "") == "",
 			"visiting Partner greets Clover at foyer with symbol-only heart bubble")
 
-		# Trigger 2-Resident Rock-Paper-Scissors Duel -> throw -> winner hops & loser slumps!
-		k.player_actor._tick_tool_action_and_fx(3.0)
-		home_guest._tick_tool_action_and_fx(3.0)
-		check(k.hero_life.notify_partner_duo_game(k, "rps", home_guest.current_anchor_pos, true), "start 2-resident RPS duel")
-		home_guest.play_tool_action("rps_throw", k.player_actor.current_anchor_pos)
-		home_guest.set_meta("_visit_rps_rem", 1.16)
-		home_guest.set_meta("_visit_rps_won", false)
-		check(k.player_actor.get_tool_action_kind() == "rps_throw" and home_guest.get_tool_action_kind() == "rps_throw",
-			"both residents perform synchronized 3-beat rps_throw")
-		for _r in 14:
-			k.player_actor._process(0.10)
-			home_guest._process(0.10)
-			k.hero_life.tick(k, 0.10)
-			k._tick_home_visiting_partner_micro_life(0.10)
-		check(k.player_actor.get_tool_action_kind() == "rps_win" and home_guest.get_tool_action_kind() == "rps_lose",
-			"RPS duel resolves into rps_win cheer vs rps_lose slump", [k.player_actor.get_tool_action_kind(), home_guest.get_tool_action_kind()])
-
-		# Trigger 2-Resident Synchronized Happy Dance!
-		k.player_actor._tick_tool_action_and_fx(3.0)
-		home_guest._tick_tool_action_and_fx(3.0)
-		check(k.hero_life.notify_partner_duo_game(k, "sync_dance", home_guest.current_anchor_pos, true), "start 2-resident synchronized happy dance")
-		home_guest.play_tool_action("sync_happy_dance")
-		check(k.player_actor.get_tool_action_kind() == "sync_happy_dance" and home_guest.get_tool_action_kind() == "sync_happy_dance",
-			"both residents dance sync_happy_dance together")
-
 		# Verify decor_mode immediately clears visiting Partner so furniture placement is never obstructed
 		k.interior_stage.decor_mode = true
 		k._tick_home_visiting_partner_micro_life(0.05)
 		check(not k.interior_stage._indoor_npc_actors.has("starter_uchi"), "entering decor_mode cleanly clears visiting Partner")
 		k.interior_stage.decor_mode = false
 	else:
-		check(false, "skipped evening Partner house-call & duo-game assertions because home_guest was null")
+		check(false, "skipped evening Partner house-call assertions because home_guest was null")
 
 	k.exit_interior()
 	k.clock.sim_now_utc_override = saved_u2
@@ -647,8 +641,8 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 		var dt_21: Dictionary = k.clock.get_datetime()
 		k.clock.sim_now_utc_override = k.clock.sim_now_utc_override + (22 - int(dt_21.get("hour", 21))) * 3600 + 60
 		k._tick_home_visiting_partner_micro_life(0.10)
-		check(bool(curfew_guest.get_meta("_visit_departing", false)) and curfew_guest.get_tool_action_kind() == "fourth_wall_wave",
-			"at 22:00 curfew visiting Partner waves goodbye before walking out", curfew_guest.get_tool_action_kind())
+		check(bool(curfew_guest.get_meta("_visit_departing", false)) and not (curfew_guest.get_tool_action_kind() in removed_motion_kinds()),
+			"at 22:00 curfew visiting Partner says goodbye before walking out", curfew_guest.get_tool_action_kind())
 		for _step_d in 120:
 			if not k.interior_stage._indoor_npc_actors.has("starter_uchi"):
 				break

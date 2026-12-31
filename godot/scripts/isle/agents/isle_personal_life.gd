@@ -19,16 +19,22 @@ const TileMapData = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const VenueSemantics = preload("res://scripts/isle/facilities/isle_venue_semantics.gd")
 const PlayerCommerce = preload("res://scripts/isle/facilities/isle_player_commerce.gd")
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 
 const OUTFIT_COOLDOWN_SEC: float = 210.0 # >= 180s
 const PERSONAL_SHOP_BUFFER_BELLS: int = 2400
+const PLAYER_COMMERCE_MIN_RESERVE_BELLS: int = 120
 const DEPOSIT_FREE_SLOTS_THRESHOLD: int = 4
 const DUTY_CHECK_MIN_SEC: float = 25.0
 const DUTY_CHECK_MAX_SEC: float = 45.0
 const DUTY_CLAIM_DEFAULT_TTL_MS: int = 40000
 const DUTY_COOK_DISH_TARGET: int = 4
 const DUTY_CRAFT_MATERIAL_RESERVE: int = 8
+const DUTY_CRAFT_DUPLICATE_CAP: int = 3
+const OUTING_QUIET_MIN_SEC: float = 90.0
+const OUTING_QUIET_MAX_SEC: float = 180.0
+const STATION_PROXIMITY_MAX_M: float = 3.5
 const CONTROLLED_INVITE_GLOBAL_COOLDOWN_SEC: float = 3600.0
 const LATERAL_MIN_DX_M: float = 1.15
 const PEER_SOCIAL_RADIUS_M: float = 3.2
@@ -44,6 +50,12 @@ const MANAGER_TEND_PATROL_MAX_SEC: float = 260.0
 const DOOR_APPROACH_MAX_DIST_M: float = 2.35
 const STALL_TEND_MAX_DIST_M: float = 3.2
 const SHARE_BUBBLE_GUARD_SEC: float = 5.0
+const SLEEP_WALK_RETRY_CD_SEC: float = 35.0
+const MEAL_SEEK_COOLDOWN_SEC: float = 75.0
+const STALL_BROWSE_COOLDOWN_SEC: float = 165.0
+const FISH_HOBBY_COOLDOWN_SEC: float = 190.0
+const FISH_HOBBY_MAX_WAIT_SEC: float = 22.0
+const HOMEBODY_STAY_COOLDOWN_SEC: float = 210.0
 
 const RAIN_SHOES: Array[String] = ["shoes_rain", "shoes_boots", "shoes_mid_boots"]
 const RAIN_TOPS: Array[String] = ["top_trench", "coat_post", "coat_clover", "coat_marina", "top_poncho", "hoodie_casual"]
@@ -84,6 +96,17 @@ var _visit_cd: Dictionary = {} # cid -> remaining_sec
 var _venue_visit_cd: Dictionary = {} # cid -> remaining_sec
 var _manager_tend_cd: Dictionary = {} # cid -> remaining_sec
 var _active_neighbor_visits: Dictionary = {} # cid -> {"home_id": String, "until_s": float}
+var _sleep_walk_cd: Dictionary = {} # cid -> remaining_sec
+var _auto_home_sleep_cids: Dictionary = {} # cid -> {"home_id": String, "mode": String, "wake_exit_at": float}
+var _sleep_dream_cd: Dictionary = {} # cid -> remaining_sec
+var _meal_seek_cd: Dictionary = {} # cid -> remaining_sec
+var _stall_browse_cd: Dictionary = {} # cid -> remaining_sec
+var _fish_hobby_cd: Dictionary = {} # cid -> remaining_sec
+var _active_hobby_fishers: Dictionary = {} # cid -> {"started_s": float, "restore_slot": int, "water": Vector2i, "shadow_uid": String, "borrowed_rod": bool}
+var _homebody_cd: Dictionary = {} # cid -> remaining_sec
+var _indoor_vignette_state: Dictionary = {} # cid -> {"cd": float, "kind": String, "uid": String, "item_id": String, "last_kind": String, "focus": Vector3}
+var _next_outing_s: Dictionary = {} # cid -> sim_clock_s quiet breathing window between optional outings
+var _recent_outing_kinds: Dictionary = {} # cid -> Array[String] (last 2 optional outing kinds for variety decay)
 var _controlled_invite_cd: float = 0.0
 var _sim_clock_s: float = 0.0
 var _sweep_accum_s: float = 0.0
@@ -105,6 +128,17 @@ func reset_runtime() -> void:
 	_venue_visit_cd.clear()
 	_manager_tend_cd.clear()
 	_active_neighbor_visits.clear()
+	_sleep_walk_cd.clear()
+	_auto_home_sleep_cids.clear()
+	_sleep_dream_cd.clear()
+	_meal_seek_cd.clear()
+	_stall_browse_cd.clear()
+	_fish_hobby_cd.clear()
+	_active_hobby_fishers.clear()
+	_homebody_cd.clear()
+	_indoor_vignette_state.clear()
+	_next_outing_s.clear()
+	_recent_outing_kinds.clear()
 	_controlled_invite_cd = 0.0
 	_sim_clock_s = 0.0
 	_sweep_accum_s = 0.0
@@ -260,6 +294,24 @@ func _world_writable(k: Node) -> bool:
 	return true
 
 
+static func _is_hosting_home(k: Node) -> bool:
+	return k != null and k.get("session") != null and bool(k.session.hosting_home)
+
+
+func _mark_outing_quiet(k: Node, cid: String, st: IsleResidentState, kind: String = "") -> void:
+	var day_key: int = k.clock.get_current_day_key() if (k != null and k.get("clock") != null) else 0
+	var seed_v: int = int(k.session.world_seed) if (k != null and k.get("session") != null) else 101
+	var rng_q := Rng.for_stream(seed_v, "outing_q_%s" % cid, day_key * 1000 + int(_sim_clock_s))
+	var gap := rng_q.randf_range(OUTING_QUIET_MIN_SEC, OUTING_QUIET_MAX_SEC) * Quirks.idle_pause_scale(st)
+	_next_outing_s[cid] = _sim_clock_s + clampf(gap, 55.0, 260.0)
+	if not kind.is_empty():
+		var hist: Array = (_recent_outing_kinds.get(cid, []) as Array).duplicate()
+		hist.append(kind)
+		while hist.size() > 2:
+			hist.remove_at(0)
+		_recent_outing_kinds[cid] = hist
+
+
 func _is_resident_awake(k: Node, cid: String) -> bool:
 	var key := cid.strip_edges().to_lower()
 	if key == "clover":
@@ -337,6 +389,15 @@ func tick(k: Node, delta: float) -> void:
 	_decrement_dict_cds(_visit_cd, delta)
 	_decrement_dict_cds(_venue_visit_cd, delta)
 	_decrement_dict_cds(_manager_tend_cd, delta)
+	_decrement_dict_cds(_sleep_walk_cd, delta)
+	_decrement_dict_cds(_sleep_dream_cd, delta)
+	_decrement_dict_cds(_meal_seek_cd, delta)
+	_decrement_dict_cds(_stall_browse_cd, delta)
+	_decrement_dict_cds(_fish_hobby_cd, delta)
+	_decrement_dict_cds(_homebody_cd, delta)
+
+	# Continuous per-frame autonomous micro-loop (real hobby fishing)
+	_tick_resident_fishing(k, delta)
 
 	# End timed neighbor home visits gracefully
 	for vc_v in _active_neighbor_visits.keys():
@@ -344,9 +405,16 @@ func tick(k: Node, delta: float) -> void:
 		var vrec := _active_neighbor_visits[vc_v] as Dictionary
 		if _sim_clock_s >= float(vrec.get("until_s", 0.0)) or not _is_resident_autonomy_free(k, vc, false):
 			_active_neighbor_visits.erase(vc_v)
+			_indoor_vignette_state.erase(vc)
 			if k.indoor_world != null and k.indoor_world.is_in_home(vc, String(vrec.get("home_id", ""))):
+				k.indoor_world.clear_indoor_prop_for(k, vc)
 				if k.autonomy != null and k.autonomy.get_owner(vc) == "autonomy":
 					k.indoor_world.exit_home_for(k, vc, false)
+
+	if k.residents != null and k.clock != null:
+		var live_cids: Array[String] = k.residents.list_resident_ids()
+		_tick_auto_home_sleep_and_wake(k, live_cids, delta)
+		_tick_indoor_resident_life(k, live_cids, delta)
 
 	_sweep_accum_s += delta
 	if _sweep_accum_s < 1.5:
@@ -357,19 +425,35 @@ func tick(k: Node, delta: float) -> void:
 		return
 	var day_key: int = k.clock.get_current_day_key()
 	var cids: Array[String] = k.residents.list_resident_ids()
+	var hr_sweep: int = int(k.clock.get_datetime().get("hour", 10))
+	var hosting_now := _is_hosting_home(k)
 
 	for cid in cids:
 		if not _is_resident_autonomy_free(k, cid, false):
 			continue
+		var st_cur: IsleResidentState = k.residents.get_resident(cid)
+		# 0. Non-hero bedtime / fatigue home sleep loop (walks home to own bed!)
+		if cid != "clover" and not _sleep_walk_cd.has(cid):
+			var sl_r := try_go_home_sleep_or_rest(k, cid, false)
+			if bool(sl_r.get("ok", false)):
+				continue
+		# 0b. Non-hero seated meal arc (hungry residents walk to player diner or own home before emergency in-place fallback)
+		if cid != "clover" and not _meal_seek_cd.has(cid):
+			var bd_m: Variant = k.get_resident_body(cid)
+			var h_thr := Quirks.hungry_seek_threshold(st_cur)
+			if bd_m != null and float(bd_m.fullness) <= h_thr:
+				var meal_r := try_seated_meal(k, cid, false)
+				if bool(meal_r.get("ok", false)):
+					continue
 		# 1. Phase 2C: Full-pocket shared homestead deposit (runs even when hungry/tired so full pockets never starve recovery!)
 		if not _deposit_cd.has(cid):
 			var pk_dep: IslePockets = k.get_resident_pockets(cid)
-			if pk_dep != null and pk_dep.count_free_slots() <= DEPOSIT_FREE_SLOTS_THRESHOLD:
+			var dep_thr := Quirks.deposit_free_slots_threshold(st_cur)
+			if pk_dep != null and pk_dep.count_free_slots() <= dep_thr:
 				var dep_r := try_deposit_public_yield(k, cid, false)
 				_deposit_cd[cid] = 45.0 if bool(dep_r.get("ok", false)) else 25.0
 		if not _is_resident_autonomy_free(k, cid, true):
 			continue
-		var st_cur: IsleResidentState = k.residents.get_resident(cid)
 		# 2. Phase 2C: Weather / hobby autonomous outfit change
 		if not _outfit_cd.has(cid):
 			var w_sig := "%d|%s" % [day_key, _weather_bucket(k)]
@@ -377,35 +461,78 @@ func tick(k: Node, delta: float) -> void:
 				var out_r := try_auto_outfit(k, cid, false)
 				_last_outfit_sig[cid] = w_sig
 				_outfit_cd[cid] = OUTFIT_COOLDOWN_SEC if bool(out_r.get("ok", false)) else 180.0
+		# Nighttime restraint: no 2 AM farming, restocking, shopping, or outdoor leisure outings!
+		if Quirks.is_night(st_cur, hr_sweep):
+			continue
 		# 3. Phase 2C: Personal wallet rational shopping (< 1/day, >= price + 2400 buffer, persisted on resident state)
 		var shop_k := "%d|%s" % [day_key, cid]
-		if int(_shop_day_count.get(shop_k, 0)) < 1 and (st_cur == null or st_cur.last_auto_shop_day != day_key):
-			var hr_now: int = int(k.clock.get_datetime().get("hour", 10))
-			if hr_now >= 9 and hr_now <= 19:
+		if not hosting_now and int(_shop_day_count.get(shop_k, 0)) < 1 and (st_cur == null or st_cur.last_auto_shop_day != day_key):
+			if hr_sweep >= 9 and hr_sweep <= 19:
 				var sr := try_personal_shop(k, cid, false)
 				if bool(sr.get("ok", false)):
 					_shop_day_count[shop_k] = 1
 		# 4. Phase 2C: Low-frequency personal home light decor (persisted on resident state)
 		var dec_k := "%d|%s" % [day_key, cid]
-		if not _decor_day_done.has(dec_k) and (st_cur == null or st_cur.last_auto_decor_day != day_key):
+		if not hosting_now and not _decor_day_done.has(dec_k) and (st_cur == null or st_cur.last_auto_decor_day != day_key):
 			var dr := try_personal_home_decor(k, cid, false)
 			if bool(dr.get("ok", false)):
 				_decor_day_done[dec_k] = true
-		# 5. Phase 3C: Six long-term duties (25..45s cycle; 经营 shares unified _manager_tend_cd)
-		if not _duty_cd.has(cid):
+		# Slice-of-life quiet breathing window between optional duties & leisure outings
+		if _sim_clock_s < float(_next_outing_s.get(cid, 0.0)):
+			continue
+		# 5. Phase 3C: Six long-term duties (scaled by 勤快/慵懒/规律/随性 traits; 经营 shares unified _manager_tend_cd)
+		if not hosting_now and not _duty_cd.has(cid):
 			if st_cur != null and not st_cur.duties.is_empty():
 				var rng_d := Rng.for_stream(k.session.world_seed, "duty_cd_%s" % cid, day_key * 100 + int(_sim_clock_s))
-				_duty_cd[cid] = rng_d.randf_range(DUTY_CHECK_MIN_SEC, DUTY_CHECK_MAX_SEC)
+				_duty_cd[cid] = rng_d.randf_range(DUTY_CHECK_MIN_SEC, DUTY_CHECK_MAX_SEC) * Quirks.duty_cooldown_scale(st_cur)
 				if bool(try_run_next_duty(k, cid, false).get("ok", false)):
+					_mark_outing_quiet(k, cid, st_cur, "duty")
 					continue
 		# 5b. Phase 5B: Assigned venue / outdoor stall manager tending & restocking (unified _manager_tend_cd)
-		if not _manager_tend_cd.has(cid) and _is_assigned_commerce_manager(k, cid):
+		if not hosting_now and not _manager_tend_cd.has(cid) and _is_assigned_commerce_manager(k, cid):
 			if bool(_run_duty_commerce(k, cid, false).get("ok", false)):
+				_mark_outing_quiet(k, cid, st_cur, "commerce")
 				continue
-		# 5c. Phase 4C: Furniture-emergent venue visit matching resident hobbies/needs
-		if not _venue_visit_cd.has(cid):
-			_venue_visit_cd[cid] = VENUE_VISIT_COOLDOWN_SEC
-			try_visit_matching_venue(k, cid, false)
+		# 5c-5f. Lightweight Utility + Joy Variety candidate pool for optional leisure outings
+		# (prevents fixed waterfall order from starving lower hobbies!)
+		var leisure_cands: Array[Dictionary] = []
+		var recent_o: Array = _recent_outing_kinds.get(cid, []) as Array
+		var rng_l := Rng.for_stream(k.session.world_seed, "leisure_%s" % cid, day_key * 1000 + int(_sim_clock_s))
+		var indoors_now: bool = k._is_resident_indoors(cid)
+		if cid != "clover" and not indoors_now and not _fish_hobby_cd.has(cid):
+			if st_cur != null and (st_cur.hobbies.has("钓鱼") or Quirks.has_habit_for_hour(st_cur, hr_sweep, "fish")):
+				var sc_f := (6.0 if Quirks.has_habit_for_hour(st_cur, hr_sweep, "fish") else 4.5) * (0.40 if recent_o.has("fish") else 1.0)
+				leisure_cands.append({"kind": "fish", "score": sc_f + rng_l.randf_range(0.0, 1.8)})
+		if not indoors_now and not _venue_visit_cd.has(cid):
+			var sc_v := (4.8 if (st_cur != null and Quirks.has_habit_for_hour(st_cur, hr_sweep, "venue_visit")) else 3.2) * (0.40 if recent_o.has("venue") else 1.0)
+			leisure_cands.append({"kind": "venue", "score": sc_v + rng_l.randf_range(0.0, 1.8)})
+		if cid != "clover" and not hosting_now and not indoors_now and not _stall_browse_cd.has(cid):
+			var sc_s := (4.5 if (st_cur != null and (st_cur.hobbies.has("购物") or st_cur.hobbies.has("美食") or Quirks.has_habit_for_hour(st_cur, hr_sweep, "shop"))) else 2.8) * (0.40 if recent_o.has("stall") else 1.0)
+			leisure_cands.append({"kind": "stall", "score": sc_s + rng_l.randf_range(0.0, 1.8)})
+		if cid != "clover" and not indoors_now and not _homebody_cd.has(cid):
+			if st_cur != null and (Quirks.prefers_home_stay(st_cur) or k.is_currently_raining()):
+				var sc_h := (4.6 if Quirks.prefers_home_stay(st_cur) else 3.4) * (0.40 if recent_o.has("homebody") else 1.0)
+				leisure_cands.append({"kind": "homebody", "score": sc_h + rng_l.randf_range(0.0, 1.8)})
+		leisure_cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
+		for lc in leisure_cands:
+			var lkind := String(lc["kind"])
+			var l_ok := false
+			if lkind == "fish":
+				l_ok = bool(try_hobby_fishing(k, cid, false).get("ok", false))
+				if not l_ok:
+					_fish_hobby_cd[cid] = 45.0
+			elif lkind == "venue":
+				_venue_visit_cd[cid] = VENUE_VISIT_COOLDOWN_SEC
+				l_ok = bool(try_visit_matching_venue(k, cid, false).get("ok", false))
+			elif lkind == "stall":
+				_stall_browse_cd[cid] = STALL_BROWSE_COOLDOWN_SEC
+				l_ok = bool(try_browse_player_stall(k, cid, false).get("ok", false))
+			elif lkind == "homebody":
+				_homebody_cd[cid] = HOMEBODY_STAY_COOLDOWN_SEC
+				l_ok = bool(try_homebody_stay(k, cid, false).get("ok", false))
+			if l_ok:
+				_mark_outing_quiet(k, cid, st_cur, lkind)
+				break
 
 	# 6. Phase 3D: All-resident autonomous socialization (outdoor encounters, co-sit, food sharing, neighbor visits)
 	_tick_peer_socialization(k, cids)
@@ -842,6 +969,8 @@ func try_personal_home_decor(k: Node, cid: String, force: bool = false) -> Dicti
 	var key := cid.strip_edges().to_lower()
 	if not _world_writable(k) or k.db == null:
 		return {"ok": false, "reason": "world_unavailable"}
+	if _is_hosting_home(k):
+		return {"ok": false, "reason": "hosting_home"}
 	var st: IsleResidentState = k.residents.get_resident(key)
 	var pk: IslePockets = k.get_resident_pockets(key)
 	if st == null or pk == null:
@@ -925,6 +1054,8 @@ func try_run_next_duty(k: Node, cid: String, immediate: bool = false, force_duty
 	var key := cid.strip_edges().to_lower()
 	if not _world_writable(k):
 		return {"ok": false, "reason": "world_unavailable"}
+	if _is_hosting_home(k):
+		return {"ok": false, "reason": "hosting_home"}
 	if not immediate and not _is_resident_autonomy_free(k, key, true):
 		return {"ok": false, "reason": "not_free"}
 	if immediate and (not k.is_playable_resident(key) or k.autonomy == null or k.autonomy.get_owner(key) != "autonomy" or not _is_resident_awake(k, key)):
@@ -1197,10 +1328,13 @@ func _count_homestead_cooked_dishes(k: Node, cid: String) -> int:
 
 
 func _find_station_key(k: Node, station_tag: String, fallback_iid: String) -> Dictionary:
-	# Checks outdoor placements first, then built player_homes rooms.
+	# Checks unlocked outdoor placements first, then unlocked furniture inside built player_homes rooms.
 	for p_v in k.tile_map.placements.values():
 		var p := p_v as Dictionary
 		if String(p.get("kind", "")) != "furniture":
+			continue
+		var p_md: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
+		if bool(p.get("locked", false)) or bool(p_md.get("locked", false)):
 			continue
 		var iid := String(p.get("item_id", ""))
 		if iid == fallback_iid or (k.db != null and k.db.item_has_tag(iid, station_tag)):
@@ -1217,10 +1351,27 @@ func _find_station_key(k: Node, station_tag: String, fallback_iid: String) -> Di
 				if not (it_v is Dictionary):
 					continue
 				var it := it_v as Dictionary
+				var it_md: Dictionary = (it.get("meta", {}) as Dictionary) if (it.get("meta") is Dictionary) else {}
+				if bool(it.get("locked", false)) or bool(it_md.get("locked", false)):
+					continue
 				var iid := String(it.get("id", ""))
 				if iid == fallback_iid or (k.db != null and k.db.item_has_tag(iid, station_tag)):
-					return {"key": "in:%s:%s:%s" % [h.bound_home_id, rid, String(it.get("uid", ""))], "outdoor": false, "home_id": h.bound_home_id, "room_id": rid}
+					return {"key": "in:%s:%s:%s" % [h.bound_home_id, rid, String(it.get("uid", ""))], "outdoor": false, "home_id": h.bound_home_id, "room_id": rid, "uid": String(it.get("uid", ""))}
 	return {}
+
+
+func _count_homestead_item_stock(pk: IslePockets, homes: Array, target_iid: String) -> int:
+	var tot := 0
+	if pk != null:
+		for sd in pk.slots:
+			if not sd.is_empty() and String(sd.get("id", "")) == target_iid:
+				tot += maxi(1, int(sd.get("qty", 1)))
+	for h_v in homes:
+		if h_v != null and h_v.get("storage_items") is Array:
+			for st_v in (h_v.get("storage_items") as Array):
+				if st_v is Dictionary and String((st_v as Dictionary).get("id", "")) == target_iid:
+					tot += maxi(1, int((st_v as Dictionary).get("qty", 1)))
+	return tot
 
 
 func _run_duty_cooking(k: Node, cid: String, immediate: bool) -> Dictionary:
@@ -1453,6 +1604,8 @@ func _run_duty_crafting(k: Node, cid: String, immediate: bool) -> Dictionary:
 		var out_id := String(rec.get("output", ""))
 		if k.db.get_item_category(out_id) != "furniture":
 			continue
+		if _count_homestead_item_stock(pk, shared_homes, out_id) >= DUTY_CRAFT_DUPLICATE_CAP:
+			continue
 		var ings: Dictionary = rec.get("ingredients", {}) as Dictionary
 		if ings.is_empty():
 			continue
@@ -1551,7 +1704,11 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 	if not _is_resident_awake(k, key):
 		release_duty_target(tkey, key, claim_token)
 		return {"ok": false, "reason": "sleeping"}
-	var is_door_walk := sub.begins_with("enter_venue:") or sub.begins_with("enter_visit:")
+	var is_door_walk := sub.begins_with("enter_venue:") or sub.begins_with("enter_visit:") or sub.begins_with("go_home_sleep:") or sub.begins_with("dine_at_venue:") or sub.begins_with("dine_at_home:") or sub.begins_with("browse_stall:") or sub.begins_with("hobby_fish:") or sub.begins_with("homebody_stay:") or sub.begins_with("tend_venue:")
+	var is_world_mutating_sub := (sub in ["water_crop", "harvest_crop", "water_flower", "pickup_forage", "shake_fruit"]) or sub.begins_with("cook_dish:") or sub.begins_with("craft_item:") or sub.begins_with("tend_stall:") or sub.begins_with("tend_out_pin:") or sub.begins_with("tend_venue:") or sub.begins_with("browse_stall:")
+	if is_world_mutating_sub and _is_hosting_home(k):
+		release_duty_target(tkey, key, claim_token)
+		return {"ok": false, "reason": "hosting_home"}
 	if not is_door_walk and not duty.is_empty():
 		if duty == "经营":
 			if not has_duty(k, key, "经营") and not _is_assigned_commerce_manager(k, key):
@@ -1667,7 +1824,17 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 		else:
 			out = {"ok": false, "reason": "target_locked_or_changed"}
 	elif sub.begins_with("cook_dish:"):
-		if not pid.is_empty() and not (k.tile_map.placements as Dictionary).has(pid):
+		var st_ok_c := true
+		if not pid.is_empty():
+			if not (k.tile_map.placements as Dictionary).has(pid) or k._is_resident_indoors(key) or actor == null or not is_instance_valid(actor):
+				st_ok_c = false
+			else:
+				var pl_c := (k.tile_map.placements as Dictionary)[pid] as Dictionary
+				var md_c: Dictionary = (pl_c.get("meta", {}) as Dictionary) if (pl_c.get("meta") is Dictionary) else {}
+				var sw_c: Vector3 = k.tile_map.cell_center_world(int(pl_c.get("cx", 0)), int(pl_c.get("cz", 0)))
+				if bool(pl_c.get("locked", false)) or bool(md_c.get("locked", false)) or Vector2(actor.current_anchor_pos.x - sw_c.x, actor.current_anchor_pos.z - sw_c.z).length() > STATION_PROXIMITY_MAX_M:
+					st_ok_c = false
+		if not st_ok_c:
 			out = {"ok": false, "reason": "no_stove"}
 		else:
 			var rid_c := sub.trim_prefix("cook_dish:")
@@ -1680,11 +1847,33 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 			}
 			out = _execute_duty_cook(k, key, rid_c, cook_ctx, HomesteadStorage.collect_player_homes(k.homes, k.home), true)
 	elif sub.begins_with("craft_item:"):
-		if not pid.is_empty() and not (k.tile_map.placements as Dictionary).has(pid):
+		var st_ok_w := true
+		if not pid.is_empty():
+			if not (k.tile_map.placements as Dictionary).has(pid) or k._is_resident_indoors(key) or actor == null or not is_instance_valid(actor):
+				st_ok_w = false
+			else:
+				var pl_w := (k.tile_map.placements as Dictionary)[pid] as Dictionary
+				var md_w: Dictionary = (pl_w.get("meta", {}) as Dictionary) if (pl_w.get("meta") is Dictionary) else {}
+				var sw_w: Vector3 = k.tile_map.cell_center_world(int(pl_w.get("cx", 0)), int(pl_w.get("cz", 0)))
+				if bool(pl_w.get("locked", false)) or bool(md_w.get("locked", false)) or Vector2(actor.current_anchor_pos.x - sw_w.x, actor.current_anchor_pos.z - sw_w.z).length() > STATION_PROXIMITY_MAX_M:
+					st_ok_w = false
+		if not st_ok_w:
 			out = {"ok": false, "reason": "no_workbench"}
 		else:
 			var rid_w := sub.trim_prefix("craft_item:")
 			out = _execute_duty_craft(k, key, rid_w, HomesteadStorage.collect_player_homes(k.homes, k.home), true)
+	elif sub.begins_with("tend_venue:"):
+		var parts_tv := sub.trim_prefix("tend_venue:").split(":", false)
+		var tv_hid := String(act.get("home_id", parts_tv[0] if parts_tv.size() >= 1 else ""))
+		var tv_mine := bool(act.get("is_mine", (parts_tv.size() >= 2 and parts_tv[1] == "1")))
+		if not tv_mine and not has_duty(k, key, "经营"):
+			out = {"ok": false, "reason": "duty_revoked"}
+		else:
+			out = _execute_tend_indoor_venue(k, key, tv_hid, tv_mine, false)
+			if bool(out.get("ok", false)):
+				_set_commerce_cooldown(k, key, int(out.get("restocked_count", 0)) > 0)
+			else:
+				_set_commerce_cooldown(k, key, false)
 	elif sub.begins_with("tend_stall:"):
 		var stall_pid := sub.trim_prefix("tend_stall:")
 		if stall_pid.is_empty() or not (k.tile_map.placements as Dictionary).has(stall_pid):
@@ -1709,6 +1898,7 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 						out = {"ok": false, "reason": "too_far_from_stall"}
 					else:
 						out = _execute_tend_outdoor_stall(k, key, stall_pid, is_mgr_here)
+						_set_commerce_cooldown(k, key, int(out.get("restocked_count", 0)) > 0)
 	elif sub.begins_with("tend_out_pin:"):
 		var hpid_p := sub.trim_prefix("tend_out_pin:")
 		if not has_duty(k, key, "经营"):
@@ -1724,7 +1914,8 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 			if dist_p > STALL_TEND_MAX_DIST_M:
 				out = {"ok": false, "reason": "too_far_from_stall"}
 			else:
-				out = _execute_tend_outdoor_stall(k, key, "", false)
+				out = _execute_tend_outdoor_stall(k, key, "", false, String(act.get("target_pin_id", "")))
+				_set_commerce_cooldown(k, key, int(out.get("restocked_count", 0)) > 0)
 	elif sub.begins_with("enter_venue:"):
 		var parts_v := sub.trim_prefix("enter_venue:").split(":", false)
 		var v_hid := String(act.get("home_id", parts_v[0] if parts_v.size() >= 1 else ""))
@@ -1734,6 +1925,26 @@ func on_duty_arrived(k: Node, cid: String, act: Dictionary) -> Dictionary:
 		var vis_hid := String(act.get("home_id", sub.trim_prefix("enter_visit:")))
 		var vis_host := String(act.get("host", ""))
 		out = _complete_enter_visit(k, key, vis_host, vis_hid, false)
+	elif sub.begins_with("go_home_sleep:"):
+		var sl_hid := String(act.get("home_id", ""))
+		var sl_mode := String(act.get("sleep_mode", "sleep"))
+		out = _complete_go_home_rest(k, key, sl_hid, sl_mode, false)
+	elif sub.begins_with("dine_at_venue:"):
+		var dn_hid := String(act.get("home_id", ""))
+		out = _complete_seated_meal(k, key, dn_hid, true, false)
+	elif sub.begins_with("dine_at_home:"):
+		var dh_hid := String(act.get("home_id", ""))
+		out = _complete_seated_meal(k, key, dh_hid, false, false)
+	elif sub.begins_with("browse_stall:"):
+		var br_pid := String(act.get("pid", sub.trim_prefix("browse_stall:")))
+		out = _complete_browse_player_stall(k, key, br_pid, false)
+	elif sub.begins_with("hobby_fish:"):
+		var w_cell: Vector2i = act.get("water_cell", Vector2i(-1, -1)) as Vector2i
+		var sh_uid := String(act.get("shadow_uid", ""))
+		out = _start_resident_hobby_cast(k, key, w_cell, sh_uid)
+	elif sub.begins_with("homebody_stay:"):
+		var hb_hid := String(act.get("home_id", sub.trim_prefix("homebody_stay:")))
+		out = _complete_homebody_stay(k, key, hb_hid, false)
 
 	release_duty_target(tkey, key, claim_token)
 	out["target_key"] = tkey
@@ -1807,7 +2018,7 @@ func _try_prepare_missing_pin_stock(k: Node, cid: String, pins: Array[Dictionary
 			elif skind == "craft":
 				if not _find_station_key(k, "workbench", "furn_diy_workbench").is_empty():
 					if bool(k.diy.can_craft_on(rid, pk, "craft", 1, skip, {}, shared_homes).get("ok", false)):
-						_execute_duty_craft(k, cid, rid, shared_homes, false)
+						_execute_duty_craft(k, cid, rid, shared_homes, true)
 						return
 
 
@@ -1820,12 +2031,84 @@ func _set_commerce_cooldown(k: Node, cid: String, has_pins: bool) -> void:
 		_manager_tend_cd[cid] = rng_c.randf_range(MANAGER_TEND_PATROL_MIN_SEC, MANAGER_TEND_PATROL_MAX_SEC)
 
 
+func _execute_tend_indoor_venue(k: Node, key: String, hid_c: String, is_mine_c: bool, skip_dist_check: bool) -> Dictionary:
+	if hid_c.is_empty() or not _world_writable(k) or _is_hosting_home(k) or k.get("homes") == null or k.get("indoor_world") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	var h_obj: IsleHome = k.homes.get_home(hid_c)
+	if h_obj == null or int(h_obj.stage) < 1 or (h_obj.renovation != null and h_obj.renovation.is_under_construction()):
+		return {"ok": false, "reason": "venue_unavailable"}
+	var already_inside: bool = bool(k.indoor_world.is_in_home(key, hid_c))
+	var entered_now := false
+	if not already_inside:
+		if k.indoor_world.is_indoors(key):
+			k.indoor_world.exit_home_for(k, key, false)
+		if not skip_dist_check:
+			var door_w := _resolve_home_front_door_pos(k, hid_c)
+			var r_act: ValleyResidentActor = k.get_resident_actor(key)
+			if not door_w.is_finite() or r_act == null or not is_instance_valid(r_act):
+				return {"ok": false, "reason": "door_unreachable"}
+			if Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+				return {"ok": false, "reason": "too_far_from_door"}
+		var ent_r: Dictionary = k.indoor_world.enter_home_for(k, key, hid_c, "main", "front", true)
+		if not bool(ent_r.get("ok", false)):
+			return ent_r
+		entered_now = true
+	var comm_info: Dictionary = PlayerCommerce.collect_venue_listings(hid_c, k.homes, k.tile_map, k.db, k.get("ugc_registry"))
+	var pins_c: Array[Dictionary] = comm_info.get("sold_out_pins", []) as Array[Dictionary]
+	if not pins_c.is_empty():
+		_try_prepare_missing_pin_stock(k, key, pins_c)
+	var restock_r: Dictionary = PlayerCommerce.restock_venue_or_stall_by_manager({
+		"session": k.session,
+		"scope": "indoor",
+		"home_id": hid_c,
+		"manager_cid": key,
+		"homes_store": k.homes,
+		"tile_map": k.tile_map,
+		"residents_store": k.residents,
+		"db": k.db,
+		"catalog": k.world_props.catalog if k.get("world_props") != null else null,
+		"allow_free_slots": true,
+	})
+	var restocked_cnt := int(restock_r.get("total_placed", restock_r.get("placed_total", 0)))
+	if restocked_cnt == 0 and not is_mine_c:
+		if entered_now and k.indoor_world.is_in_home(key, hid_c):
+			k.indoor_world.exit_home_for(k, key, false)
+		return {"ok": false, "reason": "nothing_to_restock", "scope": "indoor", "home_id": hid_c, "restocked_count": 0}
+	if not already_inside or not _active_neighbor_visits.has(key) or String((_active_neighbor_visits[key] as Dictionary).get("home_id", "")) != hid_c:
+		_active_neighbor_visits[key] = {"home_id": hid_c, "until_s": _sim_clock_s + 42.0}
+	if k.get("world_props") != null and k.world_props.has_method("sync_venue_and_stall_lamps_now"):
+		k.world_props.call("sync_venue_and_stall_lamps_now")
+	if k.has_method("_has_live_interior_stage") and bool(k.call("_has_live_interior_stage")):
+		var stg: Node = k.get("_interior_stage") as Node
+		if stg != null and is_instance_valid(stg) and bool(stg.get("is_active")) and stg.has_method("reconcile"):
+			stg.call("reconcile", false)
+	if restocked_cnt > 0:
+		var v_act: ValleyResidentActor = k.get_resident_actor(key)
+		if v_act != null and is_instance_valid(v_act) and v_act.visible:
+			v_act.show_pixel_bubble("sparkle", "", 2.4)
+	if k.get("ui_root") != null:
+		k.ui_root.refresh_all_views()
+	return {
+		"ok": true,
+		"scope": "indoor",
+		"home_id": hid_c,
+		"restocked_count": restocked_cnt,
+		"patrol": restocked_cnt == 0,
+		"restock": restock_r,
+	}
+
+
 func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 	var key := cid.strip_edges().to_lower()
-	if not _world_writable(k) or k.get("homes") == null or k.get("tile_map") == null or k.get("db") == null:
+	if not _world_writable(k) or _is_hosting_home(k) or k.get("homes") == null or k.get("tile_map") == null or k.get("db") == null:
 		return {"ok": false, "reason": "world_unavailable"}
 	if not immediate and _manager_tend_cd.has(key):
 		return {"ok": false, "reason": "commerce_cooldown"}
+	if not immediate and k.get("clock") != null and k.get("residents") != null:
+		var st_cm: IsleResidentState = k.residents.get_resident(key)
+		var hr_cm: int = int(k.clock.get_datetime().get("hour", 10))
+		if Quirks.is_night(st_cm, hr_cm):
+			return {"ok": false, "reason": "night_rest"}
 	var has_comm_duty := has_duty(k, key, "经营")
 
 	# Unified candidate pool across indoor venues AND outdoor stalls, strictly prioritizing
@@ -1854,7 +2137,7 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 			"pins": pins,
 		})
 
-	# 2. Outdoor stalls & orphaned outdoor sold_out_pins
+	# 2. Outdoor stalls & individual standalone outdoor sold_out_pins (never batch-restock unrelated distant pins!)
 	var out_comm: Dictionary = PlayerCommerce.collect_outdoor_listings(k.tile_map, k.homes, k.db, k.get("ugc_registry"))
 	var all_out_pins: Array[Dictionary] = out_comm.get("sold_out_pins", []) as Array[Dictionary]
 	var claimed_pin_ids: Dictionary = {}
@@ -1887,7 +2170,6 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 		})
 
 	if has_comm_duty and not all_out_pins.is_empty():
-		var orphan_pins: Array[Dictionary] = []
 		for op in all_out_pins:
 			var pid_s := String(op.get("pin_id", ""))
 			if not pid_s.is_empty() and claimed_pin_ids.has(pid_s):
@@ -1897,23 +2179,21 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 			var op_hpid := String(op.get("host_pid", "")).strip_edges()
 			if not op_hpid.is_empty() and not (k.tile_map.placements as Dictionary).has(op_hpid):
 				continue
-			orphan_pins.append(op)
-		if not orphan_pins.is_empty():
-			var p0 := orphan_pins[0]
-			var p0_hpid := String(p0.get("host_pid", "")).strip_edges()
-			var p0_cx := int(p0.get("cx", 0))
-			var p0_cz := int(p0.get("cz", 0))
-			if not p0_hpid.is_empty() and (k.tile_map.placements as Dictionary).has(p0_hpid):
-				var p0_hpd := (k.tile_map.placements as Dictionary)[p0_hpid] as Dictionary
-				p0_cx = int(p0_hpd.get("cx", p0_cx))
-				p0_cz = int(p0_hpd.get("cz", p0_cz))
+			var op_cx := int(op.get("cx", 0))
+			var op_cz := int(op.get("cz", 0))
+			if not op_hpid.is_empty() and (k.tile_map.placements as Dictionary).has(op_hpid):
+				var op_hpd := (k.tile_map.placements as Dictionary)[op_hpid] as Dictionary
+				op_cx = int(op_hpd.get("cx", op_cx))
+				op_cz = int(op_hpd.get("cz", op_cz))
+			var op_arr: Array[Dictionary] = [op]
 			cands.append({
 				"kind": "out_pin",
-				"stall_pid": p0_hpid,
-				"cx": p0_cx,
-				"cz": p0_cz,
+				"stall_pid": op_hpid,
+				"target_pin_id": pid_s,
+				"cx": op_cx,
+				"cz": op_cz,
 				"is_mine": false,
-				"pins": orphan_pins,
+				"pins": op_arr,
 			})
 
 	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
@@ -1929,84 +2209,58 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 			_set_commerce_cooldown(k, key, false)
 		return {"ok": false, "reason": "no_commerce_target"}
 
-	var saw_pin_candidate := false
 	for ch in cands:
 		var ckind := String(ch["kind"])
 		var is_mine_c := bool(ch["is_mine"])
 		var pins_c: Array[Dictionary] = ch["pins"] as Array[Dictionary]
 		var has_pins_c := not pins_c.is_empty()
-		if has_pins_c:
-			saw_pin_candidate = true
 
 		if ckind == "indoor":
 			var hid_c := String(ch["home_id"])
 			var already_inside: bool = k.indoor_world != null and bool(k.indoor_world.is_in_home(key, hid_c))
-			# If assigned manager is already staying inside this venue and there are no sold-out pins,
-			# do NOT refresh `until_s` or fake-restock — try other candidates first.
 			if not has_pins_c and already_inside:
 				continue
 			var tkey_h := "commerce_venue:" + hid_c
 			if not claim_duty_target(tkey_h, key):
 				continue
 			var c_tok_h := get_duty_claim_token(tkey_h, key)
-			if has_pins_c:
-				_try_prepare_missing_pin_stock(k, key, pins_c)
-			var entered_now := false
-			if k.indoor_world != null and not already_inside:
-				var ent_r: Dictionary = k.indoor_world.enter_home_for(k, key, hid_c, "main", "front", true)
-				if not bool(ent_r.get("ok", false)):
+			if not immediate and not already_inside:
+				var door_w := _resolve_home_front_door_pos(k, hid_c)
+				var r_act: ValleyResidentActor = k.get_resident_actor(key)
+				if not door_w.is_finite() or r_act == null or not is_instance_valid(r_act):
 					release_duty_target(tkey_h, key, c_tok_h)
 					continue
-				entered_now = true
-			var restock_r: Dictionary = PlayerCommerce.restock_venue_or_stall_by_manager({
-				"session": k.session,
-				"scope": "indoor",
-				"home_id": hid_c,
-				"manager_cid": key,
-				"homes_store": k.homes,
-				"tile_map": k.tile_map,
-				"residents_store": k.residents,
-				"db": k.db,
-				"catalog": k.world_props.catalog if k.get("world_props") != null else null,
-				"allow_free_slots": true,
-			})
-			var restocked_cnt := int(restock_r.get("total_placed", restock_r.get("placed_total", 0)))
-			if restocked_cnt == 0 and not is_mine_c:
-				# Non-manager 经营 sweep over an already-full shop: leave & continue to next candidate!
-				if entered_now and k.indoor_world != null and k.indoor_world.is_in_home(key, hid_c):
-					k.indoor_world.exit_home_for(k, key, false)
-				release_duty_target(tkey_h, key, c_tok_h)
-				continue
-			# Only set visit duration when entering (never extend while already staying inside!)
-			if not already_inside or not _active_neighbor_visits.has(key) or String((_active_neighbor_visits[key] as Dictionary).get("home_id", "")) != hid_c:
-				_active_neighbor_visits[key] = {"home_id": hid_c, "until_s": _sim_clock_s + 42.0}
-			if k.get("world_props") != null and k.world_props.has_method("sync_venue_and_stall_lamps_now"):
-				k.world_props.call("sync_venue_and_stall_lamps_now")
-			if k.has_method("_has_live_interior_stage") and bool(k.call("_has_live_interior_stage")):
-				var stg: Node = k.get("_interior_stage") as Node
-				if stg != null and is_instance_valid(stg) and bool(stg.get("is_active")) and stg.has_method("reconcile"):
-					stg.call("reconcile", false)
-			if restocked_cnt > 0:
-				var v_act: ValleyResidentActor = k.get_resident_actor(key)
-				if v_act != null and is_instance_valid(v_act) and v_act.visible:
-					v_act.show_pixel_bubble("sparkle", "", 2.4)
-			if k.get("ui_root") != null:
-				k.ui_root.refresh_all_views()
+				if not k.indoor_world.is_indoors(key) and Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+					var payload_v := {
+						"kind": "personal_duty",
+						"duty": "经营",
+						"sub_kind": "tend_venue:%s:%d" % [hid_c, 1 if is_mine_c else 0],
+						"home_id": hid_c,
+						"is_mine": is_mine_c,
+						"target_key": tkey_h,
+						"claim_token": c_tok_h,
+						"control_gen": k.autonomy.get_control_gen(key),
+						"stand_pos": door_w,
+						"face_pos": door_w + Vector3(0.0, 0.0, -1.0),
+						"reach_m": 1.2,
+					}
+					var walk_v: Dictionary = k.command_resident_walk(key, door_w, false, "autonomy", payload_v, {"personal_duty": "tend_venue", "home_id": hid_c})
+					if bool(walk_v.get("ok", false)):
+						_set_commerce_cooldown(k, key, false)
+						return {"ok": true, "dispatched": true, "scope": "indoor", "home_id": hid_c, "sub_kind": String(payload_v["sub_kind"])}
+					release_duty_target(tkey_h, key, c_tok_h)
+					continue
+			var ind_r := _execute_tend_indoor_venue(k, key, hid_c, is_mine_c, immediate)
 			release_duty_target(tkey_h, key, c_tok_h)
-			if not immediate:
-				_set_commerce_cooldown(k, key, has_pins_c)
-			return {
-				"ok": true,
-				"scope": "indoor",
-				"home_id": hid_c,
-				"restocked_count": restocked_cnt,
-				"patrol": restocked_cnt == 0,
-				"restock": restock_r,
-			}
+			if bool(ind_r.get("ok", false)):
+				if not immediate:
+					_set_commerce_cooldown(k, key, int(ind_r.get("restocked_count", 0)) > 0)
+				return ind_r
 		else:
 			var spid := String(ch["stall_pid"])
+			var t_pin_id := String(ch.get("target_pin_id", ""))
 			var scell := Vector2i(int(ch["cx"]), int(ch["cz"]))
-			var tkey_s := ("commerce_stall:" + spid) if ckind == "stall" else ("commerce_out_pin:" + (spid if not spid.is_empty() else "%d_%d" % [scell.x, scell.y]))
+			var tkey_s := ("commerce_stall:" + spid) if ckind == "stall" else ("commerce_out_pin:" + (t_pin_id if not t_pin_id.is_empty() else (spid if not spid.is_empty() else "%d_%d" % [scell.x, scell.y])))
 			if not claim_duty_target(tkey_s, key):
 				continue
 			var c_tok_s := get_duty_claim_token(tkey_s, key)
@@ -2014,22 +2268,30 @@ func _run_duty_commerce(k: Node, cid: String, immediate: bool) -> Dictionary:
 				var sub_s := ("tend_stall:" + spid) if ckind == "stall" else ("tend_out_pin:" + spid)
 				var d_r := _dispatch_or_run_outdoor_duty(k, key, "经营", sub_s, spid, scell, tkey_s, false)
 				if bool(d_r.get("ok", false)):
-					_set_commerce_cooldown(k, key, has_pins_c)
+					if ckind == "out_pin" and not t_pin_id.is_empty() and k.player_controller != null:
+						var mv_p: Variant = k.player_controller.get_mover(key)
+						if mv_p != null:
+							var pa_p: Dictionary = mv_p.get_pending_action()
+							if not pa_p.is_empty():
+								pa_p["target_pin_id"] = t_pin_id
+								mv_p.set_pending_action(pa_p)
+					_set_commerce_cooldown(k, key, false)
 					return d_r
-				# Pathfinding / arrival failed: strictly NEVER teleport-restock; try next candidate!
 				release_duty_target(tkey_s, key, c_tok_s)
 				continue
-			var ex_r := _execute_tend_outdoor_stall(k, key, spid if ckind == "stall" else "", is_mine_c)
+			var ex_r := _execute_tend_outdoor_stall(k, key, spid if ckind == "stall" else "", is_mine_c, t_pin_id)
 			release_duty_target(tkey_s, key, c_tok_s)
 			if bool(ex_r.get("ok", false)):
 				return ex_r
 
 	if not immediate:
-		_set_commerce_cooldown(k, key, saw_pin_candidate)
+		_set_commerce_cooldown(k, key, false)
 	return {"ok": false, "reason": "nothing_to_restock"}
 
 
-func _execute_tend_outdoor_stall(k: Node, cid: String, stall_pid: String, is_assigned_manager: bool = false) -> Dictionary:
+func _execute_tend_outdoor_stall(k: Node, cid: String, stall_pid: String, is_assigned_manager: bool = false, target_pin_id: String = "") -> Dictionary:
+	if _is_hosting_home(k):
+		return {"ok": false, "reason": "hosting_home", "scope": "outdoor"}
 	var clean_mgr := cid.strip_edges().to_lower()
 	var anchor_xz := Vector2.ZERO
 	if not stall_pid.is_empty():
@@ -2040,10 +2302,12 @@ func _execute_tend_outdoor_stall(k: Node, cid: String, stall_pid: String, is_ass
 	var all_out_pins: Array[Dictionary] = PlayerCommerce.get_sold_out_pins(k.tile_map, "outdoor", "")
 	var scoped_pins: Array[Dictionary] = []
 	for p in all_out_pins:
+		if not target_pin_id.is_empty() and String(p.get("pin_id", "")) != target_pin_id:
+			continue
 		if PlayerCommerce._outdoor_pin_matches_restock_scope(k.tile_map, p, stall_pid, anchor_xz):
 			scoped_pins.append(p)
 	_try_prepare_missing_pin_stock(k, cid, scoped_pins)
-	var restock_r: Dictionary = PlayerCommerce.restock_venue_or_stall_by_manager({
+	var restock_opts := {
 		"session": k.session,
 		"scope": "outdoor",
 		"stall_pid": stall_pid,
@@ -2054,7 +2318,10 @@ func _execute_tend_outdoor_stall(k: Node, cid: String, stall_pid: String, is_ass
 		"db": k.db,
 		"catalog": k.world_props.catalog if k.get("world_props") != null else null,
 		"allow_free_slots": true,
-	})
+	}
+	if not target_pin_id.is_empty():
+		restock_opts["only_pin_id"] = target_pin_id
+	var restock_r: Dictionary = PlayerCommerce.restock_venue_or_stall_by_manager(restock_opts)
 	var restocked_cnt := int(restock_r.get("total_placed", restock_r.get("placed_total", 0)))
 	if k.get("world_props") != null:
 		if restocked_cnt > 0:
@@ -2144,12 +2411,19 @@ func _complete_enter_venue(k: Node, key: String, best_hid: String, best_cap: Str
 		k.indoor_world.sit_for(k, key, "", -1, "read", "bookshelf", false)
 	else:
 		k.indoor_world.sit_for(k, key, "", -1, "sit", "", false)
+	var st_v: IsleResidentState = k.residents.get_resident(key)
+	var dwell_s := 48.0 * Quirks.focus_duration_scale(st_v) * Quirks.seat_duration_scale(st_v)
+	dwell_s = clampf(dwell_s, 32.0, 92.0)
+	var purchased := {}
+	if best_cap in ["commerce", "boutique", "dining", "tabletop", "crafting"]:
+		purchased = try_buy_from_player_venue(k, key, best_hid, false)
 	if r_act != null and is_instance_valid(r_act) and r_act.visible:
-		var em := "coffee" if best_cap == "dining" else ("music" if best_cap == "music" else "happy")
+		var em := "sparkle" if bool(purchased.get("ok", false)) else ("coffee" if best_cap == "dining" else ("music" if best_cap == "music" else "happy"))
 		r_act.show_pixel_bubble(em, "", 2.6)
 	_venue_visit_cd[key] = VENUE_VISIT_COOLDOWN_SEC
-	_active_neighbor_visits[key] = {"home_id": best_hid, "until_s": _sim_clock_s + 48.0}
-	return {"ok": true, "cid": key, "home_id": best_hid, "capability": best_cap}
+	_active_neighbor_visits[key] = {"home_id": best_hid, "until_s": _sim_clock_s + dwell_s}
+	_indoor_vignette_state[key] = {"cd": 3.0, "kind": "", "uid": "", "item_id": "", "last_kind": "", "focus": Vector3.INF}
+	return {"ok": true, "cid": key, "home_id": best_hid, "capability": best_cap, "purchased": purchased}
 
 
 func try_visit_matching_venue(k: Node, cid: String, force: bool = false) -> Dictionary:
@@ -2170,19 +2444,21 @@ func try_visit_matching_venue(k: Node, cid: String, force: bool = false) -> Dict
 	var is_hungry := bd != null and float(bd.fullness) <= Life.HUNGRY + 12.0
 
 	var wanted_caps: Array[String] = []
+	var hr_v: int = int(k.clock.get_datetime().get("hour", 12)) if k.get("clock") != null else 12
+	var hr_habs: Array[String] = Quirks.matching_habits_for_hour(st, hr_v)
 	if is_hungry or st.hobbies.has("美食") or st.traits.has("贪吃"):
 		wanted_caps.append("dining")
-	if st.hobbies.has("阅读") or st.traits.has("内向") or st.traits.has("专注"):
+	if st.hobbies.has("阅读") or st.traits.has("内向") or st.traits.has("专注") or hr_habs.has("read"):
 		wanted_caps.append("reading")
-	if st.hobbies.has("木工") or st.hobbies.has("建造"):
+	if st.hobbies.has("木工") or st.hobbies.has("建造") or hr_habs.has("craft"):
 		wanted_caps.append("crafting")
-	if st.hobbies.has("烹饪"):
+	if st.hobbies.has("烹饪") or hr_habs.has("cook"):
 		wanted_caps.append("cooking")
-	if st.hobbies.has("游戏") or st.traits.has("爱玩"):
+	if st.hobbies.has("游戏") or st.traits.has("爱玩") or hr_habs.has("tabletop"):
 		wanted_caps.append("tabletop")
-	if st.hobbies.has("音乐"):
+	if st.hobbies.has("音乐") or hr_habs.has("music"):
 		wanted_caps.append("music")
-	if st.hobbies.has("穿搭") or st.hobbies.has("购物") or st.traits.has("爱美"):
+	if st.hobbies.has("穿搭") or st.hobbies.has("购物") or st.traits.has("爱美") or hr_habs.has("shop") or hr_habs.has("venue_visit"):
 		wanted_caps.append("boutique")
 		wanted_caps.append("commerce")
 	if wanted_caps.is_empty():
@@ -2290,10 +2566,28 @@ func _is_safe_lateral_cell(k: Node, pos: Vector3, ref_height: int) -> bool:
 	return true
 
 
-func _is_safe_lateral_spot(k: Node, pos: Vector3, ref_height: int) -> bool:
+func _is_safe_from_other_actors(k: Node, pos: Vector3, ignore_a: ValleyResidentActor, ignore_b: ValleyResidentActor) -> bool:
+	const PEER_CLEARANCE_SQ: float = 0.85 * 0.85
+	if k == null:
+		return true
+	if k.get("player_actor") != null and is_instance_valid(k.player_actor) and k.player_actor != ignore_a and k.player_actor != ignore_b and bool(k.player_actor.visible):
+		var dp: Vector3 = k.player_actor.current_anchor_pos
+		if Vector2(dp.x - pos.x, dp.z - pos.z).length_squared() < PEER_CLEARANCE_SQ:
+			return false
+	if k.get("world_props") != null and k.world_props.get("_npc_actors") is Dictionary:
+		for av in (k.world_props.get("_npc_actors") as Dictionary).values():
+			var oa := av as ValleyResidentActor
+			if oa == null or not is_instance_valid(oa) or not oa.visible or oa == ignore_a or oa == ignore_b:
+				continue
+			if Vector2(oa.current_anchor_pos.x - pos.x, oa.current_anchor_pos.z - pos.z).length_squared() < PEER_CLEARANCE_SQ:
+				return false
+	return true
+
+
+func _is_safe_lateral_spot(k: Node, pos: Vector3, ref_height: int, ignore_a: ValleyResidentActor = null, ignore_b: ValleyResidentActor = null) -> bool:
 	if k == null or k.tile_map == null:
 		return false
-	# Verify both center and 0.40m body-radius perimeter so actors never clip shoulders into walls/furniture.
+	# Verify center, 0.40m body-radius perimeter, AND 3rd-resident clearance so actors never clip walls or neighbors.
 	const BODY_CLEARANCE_M: float = 0.40
 	for off in [
 		Vector3.ZERO,
@@ -2304,12 +2598,12 @@ func _is_safe_lateral_spot(k: Node, pos: Vector3, ref_height: int) -> bool:
 	]:
 		if not _is_safe_lateral_cell(k, pos + off, ref_height):
 			return false
-	return true
+	return _is_safe_from_other_actors(k, pos, ignore_a, ignore_b)
 
 
 func _try_apply_safe_lateral_spacing(k: Node, act_a: ValleyResidentActor, act_b: ValleyResidentActor) -> bool:
 	## Keeps outdoor peer social pairs laterally staggered (|Δx| >= 1.15m) without ever clipping into
-	## walls, water, cliffs, or blocking furniture. Returns false if no safe lateral clearance exists.
+	## walls, water, cliffs, blocking furniture, or a 3rd nearby actor.
 	if act_a == null or act_b == null or k == null or k.tile_map == null:
 		return false
 	var pa := act_a.current_anchor_pos
@@ -2327,7 +2621,7 @@ func _try_apply_safe_lateral_spacing(k: Node, act_a: ValleyResidentActor, act_b:
 	var half_need := (LATERAL_MIN_DX_M - absf(dx)) * 0.5 + 0.06
 	var cand_a := Vector3(pa.x - side * half_need, 0.0, pa.z)
 	var cand_b := Vector3(pb.x + side * half_need, 0.0, pb.z)
-	if _is_safe_lateral_spot(k, cand_a, ha) and _is_safe_lateral_spot(k, cand_b, hb):
+	if _is_safe_lateral_spot(k, cand_a, ha, act_a, act_b) and _is_safe_lateral_spot(k, cand_b, hb, act_a, act_b):
 		cand_a.y = k.tile_map.world_surface_y(cand_a.x, cand_a.z)
 		cand_b.y = k.tile_map.world_surface_y(cand_b.x, cand_b.z)
 		act_a.current_anchor_pos = cand_a
@@ -2350,7 +2644,7 @@ func _try_apply_safe_lateral_spacing(k: Node, act_a: ValleyResidentActor, act_b:
 		if absf(cand_x - orig.x) > full_need + LATERAL_MIN_DX_M:
 			continue
 		var cand := Vector3(cand_x, 0.0, orig.z)
-		if _is_safe_lateral_spot(k, cand, ref_h):
+		if _is_safe_lateral_spot(k, cand, ref_h, act_a, act_b):
 			cand.y = k.tile_map.world_surface_y(cand.x, cand.z)
 			tgt.current_anchor_pos = cand
 			tgt.position = cand
@@ -2364,7 +2658,7 @@ func try_peer_encounter(k: Node, cid_a: String, cid_b: String, force: bool = fal
 	if a.is_empty() or b.is_empty() or a == b or not _world_writable(k):
 		return {"ok": false, "reason": "invalid_pair"}
 	var pk_ab := _pair_key(a, b)
-	if not force and _social_cd.has(pk_ab):
+	if not force and (_social_cd.has(pk_ab) or (k.autonomy != null and k.autonomy.has_method("has_recent_pair_social") and bool(k.autonomy.call("has_recent_pair_social", a, b)))):
 		return {"ok": false, "reason": "cooldown"}
 	if not force and (_bubble_guard_cd.has(a) or _bubble_guard_cd.has(b)):
 		return {"ok": false, "reason": "bubble_protected"}
@@ -2394,7 +2688,13 @@ func try_peer_encounter(k: Node, cid_a: String, cid_b: String, force: bool = fal
 	# Offline controllable residents strictly use symbol-only pixel bubbles (ZERO prose text!).
 	act_a.show_pixel_bubble(em_a, "", 2.8)
 	act_b.show_pixel_bubble(em_b, "", 2.8)
-	_social_cd[pk_ab] = PEER_SOCIAL_COOLDOWN_SEC
+	var st_ea: IsleResidentState = k.residents.get_resident(a) if k.get("residents") != null else null
+	var st_eb: IsleResidentState = k.residents.get_resident(b) if k.get("residents") != null else null
+	var soc_sc := maxf(Quirks.social_cooldown_scale(st_ea), Quirks.social_cooldown_scale(st_eb))
+	var soc_cd_val := clampf(PEER_SOCIAL_COOLDOWN_SEC * soc_sc, 35.0, 130.0)
+	_social_cd[pk_ab] = soc_cd_val
+	if k.autonomy != null and k.autonomy.has_method("mark_pair_social_cd"):
+		k.autonomy.call("mark_pair_social_cd", a, b, soc_cd_val)
 	return {
 		"ok": true,
 		"pair": [a, b],
@@ -2527,7 +2827,8 @@ func try_share_food_between(k: Node, cid_a: String, cid_b: String, force: bool =
 	if st_a == null or st_b == null or pk_a == null or pk_b == null:
 		return {"ok": false, "reason": "missing_resident"}
 	var bd_b: Variant = k.villagers.life if b == "clover" else k.get_resident_body(b)
-	var b_hungry := bd_b != null and float(bd_b.fullness) <= 65.0
+	var share_thr := Quirks.share_food_recipient_fullness(st_a)
+	var b_hungry := bd_b != null and float(bd_b.fullness) <= share_thr
 	var same_hobby := not shared_hobbies(st_a, st_b).is_empty()
 	if not force and not b_hungry and not same_hobby:
 		return {"ok": false, "reason": "no_share_reason"}
@@ -2575,8 +2876,8 @@ func try_share_food_between(k: Node, cid_a: String, cid_b: String, force: bool =
 	, "", {}, false, PackedStringArray(["residents", "villagers"]))
 
 	if bool(res.get("ok", false)):
-		_share_cd[pk_ab] = SHARE_FOOD_COOLDOWN_SEC
-		_social_cd[pk_ab] = PEER_SOCIAL_COOLDOWN_SEC
+		_share_cd[pk_ab] = SHARE_FOOD_COOLDOWN_SEC * Quirks.share_food_cooldown_scale(st_a)
+		_social_cd[pk_ab] = PEER_SOCIAL_COOLDOWN_SEC * Quirks.social_cooldown_scale(st_a)
 		_bubble_guard_cd[a] = SHARE_BUBBLE_GUARD_SEC
 		_bubble_guard_cd[b] = SHARE_BUBBLE_GUARD_SEC
 		var act_a: ValleyResidentActor = k.get_resident_actor(a)
@@ -2728,3 +3029,1241 @@ func _tick_peer_socialization(k: Node, cids: Array[String]) -> void:
 			var vr := try_neighbor_home_visit(k, guest, host, false)
 			if bool(vr.get("ok", false)):
 				return
+
+
+# =============================================================================
+# Offline Perfection Pillar 1: Non-Hero Real Home Sleep, Morning Wake & Homebody Stay
+# =============================================================================
+func _slept_tonight_resident(k: Node, cid: String, st: IsleResidentState) -> bool:
+	if k == null or k.get("clock") == null or k.get("villagers") == null or k.villagers.life == null:
+		return false
+	var dt: Dictionary = k.clock.get_datetime()
+	var bed_hr := Quirks.bedtime(st)
+	var since: int = int(k.clock.get_effective_utc_sec()) - (posmod(int(dt.get("hour", 0)) - bed_hr, 24) * 3600 + int(dt.get("minute", 0)) * 60 + int(dt.get("second", 0)))
+	for fact_v in k.villagers.life.recent(cid, 16):
+		if fact_v is Dictionary:
+			var fact := fact_v as Dictionary
+			if String(fact.get("kind", "")) == "sleep" and int(fact.get("time", 0)) >= since:
+				return true
+	return false
+
+
+func _resolve_built_personal_home_id(k: Node, st: IsleResidentState) -> String:
+	if k == null or st == null or k.get("homes") == null:
+		return ""
+	var hid := String(st.home_id).strip_edges()
+	if hid.is_empty() or hid == "home_partner_cabin":
+		return ""
+	var h_obj: IsleHome = k.homes.get_home(hid)
+	if h_obj == null or int(h_obj.stage) < 1:
+		return ""
+	if h_obj.renovation != null and h_obj.renovation.is_under_construction():
+		return ""
+	return hid
+
+
+func try_go_home_sleep_or_rest(k: Node, cid: String, force: bool = false) -> Dictionary:
+	## Walks non-hero playable residents home to their bound bed at bedtime or when exhausted.
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not _world_writable(k) or k.get("residents") == null or k.get("indoor_world") == null or k.get("clock") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if not force and not _is_resident_autonomy_free(k, key, false):
+		return {"ok": false, "reason": "not_free"}
+	if force and (not k.is_playable_resident(key) or k.autonomy == null or k.autonomy.get_owner(key) != "autonomy" or not _is_resident_awake(k, key)):
+		return {"ok": false, "reason": "not_autonomy"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var bd: Variant = k.get_resident_body(key)
+	if st == null or bd == null or String(bd.mode) != "awake":
+		return {"ok": false, "reason": "not_awake"}
+	var own_hid := _resolve_built_personal_home_id(k, st)
+	if own_hid.is_empty():
+		return {"ok": false, "reason": "no_built_home"}
+	var hr: int = int(k.clock.get_datetime().get("hour", 10))
+	var is_night := Quirks.is_night(st, hr)
+	var slept_tonight := _slept_tonight_resident(k, key, st)
+	var bed_thr := Quirks.bedtime_energy_threshold(st)
+	var hours_past_bed := posmod(hr - Quirks.bedtime(st), 24)
+	var wants_sleep := is_night and not slept_tonight and (float(bd.energy) < bed_thr or hours_past_bed >= 1 or force)
+	var wants_nap := (not is_night) and (float(bd.energy) <= Life.TIRED or force)
+	if not wants_sleep and not wants_nap:
+		return {"ok": false, "reason": "not_tired"}
+	var mode := "sleep" if (wants_sleep or (force and is_night)) else "rest"
+
+	# If currently inside a DIFFERENT building (venue / neighbor visit), exit cleanly first.
+	if k.indoor_world.is_indoors(key) and String(k.indoor_world.get_home_id(key)) != own_hid:
+		_active_neighbor_visits.erase(key)
+		_indoor_vignette_state.erase(key)
+		k.indoor_world.exit_home_for(k, key, false)
+
+	if not force and not k.indoor_world.is_in_home(key, own_hid):
+		var door_w := _resolve_home_front_door_pos(k, own_hid)
+		if not door_w.is_finite():
+			_sleep_walk_cd[key] = SLEEP_WALK_RETRY_CD_SEC
+			return {"ok": false, "reason": "no_home_door"}
+		var r_act: ValleyResidentActor = k.get_resident_actor(key)
+		if r_act != null and is_instance_valid(r_act) and Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+			var payload := {
+				"kind": "personal_duty",
+				"duty": "",
+				"sub_kind": "go_home_sleep:%s:%s" % [own_hid, mode],
+				"home_id": own_hid,
+				"sleep_mode": mode,
+				"control_gen": k.autonomy.get_control_gen(key),
+				"stand_pos": door_w,
+				"face_pos": door_w + Vector3(0.0, 0.0, -1.0),
+				"reach_m": 1.2,
+			}
+			var walk_r: Dictionary = k.command_resident_walk(key, door_w, false, "autonomy", payload, {"personal_duty": "go_home_sleep", "home_id": own_hid})
+			if not bool(walk_r.get("ok", false)):
+				_sleep_walk_cd[key] = SLEEP_WALK_RETRY_CD_SEC
+				return {"ok": false, "reason": String(walk_r.get("reason", "unreachable"))}
+			_sleep_walk_cd[key] = SLEEP_WALK_RETRY_CD_SEC
+			return {"ok": true, "dispatched": true, "cid": key, "home_id": own_hid, "mode": mode}
+
+	return _complete_go_home_rest(k, key, own_hid, mode, force)
+
+
+func _complete_go_home_rest(k: Node, key: String, own_hid: String, mode: String, skip_dist_check: bool) -> Dictionary:
+	if own_hid.is_empty() or k.get("homes") == null or k.get("indoor_world") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	var bd: Variant = k.get_resident_body(key)
+	if bd == null or String(bd.mode) != "awake":
+		return {"ok": false, "reason": "not_awake"}
+	var h_obj: IsleHome = k.homes.get_home(own_hid)
+	if h_obj == null or int(h_obj.stage) < 1 or (h_obj.renovation != null and h_obj.renovation.is_under_construction()):
+		return {"ok": false, "reason": "home_unavailable"}
+	var mode_req := "sleep" if mode == "sleep" else "rest"
+	if not k.indoor_world.is_in_home(key, own_hid):
+		if k.indoor_world.is_indoors(key):
+			k.indoor_world.exit_home_for(k, key, false)
+		if not skip_dist_check:
+			var door_w := _resolve_home_front_door_pos(k, own_hid)
+			var r_act: ValleyResidentActor = k.get_resident_actor(key)
+			if not door_w.is_finite() or r_act == null or not is_instance_valid(r_act):
+				return {"ok": false, "reason": "door_unreachable"}
+			if Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+				return {"ok": false, "reason": "too_far_from_door"}
+		var ent_r: Dictionary = k.indoor_world.enter_home_for(k, key, own_hid, "main", "front", true)
+		if not bool(ent_r.get("ok", false)):
+			return ent_r
+
+	# Try current room first, then every unlocked room for a free bed
+	var rest_r: Dictionary = k.indoor_world.rest_for(k, key, mode_req, "", -1, key)
+	if not bool(rest_r.get("ok", false)):
+		var cur_rid := String(k.indoor_world.get_room_id(key))
+		for rid_v in h_obj.get_unlocked_rooms():
+			var rid := String(rid_v)
+			if rid == cur_rid:
+				continue
+			var r_items: Array = (h_obj.rooms.get(rid, {}) as Dictionary).get("items", []) as Array
+			var has_bed := false
+			for it_v in r_items:
+				if it_v is Dictionary and k.db != null and k.db.item_has_tag(String((it_v as Dictionary).get("id", "")), "bed"):
+					has_bed = true
+					break
+			if not has_bed:
+				continue
+			var sw_r: Dictionary = k.indoor_world.switch_room_for(k, key, rid)
+			if bool(sw_r.get("ok", false)):
+				rest_r = k.indoor_world.rest_for(k, key, mode_req, "", -1, key)
+				if bool(rest_r.get("ok", false)):
+					break
+	var used_bed := bool(rest_r.get("ok", false))
+	if not used_bed:
+		# No free bed placed yet: rest safely indoors at home (zero sidewalk stall!)
+		rest_r = k.session.commit_op(key, "rest", func() -> Dictionary:
+			return bd.change_rest(k, mode_req, true, {}, key)
+		, "", {}, false, PackedStringArray(["residents", "villagers"]))
+		if not bool(rest_r.get("ok", false)):
+			return rest_r
+		if k.has_method("is_interior_active") and bool(k.call("is_interior_active")):
+			k.indoor_world.sync_stage_residents(k)
+	_active_neighbor_visits.erase(key)
+	_indoor_vignette_state.erase(key)
+	_auto_home_sleep_cids[key] = {"home_id": own_hid, "mode": mode_req, "wake_exit_at": -1.0}
+	_sleep_dream_cd[key] = 8.4
+	if k.get("ui_root") != null:
+		k.ui_root.refresh_all_views()
+	return {"ok": true, "cid": key, "home_id": own_hid, "mode": mode_req, "used_bed": used_bed, "bed": rest_r.get("bed", {})}
+
+
+func _tick_auto_home_sleep_and_wake(k: Node, cids: Array[String], delta: float) -> void:
+	if k == null or k.get("indoor_world") == null or k.get("clock") == null:
+		return
+	var hr: int = int(k.clock.get_datetime().get("hour", 10))
+	var is_rain: bool = bool(k.is_currently_raining())
+	var stage_active: bool = k.has_method("is_interior_active") and bool(k.call("is_interior_active"))
+	var stg: Variant = k.get("_interior_stage") if stage_active else null
+
+	for cid in cids:
+		if cid == "clover":
+			continue
+		if k.autonomy == null or k.autonomy.get_owner(cid) != "autonomy":
+			_auto_home_sleep_cids.erase(cid)
+			continue
+		var bd: Variant = k.get_resident_body(cid)
+		var st: IsleResidentState = k.residents.get_resident(cid)
+		if bd == null or st == null:
+			_auto_home_sleep_cids.erase(cid)
+			continue
+		# Refresh dream wish cloud for sleeping residents visible on active indoor stage
+		if String(bd.mode) != "awake" and k.indoor_world.is_indoors(cid):
+			if not _sleep_dream_cd.has(cid):
+				_sleep_dream_cd[cid] = 8.4
+				if stage_active and stg != null and is_instance_valid(stg) and stg._indoor_npc_actors.has(cid):
+					var act_sl: ValleyResidentActor = stg._indoor_npc_actors[cid] as ValleyResidentActor
+					if act_sl != null and is_instance_valid(act_sl) and act_sl.visible:
+						var temp_sl := Quirks.resolve_temperament(k.villagers, cid)
+						var has_rod_sl := _find_resident_tool_slot(k, cid, "rod") >= 0
+						var dream_em := Quirks.pick_sleep_dream_wish(temp_sl, is_rain, has_rod_sl, int(_sim_clock_s / 8.0))
+						act_sl.show_pixel_bubble(dream_em, "", 7.2)
+			continue
+		# P0-1 fix: derive wake-and-exit from real persistent world state rather than volatile runtime map,
+		# so reloading or player/Agent takeover+release NEVER traps a resident indoors forever!
+		if cid == "starter_uchi":
+			_auto_home_sleep_cids.erase(cid)
+			continue
+		var own_hid := _resolve_built_personal_home_id(k, st)
+		if own_hid.is_empty() or not k.indoor_world.is_in_home(cid, own_hid):
+			_auto_home_sleep_cids.erase(cid)
+			continue
+		if _active_neighbor_visits.has(cid):
+			_auto_home_sleep_cids.erase(cid)
+			continue
+		if Quirks.is_night(st, hr):
+			continue
+		var srec: Dictionary = (_auto_home_sleep_cids.get(cid, {}) as Dictionary) if _auto_home_sleep_cids.has(cid) else {"home_id": own_hid, "wake_exit_at": -1.0}
+		var exit_at := float(srec.get("wake_exit_at", -1.0))
+		if exit_at < 0.0:
+			srec["home_id"] = own_hid
+			srec["wake_exit_at"] = _sim_clock_s + 2.5
+			_auto_home_sleep_cids[cid] = srec
+			continue
+		if _sim_clock_s < exit_at:
+			continue
+		_auto_home_sleep_cids.erase(cid)
+		_indoor_vignette_state.erase(cid)
+		k.indoor_world.clear_indoor_prop_for(k, cid)
+		var ex_r: Dictionary = k.indoor_world.exit_home_for(k, cid, false)
+		if bool(ex_r.get("ok", false)):
+			var act_out: ValleyResidentActor = k.get_resident_actor(cid)
+			if act_out != null and is_instance_valid(act_out) and act_out.visible:
+				act_out.play_tool_action("stretch_yawn")
+				act_out.show_pixel_bubble("happy", "", 2.4)
+
+
+func try_homebody_stay(k: Node, cid: String, force: bool = false) -> Dictionary:
+	## Homebody (恋家) or rainy-day residents occasionally walk home for cozy indoor hobbies.
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not _world_writable(k) or k.get("residents") == null or k.get("indoor_world") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if not force and not _is_resident_autonomy_free(k, key, true):
+		return {"ok": false, "reason": "not_free"}
+	if k._is_resident_indoors(key):
+		return {"ok": false, "reason": "already_indoors"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var own_hid := _resolve_built_personal_home_id(k, st)
+	if own_hid.is_empty():
+		return {"ok": false, "reason": "no_built_home"}
+	if not force:
+		var door_w := _resolve_home_front_door_pos(k, own_hid)
+		if not door_w.is_finite():
+			return {"ok": false, "reason": "no_home_door"}
+		var r_act: ValleyResidentActor = k.get_resident_actor(key)
+		if r_act != null and is_instance_valid(r_act) and Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+			var payload := {
+				"kind": "personal_duty",
+				"duty": "",
+				"sub_kind": "homebody_stay:" + own_hid,
+				"home_id": own_hid,
+				"control_gen": k.autonomy.get_control_gen(key),
+				"stand_pos": door_w,
+				"face_pos": door_w + Vector3(0.0, 0.0, -1.0),
+				"reach_m": 1.2,
+			}
+			var walk_r: Dictionary = k.command_resident_walk(key, door_w, false, "autonomy", payload, {"personal_duty": "homebody_stay", "home_id": own_hid})
+			if not bool(walk_r.get("ok", false)):
+				return {"ok": false, "reason": String(walk_r.get("reason", "unreachable"))}
+			return {"ok": true, "dispatched": true, "cid": key, "home_id": own_hid}
+	return _complete_homebody_stay(k, key, own_hid, force)
+
+
+func _complete_homebody_stay(k: Node, key: String, own_hid: String, skip_dist_check: bool) -> Dictionary:
+	if own_hid.is_empty() or k.get("homes") == null or k.get("indoor_world") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if k._is_resident_indoors(key):
+		return {"ok": false, "reason": "already_indoors"}
+	var h_obj: IsleHome = k.homes.get_home(own_hid)
+	if h_obj == null or int(h_obj.stage) < 1 or (h_obj.renovation != null and h_obj.renovation.is_under_construction()):
+		return {"ok": false, "reason": "home_unavailable"}
+	if not skip_dist_check:
+		var door_w := _resolve_home_front_door_pos(k, own_hid)
+		var r_act: ValleyResidentActor = k.get_resident_actor(key)
+		if not door_w.is_finite() or r_act == null or not is_instance_valid(r_act):
+			return {"ok": false, "reason": "door_unreachable"}
+		if Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+			return {"ok": false, "reason": "too_far_from_door"}
+	var ent: Dictionary = k.indoor_world.enter_home_for(k, key, own_hid, "main", "front", true)
+	if not bool(ent.get("ok", false)):
+		return ent
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var dwell := clampf(56.0 * Quirks.seat_duration_scale(st) * Quirks.focus_duration_scale(st), 42.0, 110.0)
+	_active_neighbor_visits[key] = {"home_id": own_hid, "until_s": _sim_clock_s + dwell}
+	_indoor_vignette_state[key] = {"cd": 1.5, "kind": "", "uid": "", "item_id": "", "last_kind": "", "focus": Vector3.INF}
+	return {"ok": true, "cid": key, "home_id": own_hid, "dwell_s": dwell}
+
+
+# =============================================================================
+# Offline Perfection Pillar 4A: Seated Dining Meal Arc (Player Diner or Own Home)
+# =============================================================================
+func _has_any_pocket_or_fridge_meal(k: Node, cid: String) -> bool:
+	var pk: IslePockets = k.get_resident_pockets(cid)
+	if pk != null and k.db != null:
+		for i in range(pk.capacity):
+			if i == pk.equipped_slot:
+				continue
+			var sd := pk.get_slot(i)
+			if sd.is_empty() or Life.protected(sd):
+				continue
+			var iid := String(sd.get("id", ""))
+			if iid == "spoiled_food":
+				continue
+			var md: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+			if md.has("gift_to"):
+				continue
+			if int(k.db.get_edible_stamina(iid)) > 0 and int(k.db.get_item(iid).get("max_sips", 0)) <= 1:
+				return true
+	var homes := HomesteadStorage.collect_player_homes(k.homes, k.home)
+	for h_v in homes:
+		var h_obj := h_v as IsleHome
+		if h_obj == null:
+			continue
+		for ft_v in h_obj.fridge_items:
+			if not (ft_v is Dictionary):
+				continue
+			var ft := ft_v as Dictionary
+			if ft.is_empty() or Life.protected(ft):
+				continue
+			var fiid := String(ft.get("id", ""))
+			if fiid == "spoiled_food":
+				continue
+			if (fiid.begins_with("dish_") or fiid == "custom_cooked_dish" or String(k.db.get_item_category(fiid)) == "fruit") and int(k.db.get_edible_stamina(fiid)) > 0:
+				return true
+	return false
+
+
+func try_seated_meal(k: Node, cid: String, force: bool = false) -> Dictionary:
+	## Hungry non-hero resident prefers walking to a player dining venue or own home to sit down and eat!
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not _world_writable(k) or k.get("residents") == null or k.get("homes") == null or k.get("indoor_world") == null or k.get("db") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if not force and not _is_resident_autonomy_free(k, key, false):
+		return {"ok": false, "reason": "not_free"}
+	if force and (not k.is_playable_resident(key) or k.autonomy == null or k.autonomy.get_owner(key) != "autonomy" or not _is_resident_awake(k, key)):
+		return {"ok": false, "reason": "not_autonomy"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var bd: Variant = k.get_resident_body(key)
+	if st == null or bd == null or String(bd.mode) != "awake":
+		return {"ok": false, "reason": "not_awake"}
+	if not force and float(bd.fullness) > Quirks.hungry_seek_threshold(st):
+		return {"ok": false, "reason": "not_hungry"}
+
+	var own_hid := _resolve_built_personal_home_id(k, st)
+	var has_food_stock := _has_any_pocket_or_fridge_meal(k, key)
+	var wl_m: IsleWallet = k.get_resident_wallet(key)
+	var pk_m: IslePockets = k.get_resident_pockets(key)
+	var cl_m: Closet = k.get_resident_closet(key)
+	var day_key_m: int = k.clock.get_current_day_key() if k.get("clock") != null else 0
+	var shop_k_m := "%d|%s" % [day_key_m, key]
+	var can_buy_meal_today := (not _is_hosting_home(k)) and (force or (int(_shop_day_count.get(shop_k_m, 0)) < 1 and st.last_auto_shop_day != day_key_m))
+	var best_hid := ""
+	var best_is_venue := false
+	var best_score := -1
+
+	# 1. Prefer vacant player dining venues ONLY when resident can actually eat there (has food OR can buy an edible dish)
+	for hid in k.homes.list_player_home_ids():
+		var h_obj: IsleHome = k.homes.get_home(hid)
+		if h_obj == null or int(h_obj.stage) < 1 or (h_obj.renovation != null and h_obj.renovation.is_under_construction()):
+			continue
+		var sem: Dictionary = VenueSemantics.inspect_home(h_obj, k.db, k.residents, hid, k.tile_map)
+		var caps: Array = sem.get("capabilities", []) as Array
+		var seats := int(sem.get("seat_count", 0))
+		if hid != own_hid and caps.has("dining") and seats > 0:
+			var can_buy_here := false
+			if can_buy_meal_today and wl_m != null and pk_m != null and cl_m != null:
+				var comm_d: Dictionary = PlayerCommerce.collect_venue_listings(hid, k.homes, k.tile_map, k.db, k.get("ugc_registry"))
+				can_buy_here = not _pick_matching_player_listing(k, key, comm_d.get("listings", []) as Array, st, wl_m, pk_m, cl_m, true).is_empty()
+			if not has_food_stock and not can_buy_here:
+				continue
+			var sc := (20 if not bool(sem.get("is_residential", true)) else 8) + seats + (12 if can_buy_here else 0)
+			if sc > best_score:
+				best_score = sc
+				best_hid = hid
+				best_is_venue = true
+	# 2. Fallback to own built home with seats when food is available
+	if best_hid.is_empty() and not own_hid.is_empty() and has_food_stock:
+		best_hid = own_hid
+		best_is_venue = false
+	if best_hid.is_empty():
+		_meal_seek_cd[key] = MEAL_SEEK_COOLDOWN_SEC
+		return {"ok": false, "reason": "no_dining_destination"}
+
+	if k.indoor_world.is_in_home(key, best_hid):
+		return _complete_seated_meal(k, key, best_hid, best_is_venue, true)
+
+	if not force:
+		if k.indoor_world.is_indoors(key):
+			k.indoor_world.exit_home_for(k, key, false)
+		var door_w := _resolve_home_front_door_pos(k, best_hid)
+		if not door_w.is_finite():
+			_meal_seek_cd[key] = MEAL_SEEK_COOLDOWN_SEC
+			return {"ok": false, "reason": "no_home_door"}
+		var r_act: ValleyResidentActor = k.get_resident_actor(key)
+		if r_act != null and is_instance_valid(r_act) and Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+			var sub_k := ("dine_at_venue:" if best_is_venue else "dine_at_home:") + best_hid
+			var payload := {
+				"kind": "personal_duty",
+				"duty": "",
+				"sub_kind": sub_k,
+				"home_id": best_hid,
+				"control_gen": k.autonomy.get_control_gen(key),
+				"stand_pos": door_w,
+				"face_pos": door_w + Vector3(0.0, 0.0, -1.0),
+				"reach_m": 1.2,
+			}
+			var walk_r: Dictionary = k.command_resident_walk(key, door_w, false, "autonomy", payload, {"personal_duty": "seated_meal", "home_id": best_hid})
+			if not bool(walk_r.get("ok", false)):
+				_meal_seek_cd[key] = MEAL_SEEK_COOLDOWN_SEC
+				return {"ok": false, "reason": String(walk_r.get("reason", "unreachable"))}
+			_meal_seek_cd[key] = MEAL_SEEK_COOLDOWN_SEC
+			return {"ok": true, "dispatched": true, "cid": key, "home_id": best_hid, "is_venue": best_is_venue}
+
+	return _complete_seated_meal(k, key, best_hid, best_is_venue, force)
+
+
+func _complete_seated_meal(k: Node, key: String, hid: String, is_venue: bool, skip_dist_check: bool) -> Dictionary:
+	if hid.is_empty() or k.get("homes") == null or k.get("indoor_world") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	var h_obj: IsleHome = k.homes.get_home(hid)
+	if h_obj == null or int(h_obj.stage) < 1 or (h_obj.renovation != null and h_obj.renovation.is_under_construction()):
+		return {"ok": false, "reason": "home_unavailable"}
+	if not k.indoor_world.is_in_home(key, hid):
+		if k.indoor_world.is_indoors(key):
+			k.indoor_world.exit_home_for(k, key, false)
+		if not skip_dist_check:
+			var door_w := _resolve_home_front_door_pos(k, hid)
+			var r_act: ValleyResidentActor = k.get_resident_actor(key)
+			if not door_w.is_finite() or r_act == null or not is_instance_valid(r_act):
+				return {"ok": false, "reason": "door_unreachable"}
+			if Vector2(r_act.current_anchor_pos.x - door_w.x, r_act.current_anchor_pos.z - door_w.z).length() > DOOR_APPROACH_MAX_DIST_M:
+				return {"ok": false, "reason": "too_far_from_door"}
+		var ent: Dictionary = k.indoor_world.enter_home_for(k, key, hid, "main", "front", true)
+		if not bool(ent.get("ok", false)):
+			return ent
+	# Sit on an available dining chair/seat
+	k.indoor_world.sit_for(k, key, "", -1, "sit", "", false)
+	var eat_r := _consume_seated_meal(k, key, hid, is_venue)
+	_meal_seek_cd[key] = MEAL_SEEK_COOLDOWN_SEC
+	var st_m: IsleResidentState = k.residents.get_resident(key)
+	var dwell := clampf(32.0 * Quirks.seat_duration_scale(st_m), 22.0, 56.0)
+	_active_neighbor_visits[key] = {"home_id": hid, "until_s": _sim_clock_s + dwell}
+	if bool(eat_r.get("ok", false)):
+		k.indoor_world.set_indoor_prop_for(k, key, "tea_cup")
+		var act_m := _get_live_indoor_stage_actor(k, key)
+		if act_m != null:
+			var ate_iid := String(eat_r.get("item_id", ""))
+			var bliss := ate_iid.begins_with("dish_") or ate_iid == "custom_cooked_dish" or (st_m != null and st_m.traits.has("贪吃"))
+			act_m.play_tool_action("eat_item")
+			act_m.show_pixel_bubble("heart" if bliss else "apple", "", 2.8)
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	eat_r["home_id"] = hid
+	eat_r["seated"] = true
+	return eat_r
+
+
+func _consume_seated_meal(k: Node, key: String, hid: String, is_venue: bool) -> Dictionary:
+	# 1. If at a player dining venue, try buying 1 affordable edible dish from this venue first!
+	var bought_dish := false
+	if is_venue:
+		var vbuy := try_buy_from_player_venue(k, key, hid, false, true)
+		if bool(vbuy.get("ok", false)):
+			bought_dish = true
+	# 2. Eat best meal from resident's pockets
+	var pk: IslePockets = k.get_resident_pockets(key)
+	if pk != null and k.get("hero_life") != null:
+		var slot: int = int(k.hero_life._meal_slot(k, pk.slots, pk.equipped_slot))
+		if slot >= 0:
+			var eat_pk: Dictionary = k.session.commit_op(key, "seated_meal", func() -> Dictionary:
+				var sd_now := pk.get_slot(slot)
+				if sd_now.is_empty() or Life.protected(sd_now):
+					return {"ok": false, "reason": "meal_changed"}
+				return k.villagers.life.eat(k, slot, sd_now, true, key)
+			, "", {}, false, PackedStringArray(["residents", "villagers"]))
+			if bool(eat_pk.get("ok", false)):
+				eat_pk["bought_at_venue"] = bought_dish
+				return eat_pk
+		# 3. Fallback: direct full-pocket-safe consumption from shared fridge
+		var fr_r: Dictionary = k.hero_life._fridge_meal(k, key, pk)
+		if bool(fr_r.get("ok", false)):
+			fr_r["bought_at_venue"] = bought_dish
+			return fr_r
+	return {"ok": false, "reason": "no_edible_meal", "bought_at_venue": bought_dish}
+
+
+# =============================================================================
+# Offline Perfection Pillar 4B: Autonomous Purchases at Player Venues & Outdoor Stalls
+# =============================================================================
+func _pick_matching_player_listing(k: Node, cid: String, listings: Array, st: IsleResidentState, wl: IsleWallet, pk: IslePockets, cl: Closet, edible_only: bool = false) -> Dictionary:
+	if listings.is_empty() or st == null or wl == null or pk == null or cl == null or k.db == null:
+		return {}
+	var avail: int = wl.pocket_bells + wl.abd_bells
+	var likes_fashion := st.hobbies.has("穿搭") or st.hobbies.has("购物") or st.traits.has("爱美")
+	var likes_food := st.hobbies.has("美食") or st.hobbies.has("烹饪") or st.traits.has("贪吃")
+	var likes_decor := st.hobbies.has("装修") or st.hobbies.has("游戏") or st.hobbies.has("购物")
+	var best: Dictionary = {}
+	var best_score := -1
+	for lv in listings:
+		if not (lv is Dictionary):
+			continue
+		var ld := lv as Dictionary
+		if bool(ld.get("sold_out", false)):
+			continue
+		var seller := String(ld.get("seller_cid", "")).strip_edges().to_lower()
+		var payee := String(ld.get("payee_cid", "")).strip_edges().to_lower()
+		if seller == cid or payee == cid:
+			continue
+		var price := int(ld.get("price", 0))
+		if price <= 0 or avail < maxi(price * 2, price + PLAYER_COMMERCE_MIN_RESERVE_BELLS):
+			continue
+		var iid := String(ld.get("item_id", ""))
+		if iid.is_empty():
+			continue
+		var is_edible := bool(ld.get("is_edible", false)) or int(k.db.get_edible_stamina(iid)) > 0
+		if edible_only and not is_edible:
+			continue
+		var is_wearable := not Closet.slot_for_garment(iid).is_empty()
+		if is_wearable:
+			var d_var := int(String(ld.get("variant", "0")).to_int()) if String(ld.get("variant", "")).is_valid_int() else 0
+			if cl.owns(iid, d_var):
+				continue
+		else:
+			if pk.count_free_slots() <= 0:
+				continue
+		var sc := 1
+		if is_edible:
+			sc += 8 if (edible_only or likes_food) else 3
+		if is_wearable:
+			sc += 8 if likes_fashion else 2
+		if not is_edible and not is_wearable:
+			sc += 6 if likes_decor else 1
+		if sc > best_score:
+			best_score = sc
+			best = ld
+	return best
+
+
+func try_buy_from_player_venue(k: Node, cid: String, hid: String, force: bool = false, edible_only: bool = false) -> Dictionary:
+	## Rational autonomous purchase at a player venue (relative half-wallet reserve, <= 1/day, never buys from self!).
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or hid.is_empty() or not _world_writable(k) or _is_hosting_home(k) or k.get("homes") == null or k.get("residents") == null or k.get("db") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var wl: IsleWallet = k.get_resident_wallet(key)
+	var pk: IslePockets = k.get_resident_pockets(key)
+	var cl: Closet = k.get_resident_closet(key)
+	if st == null or wl == null or pk == null or cl == null:
+		return {"ok": false, "reason": "missing_resident"}
+	var day_key: int = k.clock.get_current_day_key() if k.get("clock") != null else 0
+	var shop_k := "%d|%s" % [day_key, key]
+	if not force and (int(_shop_day_count.get(shop_k, 0)) >= 1 or st.last_auto_shop_day == day_key):
+		return {"ok": false, "reason": "daily_limit_reached"}
+	var comm: Dictionary = PlayerCommerce.collect_venue_listings(hid, k.homes, k.tile_map, k.db, k.get("ugc_registry"))
+	var listings: Array = comm.get("listings", []) as Array
+	var pick := _pick_matching_player_listing(k, key, listings, st, wl, pk, cl, edible_only)
+	if pick.is_empty():
+		return {"ok": false, "reason": "no_matching_listing"}
+	var buy_r: Dictionary = PlayerCommerce.purchase_listing({
+		"session": k.session,
+		"scope": "indoor",
+		"home_id": hid,
+		"room_id": String(pick.get("room_id", "main")),
+		"uid": String(pick.get("uid", "")),
+		"buyer_kind": "resident",
+		"buyer_cid": key,
+		"forbid_self_payee": true,
+		"set_last_auto_shop_day": day_key,
+		"homes_store": k.homes,
+		"tile_map": k.tile_map,
+		"residents_store": k.residents,
+		"db": k.db,
+		"ugc_registry": k.get("ugc_registry"),
+	})
+	if bool(buy_r.get("ok", false)):
+		_shop_day_count[shop_k] = int(_shop_day_count.get(shop_k, 0)) + 1
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	return buy_r
+
+
+func try_browse_player_stall(k: Node, cid: String, force: bool = false) -> Dictionary:
+	## Walks an outdoor autonomous resident to an active player outdoor stall/listing and rationally buys 1 item.
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not _world_writable(k) or _is_hosting_home(k) or k.get("residents") == null or k.get("tile_map") == null or k.get("db") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if not force and not _is_resident_autonomy_free(k, key, true):
+		return {"ok": false, "reason": "not_free"}
+	if k._is_resident_indoors(key):
+		return {"ok": false, "reason": "indoors"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var wl: IsleWallet = k.get_resident_wallet(key)
+	var pk: IslePockets = k.get_resident_pockets(key)
+	var cl: Closet = k.get_resident_closet(key)
+	if st == null or wl == null or pk == null or cl == null:
+		return {"ok": false, "reason": "missing_resident"}
+	var day_key: int = k.clock.get_current_day_key() if k.get("clock") != null else 0
+	var shop_k := "%d|%s" % [day_key, key]
+	if not force and (int(_shop_day_count.get(shop_k, 0)) >= 1 or st.last_auto_shop_day == day_key):
+		return {"ok": false, "reason": "daily_limit_reached"}
+	var out_comm: Dictionary = PlayerCommerce.collect_outdoor_listings(k.tile_map, k.homes, k.db, k.get("ugc_registry"))
+	var listings: Array = out_comm.get("listings", []) as Array
+	var pick := _pick_matching_player_listing(k, key, listings, st, wl, pk, cl, false)
+	if pick.is_empty():
+		return {"ok": false, "reason": "no_matching_outdoor_listing"}
+	var pid := String(pick.get("pid", ""))
+	if pid.is_empty() or not (k.tile_map.placements as Dictionary).has(pid):
+		return {"ok": false, "reason": "listing_missing"}
+	var pd := (k.tile_map.placements as Dictionary)[pid] as Dictionary
+	var pcell := Vector2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+	if not force:
+		var act: ValleyResidentActor = k.get_resident_actor(key)
+		var pw: Vector3 = k.tile_map.cell_center_world(pcell.x, pcell.y)
+		if act != null and is_instance_valid(act) and Vector2(act.current_anchor_pos.x - pw.x, act.current_anchor_pos.z - pw.z).length() > 2.6:
+			var adj := _find_walkable_adj(k, pcell, act.current_anchor_pos)
+			if adj.x < 0:
+				return {"ok": false, "reason": "no_adjacent_cell"}
+			var stand_w: Vector3 = k.tile_map.cell_center_world(adj.x, adj.y)
+			var payload := {
+				"kind": "personal_duty",
+				"duty": "",
+				"sub_kind": "browse_stall:" + pid,
+				"pid": pid,
+				"cell": pcell,
+				"control_gen": k.autonomy.get_control_gen(key),
+				"stand_pos": stand_w,
+				"face_pos": pw,
+				"reach_m": 1.35,
+			}
+			var walk_r: Dictionary = k.command_resident_walk(key, stand_w, false, "autonomy", payload, {"personal_duty": "browse_stall", "pid": pid})
+			if not bool(walk_r.get("ok", false)):
+				return {"ok": false, "reason": String(walk_r.get("reason", "unreachable"))}
+			return {"ok": true, "dispatched": true, "cid": key, "pid": pid}
+	return _complete_browse_player_stall(k, key, pid, force)
+
+
+func _complete_browse_player_stall(k: Node, key: String, pid: String, skip_dist_check: bool) -> Dictionary:
+	if _is_hosting_home(k):
+		return {"ok": false, "reason": "hosting_home"}
+	if pid.is_empty() or not (k.tile_map.placements as Dictionary).has(pid):
+		return {"ok": false, "reason": "listing_missing"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var wl: IsleWallet = k.get_resident_wallet(key)
+	var pk: IslePockets = k.get_resident_pockets(key)
+	var cl: Closet = k.get_resident_closet(key)
+	if st == null or wl == null or pk == null or cl == null:
+		return {"ok": false, "reason": "missing_resident"}
+	var pd := (k.tile_map.placements as Dictionary)[pid] as Dictionary
+	var pw: Vector3 = k.tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+	var act: ValleyResidentActor = k.get_resident_actor(key)
+	if not skip_dist_check:
+		if act == null or not is_instance_valid(act) or k._is_resident_indoors(key):
+			return {"ok": false, "reason": "not_at_stall"}
+		if Vector2(act.current_anchor_pos.x - pw.x, act.current_anchor_pos.z - pw.z).length() > STALL_TEND_MAX_DIST_M:
+			return {"ok": false, "reason": "too_far_from_stall"}
+	var day_key: int = k.clock.get_current_day_key() if k.get("clock") != null else 0
+	var shop_k := "%d|%s" % [day_key, key]
+	if not skip_dist_check and (int(_shop_day_count.get(shop_k, 0)) >= 1 or st.last_auto_shop_day == day_key):
+		return {"ok": false, "reason": "daily_limit_reached"}
+	var out_comm: Dictionary = PlayerCommerce.collect_outdoor_listings(k.tile_map, k.homes, k.db, k.get("ugc_registry"))
+	var target_entry: Dictionary = {}
+	for lv in (out_comm.get("listings", []) as Array):
+		if lv is Dictionary and String((lv as Dictionary).get("pid", "")) == pid:
+			target_entry = lv as Dictionary
+			break
+	if target_entry.is_empty():
+		return {"ok": false, "reason": "listing_missing"}
+	var picked := _pick_matching_player_listing(k, key, [target_entry], st, wl, pk, cl, false)
+	if picked.is_empty():
+		return {"ok": false, "reason": "not_eligible_to_buy"}
+	var buy_r: Dictionary = PlayerCommerce.purchase_listing({
+		"session": k.session,
+		"scope": "outdoor",
+		"pid": pid,
+		"buyer_kind": "resident",
+		"buyer_cid": key,
+		"forbid_self_payee": true,
+		"set_last_auto_shop_day": day_key,
+		"homes_store": k.homes,
+		"tile_map": k.tile_map,
+		"residents_store": k.residents,
+		"db": k.db,
+		"ugc_registry": k.get("ugc_registry"),
+	})
+	if bool(buy_r.get("ok", false)):
+		_shop_day_count[shop_k] = int(_shop_day_count.get(shop_k, 0)) + 1
+		if act != null and is_instance_valid(act) and act.visible:
+			act.face_towards_world_pos(pw, 3.6)
+			act.trigger_greet_hop()
+			act.show_pixel_bubble("sparkle", "", 2.5)
+		if k.get("world_props") != null:
+			k.world_props.sync_active_props(TileMapData.cell_to_acre(int(pd.get("cx", 0)), int(pd.get("cz", 0))), 1, true)
+		if k.get("ui_root") != null:
+			k.ui_root.refresh_all_views()
+	return buy_r
+
+
+# =============================================================================
+# Offline Perfection Pillar 2A: All-Resident Indoor Micro-Theatre (Full Parity)
+# =============================================================================
+func _get_live_indoor_stage_actor(k: Node, cid: String) -> ValleyResidentActor:
+	if k == null or not k.has_method("is_interior_active") or not bool(k.call("is_interior_active")):
+		return null
+	var stg: Variant = k.get("_interior_stage")
+	if stg == null or not is_instance_valid(stg):
+		return null
+	var key := cid.strip_edges().to_lower()
+	if key == "clover":
+		return k.player_actor if bool(stg.get("player_actor_placed")) else null
+	var npcs_v: Variant = stg.get("_indoor_npc_actors")
+	if npcs_v is Dictionary and (npcs_v as Dictionary).has(key):
+		var a := (npcs_v as Dictionary)[key] as ValleyResidentActor
+		if a != null and is_instance_valid(a) and a.visible:
+			return a
+	return null
+
+
+func _classify_indoor_vignette_item(iid: String, db: Variant) -> String:
+	if iid.is_empty() or db == null:
+		return ""
+	if iid == "furn_bookshelf" or db.item_has_tag(iid, "bookshelf"):
+		return "bookshelf"
+	if iid == "furn_artist_easel_canvas" or iid.find("easel") >= 0 or db.item_has_tag(iid, "art"):
+		return "easel"
+	if db.item_has_tag(iid, "instrument"):
+		return "instrument"
+	if iid in ["camp_radio", "furn_record_player"] or db.item_has_tag(iid, "music"):
+		return "jukebox"
+	if iid.begins_with("ugc_tbox_") or db.item_has_tag(iid, "tabletop"):
+		return "tabletop"
+	if db.item_has_tag(iid, "vanity") or db.item_has_tag(iid, "wardrobe") or iid.find("mirror") >= 0 or iid.find("vanity") >= 0:
+		return "mirror"
+	if iid == "furn_diy_workbench" or db.item_has_tag(iid, "workbench"):
+		return "workbench"
+	if db.item_has_tag(iid, "fireplace") or iid.find("fireplace") >= 0 or iid.find("hearth") >= 0:
+		return "hearth"
+	if db.item_has_tag(iid, "seat") or db.item_has_tag(iid, "chair"):
+		return "seat"
+	return ""
+
+
+func try_indoor_vignette(k: Node, cid: String, force: bool = false) -> Dictionary:
+	## Drives real indoor furniture-matched micro-theatre for ANY awake autonomous non-hero resident.
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not _world_writable(k) or k.get("indoor_world") == null or k.get("homes") == null or k.get("db") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if not k.indoor_world.is_indoors(key):
+		return {"ok": false, "reason": "not_indoors"}
+	if not force and not _is_resident_autonomy_free(k, key, false):
+		return {"ok": false, "reason": "not_free"}
+	if k.indoor_world.is_resident_walking_indoors(key):
+		return {"ok": false, "reason": "walking_indoors"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var hid := String(k.indoor_world.get_home_id(key))
+	var rid := String(k.indoor_world.get_room_id(key))
+	var h_obj: IsleHome = k.homes.get_home(hid)
+	if h_obj == null or not h_obj.rooms.has(rid):
+		return {"ok": false, "reason": "room_unavailable"}
+	var vstate := _indoor_vignette_state.get(key, {}) as Dictionary
+	var last_k := String(vstate.get("last_kind", ""))
+	var items: Array = (h_obj.rooms[rid] as Dictionary).get("items", []) as Array
+	var hr: int = int(k.clock.get_datetime().get("hour", 12)) if k.get("clock") != null else 12
+	var serene_focus: bool = k.autonomy != null and bool(k.autonomy.is_co_focus_serene())
+	var cands: Array[Dictionary] = []
+	var seen_k: Dictionary = {}
+
+	for it_v in items:
+		if not (it_v is Dictionary):
+			continue
+		var it := it_v as Dictionary
+		var iid := String(it.get("id", ""))
+		var uid := String(it.get("uid", ""))
+		var vk := _classify_indoor_vignette_item(iid, k.db)
+		if vk.is_empty() or seen_k.has(vk):
+			continue
+		if serene_focus and vk in ["instrument", "jukebox", "tabletop"]:
+			continue
+		seen_k[vk] = true
+		var x2 := int(it.get("x2", 0))
+		var z2 := int(it.get("z2", 0))
+		var fp := RoomLayout.get_item_footprint(iid, k.db, int(it.get("rot", 0)))
+		var fx := (float(x2) + float(fp.x) * 0.5) * 0.5
+		var fz := (float(z2) + float(fp.y) * 0.5) * 0.5
+		var wpos := Vector3(fx, 0.0, fz)
+		var sc := 2.0
+		if vk == "bookshelf" and (Quirks.enjoys(st, "read") or Quirks.has_habit_for_hour(st, hr, "read")):
+			sc += 6.0
+		elif vk == "easel" and (Quirks.enjoys(st, "easel") or Quirks.has_habit_for_hour(st, hr, "paint")):
+			sc += 7.0
+		elif vk in ["instrument", "jukebox"] and (Quirks.enjoys(st, "music") or Quirks.has_habit_for_hour(st, hr, "music")):
+			sc += 7.0
+		elif vk == "tabletop" and (Quirks.enjoys(st, "tabletop") or Quirks.has_habit_for_hour(st, hr, "tabletop")):
+			sc += 7.0
+		elif vk == "mirror" and (Quirks.enjoys(st, "mirror") or (st != null and st.traits.has("爱美"))):
+			sc += 6.0
+		elif vk == "workbench" and (Quirks.enjoys(st, "workbench") or Quirks.has_habit_for_hour(st, hr, "craft")):
+			sc += 6.0
+		elif vk == "seat":
+			sc += 3.0 if (st != null and (st.traits.has("悠闲") or st.traits.has("慵懒"))) else 1.5
+		if vk == last_k:
+			sc *= 0.25
+		cands.append({"kind": vk, "uid": uid, "item_id": iid, "world_pos": wpos, "score": sc})
+
+	# Always allow calm room vignettes (window_peek / floor_sit) even in minimalist rooms!
+	var temp := Quirks.resolve_temperament(k.villagers, key)
+	if not seen_k.has("window_peek"):
+		var wp_sc := 3.5 if (Quirks.enjoys(st, "window_peek") or temp == "dreamy") else 1.2
+		if last_k == "window_peek":
+			wp_sc *= 0.25
+		cands.append({"kind": "window_peek", "uid": "", "item_id": "", "world_pos": Vector3(0.0, 0.0, -3.5), "score": wp_sc})
+	if st != null and (st.traits.has("慵懒") or st.traits.has("悠闲") or st.traits.has("随性")):
+		cands.append({"kind": "floor_sit", "uid": "", "item_id": "", "world_pos": Vector3.ZERO, "score": 1.0 if last_k == "floor_sit" else 2.8})
+
+	if cands.is_empty():
+		return {"ok": false, "reason": "no_indoor_vignette"}
+	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
+	var chosen := cands[0]
+	var ckind := String(chosen["kind"])
+	var cuid := String(chosen["uid"])
+	var ciid := String(chosen["item_id"])
+	var cpos := chosen["world_pos"] as Vector3
+
+	# For seated reading/sitting, use IsleIndoorWorld's atomic seat reservation directly!
+	if ckind == "bookshelf":
+		var rd_r: Dictionary = k.indoor_world.read_book_for(k, key, cuid, "")
+		if bool(rd_r.get("ok", false)):
+			return _activate_indoor_vignette_state(k, key, "bookshelf", cuid, ciid, cpos, st)
+	elif ckind == "seat":
+		var sit_r: Dictionary = k.indoor_world.sit_for(k, key, cuid, -1, "sit", "", false)
+		if bool(sit_r.get("ok", false)):
+			var sprop := "croissant" if (st != null and (st.traits.has("贪吃") or st.hobbies.has("美食"))) else ("tea_cup" if hr >= 15 else "coffee_cup")
+			k.indoor_world.set_indoor_prop_for(k, key, sprop)
+			return _activate_indoor_vignette_state(k, key, "seat", cuid, ciid, cpos, st)
+
+	# Walk across the room to stand beside furniture when reachable (real visible indoor motion!)
+	if not force and not cuid.is_empty():
+		var walk_obj: Variant = k.indoor_world.get_or_build_room_walk(k, hid, rid)
+		if walk_obj != null:
+			var goal: Vector3 = walk_obj.clamp_to_nearest_walkable(cpos + Vector3(0.0, 0.0, 1.05))
+			var wr: Dictionary = k.indoor_world.walk_in_room_for(k, key, goal, {
+				"kind": "personal_indoor_vignette",
+				"vkind": ckind,
+				"uid": cuid,
+				"item_id": ciid,
+				"focus": cpos,
+				"control_gen": k.autonomy.get_control_gen(key),
+			})
+			if bool(wr.get("ok", false)):
+				return {"ok": true, "dispatched": true, "cid": key, "kind": ckind, "uid": cuid}
+
+	return _activate_indoor_vignette_state(k, key, ckind, cuid, ciid, cpos, st)
+
+
+func on_indoor_vignette_arrived(k: Node, cid: String, pend: Dictionary) -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if k == null or k.autonomy == null or k.autonomy.get_owner(key) != "autonomy":
+		return {"ok": false, "reason": "preempted"}
+	var exp_gen := int(pend.get("control_gen", -1))
+	if exp_gen >= 0 and k.autonomy.get_control_gen(key) != exp_gen:
+		return {"ok": false, "reason": "stale_gen"}
+	if not _is_resident_awake(k, key) or k.indoor_world == null or not k.indoor_world.is_indoors(key):
+		return {"ok": false, "reason": "not_indoors"}
+	var st: IsleResidentState = k.residents.get_resident(key)
+	var vkind := String(pend.get("vkind", "window_peek"))
+	var uid := String(pend.get("uid", ""))
+	var iid := String(pend.get("item_id", ""))
+	var focus: Vector3 = pend.get("focus", Vector3.INF) as Vector3
+	return _activate_indoor_vignette_state(k, key, vkind, uid, iid, focus, st)
+
+
+func _activate_indoor_vignette_state(k: Node, key: String, vkind: String, uid: String, iid: String, focus: Vector3, st: IsleResidentState) -> Dictionary:
+	if vkind == "easel":
+		k.indoor_world.set_indoor_prop_for(k, key, "paintbrush")
+	elif vkind not in ["bookshelf", "seat"]:
+		k.indoor_world.set_indoor_prop_for(k, key, "")
+	var dur := clampf(16.0 * Quirks.focus_duration_scale(st), 12.0, 28.0)
+	_indoor_vignette_state[key] = {
+		"cd": dur,
+		"beat_cd": 0.0,
+		"kind": vkind,
+		"uid": uid,
+		"item_id": iid,
+		"last_kind": vkind,
+		"focus": focus,
+	}
+	_play_indoor_vignette_beat(k, key, _indoor_vignette_state[key] as Dictionary, true)
+	return {"ok": true, "cid": key, "kind": vkind, "uid": uid, "item_id": iid}
+
+
+func _play_indoor_vignette_beat(k: Node, key: String, vstate: Dictionary, show_bubble: bool = true) -> void:
+	var act := _get_live_indoor_stage_actor(k, key)
+	if act == null or act.is_tool_action_active():
+		return
+	var vkind := String(vstate.get("kind", ""))
+	var iid := String(vstate.get("item_id", ""))
+	var focus: Vector3 = vstate.get("focus", Vector3.INF) as Vector3
+	if focus.is_finite() and not act.is_seated_or_seating() and vkind != "floor_sit":
+		act.face_towards_world_pos(focus, 4.2)
+	match vkind:
+		"bookshelf":
+			act.play_tool_action("turn_page")
+			if show_bubble:
+				act.show_pixel_bubble("book", "", 2.4)
+		"easel":
+			act.play_tool_action("sketch_paint", focus)
+			if show_bubble:
+				act.show_pixel_bubble("star", "", 2.5)
+		"instrument":
+			act.play_tool_action("play_instrument", focus)
+			var ctx_i: Node = k.game if (k.game != null and k.game.is_inside_tree()) else k
+			if ctx_i.is_inside_tree() and not iid.is_empty():
+				ToyboxSfx.play_instrument_note(iid, ctx_i, focus, -4.5)
+			if show_bubble:
+				act.show_pixel_bubble("music", "", 2.5)
+		"jukebox":
+			act.play_tool_action("hum_sway", focus)
+			if show_bubble:
+				act.show_pixel_bubble("music", "", 2.4)
+		"tabletop":
+			var partner_act: ValleyResidentActor = null
+			var partner_cid := ""
+			var hid := String(k.indoor_world.get_home_id(key))
+			var rid := String(k.indoor_world.get_room_id(key))
+			for other_cid in k.indoor_world.list_residents_in_room(hid, rid):
+				if other_cid != key and _is_resident_awake(k, other_cid):
+					partner_act = _get_live_indoor_stage_actor(k, other_cid)
+					if partner_act != null:
+						partner_cid = other_cid
+						break
+			if partner_act != null:
+				act.face_towards_world_pos(partner_act.current_anchor_pos, 4.0)
+				act.play_tool_action("interact_touch", partner_act.current_anchor_pos)
+				if show_bubble:
+					act.show_pixel_bubble("happy", "", 2.5)
+					if not partner_act.is_tool_action_active() and k.autonomy.get_owner(partner_cid) == "autonomy":
+						partner_act.show_pixel_bubble("sparkle", "", 2.4)
+			else:
+				act.play_tool_action("interact_touch", focus)
+				if show_bubble:
+					act.show_pixel_bubble("happy", "", 2.4)
+		"mirror":
+			act.play_tool_action("admire_mirror", focus)
+			if show_bubble:
+				act.show_pixel_bubble("sparkle", "", 2.4)
+		"workbench":
+			act.play_tool_action("interact_touch", focus)
+			if show_bubble:
+				act.show_pixel_bubble("lamp", "", 2.4)
+		"hearth":
+			act.play_tool_action("warm_hands", focus)
+			if show_bubble:
+				act.show_pixel_bubble("fire", "", 2.4)
+		"seat":
+			var st_s: IsleResidentState = k.residents.get_resident(key)
+			if st_s != null and st_s.traits.has("慵懒") and int(_sim_clock_s) % 3 == 0:
+				act.play_tool_action("doze_nod")
+			else:
+				act.play_tool_action("sip_drink" if int(_sim_clock_s) % 2 == 0 else "swing_legs")
+			if show_bubble:
+				act.show_pixel_bubble("coffee", "", 2.3)
+		"floor_sit":
+			act.play_tool_action("floor_sit_relax")
+			if show_bubble:
+				act.show_pixel_bubble("coffee", "", 2.5)
+		"window_peek":
+			act.play_tool_action("window_peek", focus)
+			if show_bubble:
+				var hr_w: int = int(k.clock.get_datetime().get("hour", 12)) if k.get("clock") != null else 12
+				var wem := "leaf" if bool(k.is_currently_raining()) else ("star" if (hr_w >= 19 or hr_w < 6) else "sun")
+				act.show_pixel_bubble(wem, "", 2.5)
+
+
+func _tick_indoor_resident_life(k: Node, cids: Array[String], delta: float) -> void:
+	if k == null or k.get("indoor_world") == null:
+		return
+	for cid in cids:
+		if cid == "clover":
+			continue
+		if not k.indoor_world.is_indoors(cid) or not _is_resident_autonomy_free(k, cid, false):
+			if _indoor_vignette_state.has(cid):
+				_indoor_vignette_state.erase(cid)
+				k.indoor_world.clear_indoor_prop_for(k, cid)
+			continue
+		if k.indoor_world.is_resident_walking_indoors(cid):
+			continue
+		var vstate := _indoor_vignette_state.get(cid, {}) as Dictionary
+		if vstate.is_empty():
+			_indoor_vignette_state[cid] = {"cd": 3.5, "beat_cd": 5.5, "kind": "", "uid": "", "item_id": "", "last_kind": "", "focus": Vector3.INF}
+			continue
+		var cd := float(vstate.get("cd", 5.0)) - delta
+		var beat_cd := float(vstate.get("beat_cd", 6.0)) - delta
+		if cd <= 0.0:
+			try_indoor_vignette(k, cid, false)
+			continue
+		if beat_cd <= 0.0 and not String(vstate.get("kind", "")).is_empty():
+			vstate["beat_cd"] = 6.5
+			_play_indoor_vignette_beat(k, cid, vstate, false)
+		else:
+			vstate["beat_cd"] = beat_cd
+		vstate["cd"] = cd
+		_indoor_vignette_state[cid] = vstate
+
+
+# =============================================================================
+# Offline Perfection Pillar 2B: Real Autonomous Hobby Fishing for All Residents
+# =============================================================================
+static func _find_resident_tool_slot(k: Node, cid: String, tool_kind: String) -> int:
+	if k == null or k.get("db") == null:
+		return -1
+	var pk: IslePockets = k.get_resident_pockets(cid)
+	if pk == null:
+		return -1
+	for i in range(pk.capacity):
+		var sd := pk.get_slot(i)
+		if sd.is_empty():
+			continue
+		var iid := String(sd.get("id", ""))
+		if iid.is_empty():
+			continue
+		if String((k.db.get_item(iid) as Dictionary).get("tool_kind", "")) == tool_kind:
+			return i
+	return -1
+
+
+func try_hobby_fishing(k: Node, cid: String, force: bool = false) -> Dictionary:
+	## Non-hero residents with 钓鱼 hobby (or learned fish habit) & an owned rod fish real live shadows!
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not _world_writable(k) or k.get("fishing") == null or k.get("tile_nav") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if k.get("seasonal_events") != null and bool(k.seasonal_events.is_derby_running_for("fish")):
+		return {"ok": false, "reason": "derby_active"}
+	if _active_hobby_fishers.has(key) or k.fishing.is_resident_casting(key):
+		return {"ok": false, "reason": "already_fishing"}
+	if not force and not _is_resident_autonomy_free(k, key, true):
+		return {"ok": false, "reason": "not_free"}
+	if k._is_resident_indoors(key):
+		return {"ok": false, "reason": "indoors"}
+	var pk: IslePockets = k.get_resident_pockets(key)
+	if pk == null or pk.count_free_slots() <= 0:
+		return {"ok": false, "reason": "pocket_full"}
+	var rod_slot := _find_resident_tool_slot(k, key, "rod")
+	if rod_slot < 0:
+		return {"ok": false, "reason": "no_rod"}
+	var act: ValleyResidentActor = k.get_resident_actor(key)
+	if act == null or not is_instance_valid(act) or not act.visible:
+		return {"ok": false, "reason": "actor_missing"}
+	var here_c := TileMapData.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
+
+	var best_spot: Dictionary = {}
+	var best_d2 := INF
+	for fish_v in (k.fishing.active_shadows as Dictionary).values():
+		if not (fish_v is Dictionary):
+			continue
+		var fish := fish_v as Dictionary
+		var f_uid := String(fish.get("uid", ""))
+		if f_uid.is_empty():
+			continue
+		var tkey := "fish_shadow:" + f_uid
+		if is_target_claimed_by_other(tkey, key):
+			continue
+		var fw: Vector3 = fish.get("world_pos", Vector3.ZERO) as Vector3
+		var wcell := TileMapData.world_to_cell(fw.x, fw.z)
+		if k.fishing.detect_water_habitat(k.tile_map, wcell).is_empty():
+			continue
+		for ddir in [Vector2i.DOWN, Vector2i.UP, Vector2i.LEFT, Vector2i.RIGHT]:
+			for step in range(1, 4):
+				var land: Vector2i = wcell + ddir * step
+				if not k.tile_map.in_bounds(land.x, land.y) or not k.tile_nav.is_walkable(land.x, land.y):
+					continue
+				if not force and not k.tile_nav.are_cells_connected(here_c, land):
+					continue
+				var lw: Vector3 = k.tile_map.cell_center_world(land.x, land.y)
+				var d2 := Vector2(lw.x - act.current_anchor_pos.x, lw.z - act.current_anchor_pos.z).length_squared()
+				if d2 < best_d2:
+					best_d2 = d2
+					best_spot = {"water": wcell, "land": land, "uid": f_uid, "tkey": tkey}
+				break
+	if best_spot.is_empty():
+		return {"ok": false, "reason": "no_fish_shadow"}
+
+	var tkey_c := String(best_spot["tkey"])
+	if not claim_duty_target(tkey_c, key):
+		return {"ok": false, "reason": "shadow_claimed"}
+	var ctoken := get_duty_claim_token(tkey_c, key)
+	var w_cell := best_spot["water"] as Vector2i
+	var l_cell := best_spot["land"] as Vector2i
+	var sh_uid := String(best_spot["uid"])
+	if not force and here_c.distance_squared_to(l_cell) > 2:
+		var stand_w: Vector3 = k.tile_map.cell_center_world(l_cell.x, l_cell.y)
+		var face_w: Vector3 = k.tile_map.cell_center_world(w_cell.x, w_cell.y)
+		var payload := {
+			"kind": "personal_duty",
+			"duty": "",
+			"sub_kind": "hobby_fish:" + sh_uid,
+			"water_cell": w_cell,
+			"shadow_uid": sh_uid,
+			"target_key": tkey_c,
+			"claim_token": ctoken,
+			"control_gen": k.autonomy.get_control_gen(key),
+			"stand_pos": stand_w,
+			"face_pos": face_w,
+			"reach_m": 1.25,
+		}
+		var walk_r: Dictionary = k.command_resident_walk(key, stand_w, false, "autonomy", payload, {"personal_duty": "hobby_fish", "shadow_uid": sh_uid})
+		if not bool(walk_r.get("ok", false)):
+			release_duty_target(tkey_c, key, ctoken)
+			return {"ok": false, "reason": String(walk_r.get("reason", "unreachable"))}
+		_fish_hobby_cd[key] = FISH_HOBBY_COOLDOWN_SEC
+		return {"ok": true, "dispatched": true, "cid": key, "water_cell": w_cell, "shadow_uid": sh_uid}
+
+	var cast_r := _start_resident_hobby_cast(k, key, w_cell, sh_uid)
+	if not bool(cast_r.get("ok", false)):
+		release_duty_target(tkey_c, key, ctoken)
+	return cast_r
+
+
+func _start_resident_hobby_cast(k: Node, key: String, water_cell: Vector2i, shadow_uid: String) -> Dictionary:
+	if not _world_writable(k) or k.get("fishing") == null or k.get("clock") == null:
+		return {"ok": false, "reason": "world_unavailable"}
+	if k._is_resident_indoors(key) or not _is_resident_awake(k, key):
+		return {"ok": false, "reason": "not_ready"}
+	var pk: IslePockets = k.get_resident_pockets(key)
+	var act: ValleyResidentActor = k.get_resident_actor(key)
+	if pk == null or pk.count_free_slots() <= 0 or act == null or not is_instance_valid(act):
+		return {"ok": false, "reason": "cannot_fish"}
+	var here := TileMapData.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
+	var dir := water_cell - here
+	if dir.length_squared() > 16 or k.fishing.detect_water_habitat(k.tile_map, water_cell).is_empty():
+		return {"ok": false, "reason": "invalid_fishing_spot"}
+	var rod_slot := _find_resident_tool_slot(k, key, "rod")
+	if rod_slot < 0:
+		return {"ok": false, "reason": "no_rod"}
+	var prev_eq := pk.equipped_slot
+	var borrowed := (prev_eq != rod_slot)
+	var dt: Dictionary = k.clock.get_datetime()
+	var cast_r: Dictionary = k.session.commit_op(key, "hobby_fish_cast", func() -> Dictionary:
+		if not pk.equip_slot(rod_slot):
+			return {"ok": false, "reason": "need_rod"}
+		var r: Dictionary = k.fishing.cast_rod_for(key, here, dir, k.tile_map, pk, k.db, k.clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 12)), bool(k.is_currently_raining()), k.session.world_seed, water_cell)
+		if not bool(r.get("ok", false)) and borrowed:
+			pk.equip_slot(prev_eq)
+		return r
+	, "", {}, true, PackedStringArray(["residents"]))
+	if not bool(cast_r.get("ok", false)):
+		return cast_r
+	var cs: Dictionary = k.fishing.get_cast_state(key)
+	var bpos: Vector3 = cs.get("cast_bobber_pos", k.tile_map.cell_center_world(water_cell.x, water_cell.y)) as Vector3
+	var cat_f: ValleyCatalog = (k.world_props.catalog as ValleyCatalog) if (k.get("world_props") != null and k.world_props.catalog != null) else null
+	act.face_towards_world_pos(bpos, 4.5)
+	act.set_activity_posture("fishing", bpos, cat_f)
+	act.show_pixel_bubble("fish", "", 2.4)
+	_active_hobby_fishers[key] = {
+		"started_s": _sim_clock_s,
+		"restore_slot": prev_eq,
+		"borrowed_rod": borrowed,
+		"water": water_cell,
+		"shadow_uid": shadow_uid,
+	}
+	_fish_hobby_cd[key] = FISH_HOBBY_COOLDOWN_SEC
+	return {"ok": true, "cid": key, "casting": true, "water_cell": water_cell}
+
+
+func cancel_hobby_fishing(k: Node, cid: String) -> void:
+	var key := cid.strip_edges().to_lower()
+	if not _active_hobby_fishers.has(key):
+		return
+	var frec := _active_hobby_fishers[key] as Dictionary
+	_active_hobby_fishers.erase(key)
+	if k == null:
+		return
+	if k.get("fishing") != null:
+		k.fishing.cancel_cast_for(key)
+	var act: ValleyResidentActor = k.get_resident_actor(key)
+	if act != null and is_instance_valid(act):
+		if String(act.active_activity_posture) == "fishing":
+			act.clear_activity_posture()
+		if String(act.equipped_prop_id) == "fishing_rod":
+			act.unequip_handheld_prop(false)
+	if bool(frec.get("borrowed_rod", false)) and k.get("session") != null and not k.session.read_only and not k.session.commit_unknown_locked:
+		var pk: IslePockets = k.get_resident_pockets(key)
+		var restore_s := int(frec.get("restore_slot", -1))
+		if pk != null and pk.equipped_slot != restore_s:
+			k.session.commit_op("system", "stow_borrowed_rod", func() -> Dictionary:
+				pk.equip_slot(restore_s)
+				return {"ok": true}
+			, "", {}, true, PackedStringArray(["residents"]))
+
+
+func _tick_resident_fishing(k: Node, _delta: float) -> void:
+	if _active_hobby_fishers.is_empty() or k == null or k.get("fishing") == null:
+		return
+	for cid_v in _active_hobby_fishers.keys():
+		var key := String(cid_v)
+		var frec := _active_hobby_fishers[cid_v] as Dictionary
+		if k.autonomy == null or k.autonomy.get_owner(key) != "autonomy" or k._is_resident_indoors(key) or not _is_resident_awake(k, key):
+			cancel_hobby_fishing(k, key)
+			continue
+		var cs: Dictionary = k.fishing.get_cast_state(key)
+		var cstate := String(cs.get("cast_state", "idle"))
+		if cstate == "idle" or (_sim_clock_s - float(frec.get("started_s", _sim_clock_s))) > FISH_HOBBY_MAX_WAIT_SEC:
+			cancel_hobby_fishing(k, key)
+			continue
+		if cstate != "biting":
+			continue
+		var pk: IslePockets = k.get_resident_pockets(key)
+		if pk == null or pk.count_free_slots() <= 0:
+			cancel_hobby_fishing(k, key)
+			continue
+		var restore_s := int(frec.get("restore_slot", -1))
+		var borrowed := bool(frec.get("borrowed_rod", false))
+		var reel_r: Dictionary = k.session.commit_op(key, "hobby_fish_reel", func() -> Dictionary:
+			var fish: Dictionary = k.fishing.reel_in_for(key, pk, k.db, k.critterpedia, null, k.clock.get_date_key_string(), k.session.world_seed)
+			if bool(fish.get("ok", false)):
+				k.villagers.life.record(k, "fish", "钓到%s  %d 毫米" % [String(fish.get("name", "")), int(fish.get("length_mm", 0))], {
+					"item_id": String(fish.get("fish_id", "")),
+					"length_mm": int(fish.get("length_mm", 0)),
+					"kept": bool(fish.get("kept_in_pocket", false)),
+				}, [key])
+			return fish
+		, "", {}, false, PackedStringArray(["residents", "critterpedia", "villagers"]))
+		_active_hobby_fishers.erase(key)
+		# Restore borrowed rod slot OUTSIDE the reel transaction so even a failed reel always restores cleanly!
+		if borrowed and pk.equipped_slot != restore_s and k.get("session") != null and not k.session.read_only and not k.session.commit_unknown_locked:
+			k.session.commit_op("system", "stow_borrowed_rod", func() -> Dictionary:
+				pk.equip_slot(restore_s)
+				return {"ok": true}
+			, "", {}, true, PackedStringArray(["residents"]))
+		var act: ValleyResidentActor = k.get_resident_actor(key)
+		if act != null and is_instance_valid(act):
+			act.clear_activity_posture()
+			if String(act.equipped_prop_id) == "fishing_rod":
+				act.unequip_handheld_prop(false)
+			if bool(reel_r.get("ok", false)):
+				var land_p: Vector3 = k.fishing.decode_vec3(reel_r.get("catch_pos", null), act.current_anchor_pos)
+				act.set_fishing_motion_phase("landed", land_p)
+				act.trigger_greet_hop()
+				act.show_pixel_bubble("fish", "", 2.6)
+		if bool(reel_r.get("ok", false)):
+			if k.get("world_props") != null:
+				k.world_props.sync_living_critters_and_sky(k.fishing, k.bugs, null, k.player_actor)
+			if k.get("ui_root") != null:
+				k.ui_root.refresh_all_views()

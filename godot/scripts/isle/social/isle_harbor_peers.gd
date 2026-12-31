@@ -1410,7 +1410,6 @@ func trigger_stage_peers_camera_pose() -> int:
 			if not act.is_seated_or_seating():
 				act.apply_driven_motion(wp, Vector2(0.0, 1.0), 0.0, 0.0)
 			act.trigger_greet_hop()
-			act.play_tool_action("fourth_wall_wave")
 			posed += 1
 	return posed
 

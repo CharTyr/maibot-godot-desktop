@@ -1351,5 +1351,77 @@ class TestMcpStandbyTools(unittest.TestCase):
             cli.close()
 
 
+    def test_sdk_wait_finalize_stream_switch_plus_cancel_keeps_cursor_and_next_wait_delivers(self) -> None:
+        token = "mvr_clover"
+        cli = MaiValleyResidentClient(port=self.gw.port, timeout=3.0)
+        try:
+            init = cli.resident_context(token=token, char_id="clover")
+            self.assertTrue(init["ok"])
+            start_cursor = int(init["cursor"])
+            start_stream = str(init["stream_id"])
+            self.gw.push_event("clover", "direct_chat", {"text": "切档前的消息"}, priority="high")
+
+            # The save switches while the final observe() runs, and the caller cancels right after it returns.
+            cancel_ev = threading.Event()
+            switched = {"done": False}
+
+            def _switch_during_observe(method: str, params: Dict[str, Any], state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+                if method == "self.observe" and not switched["done"]:
+                    switched["done"] = True
+                    self.gw.streams["clover"] = {
+                        "stream_id": "stream_clover_finalB",
+                        "latest_cursor": 7,
+                        "acked_cursor": 0,
+                        "events": [],
+                        "earliest_seq": 1,
+                    }
+                    self.gw.world_epoch += 1
+                return None
+
+            orig_obs = cli.observe
+            observe_kwargs: List[Dict[str, Any]] = []
+
+            def _observe_then_cancel(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+                observe_kwargs.append(dict(kwargs))
+                out_obs = orig_obs(*args, **kwargs)
+                cancel_ev.set()
+                return out_obs
+
+            self.gw.custom_hook = _switch_during_observe
+            cli.observe = _observe_then_cancel  # type: ignore[method-assign]
+            try:
+                res = cli.wait_interaction(timeout_s=2.0, token=token, char_id="clover", cancel_event=cancel_ev)
+            finally:
+                cli.observe = orig_obs  # type: ignore[method-assign]
+                self.gw.custom_hook = None
+            self.assertTrue(switched["done"])
+            self.assertTrue(observe_kwargs and observe_kwargs[-1].get("commit_cursor") is False)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["reason"], "cancelled")
+            self.assertEqual(res["cursor"], start_cursor)
+            self.assertEqual(res["stream_id"], start_stream)
+            # Neither the new save's stream id nor its cursor leaked into the client anchor.
+            self.assertEqual(cli.event_stream_id, start_stream)
+            self.assertEqual(cli.event_cursor, start_cursor)
+
+            # The next wait re-anchors on the live save without pairing old-save events with new-save context.
+            res_next = cli.wait_interaction(timeout_s=0.3, token=token, char_id="clover", poll_interval_s=0.05)
+            self.assertTrue(res_next["ok"])
+            self.assertTrue(res_next["stream_changed"])
+            self.assertEqual(res_next["stream_id"], "stream_clover_finalB")
+            self.assertEqual(res_next["events"], [])
+            self.assertEqual(cli.event_stream_id, "stream_clover_finalB")
+            self.assertEqual(cli.event_cursor, 7)
+
+            # Messages arriving on the live save after that are delivered, none are skipped.
+            self.gw.push_event("clover", "direct_chat", {"text": "切档后的消息"}, priority="high")
+            res_after = cli.wait_interaction(timeout_s=2.0, token=token, char_id="clover", poll_interval_s=0.05)
+            self.assertTrue(res_after["ok"])
+            self.assertTrue(res_after["triggered"])
+            self.assertEqual(res_after["primary_event"]["payload"]["text"], "切档后的消息")
+            self.assertEqual(cli.event_cursor, 8)
+        finally:
+            cli.close()
+
 if __name__ == "__main__":
     unittest.main()

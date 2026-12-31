@@ -266,13 +266,19 @@ static func slot_identity_fingerprint(slot: Dictionary, _db: IsleContentDBScript
 	var raw_m: Dictionary = slot.get("meta", {}) as Dictionary if (slot.get("meta") is Dictionary) else {}
 	var norm_m := IslePocketsScript.normalize_item_meta(iid, raw_m)
 	var stripped := IslePocketsScript.strip_depositor_meta(norm_m)
+	# Ignore the continuously ticking `fresh_u` seconds, but keep the discrete freshness bucket
+	# (fresh / aging / stale) so a fresh stack never re-matches an aging one after it moves.
+	var fresh_state := ""
+	if IsleFoodEcologyScript.is_perishable(iid, _db, stripped, var_s):
+		fresh_state = String(stripped.get("fresh_state", IsleFoodEcologyScript.STATE_FRESH))
 	stripped = IsleFoodEcologyScript.strip_freshness_meta(stripped)
-	return "%s|%s|%s|%s|%s|%s" % [
+	return "%s|%s|%s|%s|%s|%s|%s" % [
 		iid,
 		var_s,
 		"1" if is_locked else "0",
 		"1" if is_gift else "0",
 		dna,
+		fresh_state,
 		_canonical_json(stripped),
 	]
 

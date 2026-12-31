@@ -3580,6 +3580,8 @@ func _exec_craft_diy(cid: String, args: Dictionary) -> Dictionary:
 				bd_c.effort(2)
 			if tr_c != null:
 				tr_c.auto_fill_from_pockets(pk_c, k.db)
+			if k.has_method("note_resident_habit_in_tx"):
+				k.call("note_resident_habit_in_tx", cid, "cook" if st_kind == "cooking" else "craft", "agent")
 			cr["actor_cid"] = cid
 		return cr
 	, _commit_req_id_for(cid, ctx), payload)

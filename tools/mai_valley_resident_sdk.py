@@ -951,8 +951,18 @@ class MaiValleyResidentClient:
         return res
 
     # ---- First-Person Observation & Activity ----
-    def observe(self, *, char_id: Optional[str] = None, context_only: bool = False) -> Dict[str, Any]:
+    def observe(
+        self,
+        *,
+        char_id: Optional[str] = None,
+        context_only: bool = False,
+        commit_cursor: bool = True,
+    ) -> Dict[str, Any]:
         """Returns first-person observation snapshot for the bound resident.
+
+        `commit_cursor=False` makes this a read-only snapshot for the event anchor: the observed
+        `(stream_id, cursor)` is NOT written into `event_stream_id` / `event_cursor`, so the caller
+        can decide to commit only after confirming success, no cancellation and a consistent stream.
 
         In two-resident `manager_only` mode (`clover` + `starter_uchi`), `obs["isle"]` includes:
           - bulletin_notes: public board notes after local blocking; home_visit: current mode, zone and speech generation. Travel is manual only.
@@ -1002,7 +1012,7 @@ class MaiValleyResidentClient:
             self.world_epoch = int(obs_epoch)
             self._cache_control_gen(res.get("control_gen"))
             obs_sid, obs_cur = extract_context_cursor_state(res)
-            if obs_cur is not None or obs_sid:
+            if commit_cursor and (obs_cur is not None or obs_sid):
                 self.seed_event_cursor(obs_sid, obs_cur, char_id=self.char_id)
         return res
 
@@ -1439,7 +1449,9 @@ class MaiValleyResidentClient:
             obs: Any = None
             for fin_attempt in range(2):
                 try:
-                    obs = self.observe(char_id=expected_cid or None, context_only=True)
+                    # Read-only snapshot: the anchor is committed below only after success,
+                    # no cancellation and a consistent stream, never by observe() itself.
+                    obs = self.observe(char_id=expected_cid or None, context_only=True, commit_cursor=False)
                     break
                 except (OSError, TimeoutError):
                     self.close()
@@ -1477,8 +1489,6 @@ class MaiValleyResidentClient:
                     accum_prev_stream_id = cur_stream_id
                 cur_stream_id = obs_sid
                 cur_cursor = obs_cur if obs_cur is not None else 0
-                if expected_cid:
-                    self.set_event_cursor(cur_stream_id, cur_cursor, char_id=expected_cid)
                 events = []
                 primary_event = None
             elif obs_sid and not cur_stream_id:

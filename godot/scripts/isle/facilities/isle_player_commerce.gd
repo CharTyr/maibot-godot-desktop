@@ -28,6 +28,7 @@ const IsleOutdoorLayoutScript = preload("res://scripts/isle/activities/isle_outd
 const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
+const IsleHousingScript = preload("res://scripts/isle/core/isle_housing.gd")
 
 const LANDMARK_KEY := "commerce_v1"
 const MAX_PRICE: int = 99999
@@ -110,6 +111,15 @@ const FORBIDDEN_ITEM_CATEGORIES: Array[String] = [
 	"recipe",
 ]
 
+## UGC / pattern identity keys that make two stacks of the same `item_id` different products.
+const SAMPLE_IDENTITY_KEYS: Array[String] = [
+	"design_id",
+	"tabletop_box_id",
+	"sketch_id",
+	"custom_woodcraft_id",
+	"ugc_def_id",
+]
+
 const FREE_SLOT_DISPLAY_HOSTS: Array[String] = [
 	"furn_open_market_stall",
 	"furn_bakery_display_case",
@@ -167,6 +177,28 @@ static func _is_valid_price(raw: Variant) -> bool:
 		return false
 	var iv := int(raw)
 	return iv >= MIN_PRICE and iv <= MAX_PRICE
+
+
+static func validate_sale_meta(sale_v: Variant) -> String:
+	## Strict fail-closed validator for persisted `meta["sale"]` (indoor & outdoor). Returns "" when valid.
+	if not (sale_v is Dictionary):
+		return "invalid_sale_type"
+	var sd := sale_v as Dictionary
+	for k in sd.keys():
+		if not (k is String) or not (String(k) in VALID_SALE_KEYS):
+			return "unknown_sale_key"
+	if not sd.has("price") or typeof(sd["price"]) == TYPE_BOOL or not _is_valid_price(sd["price"]):
+		return "invalid_sale_price"
+	if not sd.has("pinned") or typeof(sd["pinned"]) != TYPE_BOOL:
+		return "invalid_sale_pinned"
+	if not sd.has("mode") or not (sd["mode"] is String):
+		return "invalid_sale_mode"
+	var m := String(sd["mode"])
+	if _has_control_chars(m) or not (m in VALID_MODES):
+		return "invalid_sale_mode"
+	if not sd.has("seller_cid") or not is_valid_lower_id(sd["seller_cid"], MAX_SELLER_CID_LEN, false):
+		return "invalid_sale_seller_cid"
+	return ""
 
 
 static func _resolve_design_id(meta: Dictionary) -> String:
@@ -1461,6 +1493,8 @@ static func _is_slot_excluded_from_commerce(slot: Dictionary) -> bool:
 		return true
 	if IslePocketsScript.is_harbor_gift_slot(slot):
 		return true
+	if IsleHousingScript.is_personal_belonging(slot):
+		return true
 	var md_v: Variant = slot.get("meta", null)
 	if md_v is Dictionary:
 		var md := md_v as Dictionary
@@ -1469,14 +1503,38 @@ static func _is_slot_excluded_from_commerce(slot: Dictionary) -> bool:
 	return false
 
 
-static func _slot_matches_sku(slot: Dictionary, item_id: String, variant: String, dish_dna: String) -> bool:
+static func sample_identity(item_id: String, variant: String, meta: Dictionary, db: Variant = null) -> Dictionary:
+	## Product identity beyond `item_id`/`variant`: dish DNA, pattern design and UGC source ids.
+	var out: Dictionary = {"dish_dna": extract_dish_dna(item_id, variant, meta)}
+	for k in SAMPLE_IDENTITY_KEYS:
+		out[k] = String(meta.get(k, "")).strip_edges()
+	out["design_id"] = _resolve_design_id(meta)
+	if _is_tabletop_box_item(item_id, meta, db):
+		out["tabletop_box_id"] = _resolve_tabletop_box_id(item_id, meta, db)
+	return out
+
+
+static func _slot_matches_sku(slot: Dictionary, item_id: String, variant: String, dish_dna: String, ident: Variant = null, db: Variant = null) -> bool:
+	## `ident == null` keeps the legacy id/variant/DNA match; a Dictionary from `sample_identity()`
+	## additionally requires every pattern/UGC identity field to be equal (A never sells as B).
 	if String(slot.get("id", "")) != item_id:
 		return false
 	var st_var := String(slot.get("variant", ""))
 	var st_meta: Dictionary = slot.get("meta", {}) as Dictionary if (slot.get("meta") is Dictionary) else {}
+	var base_ok := false
 	if not dish_dna.is_empty():
-		return extract_dish_dna(item_id, st_var, st_meta) == dish_dna
-	return st_var == variant
+		base_ok = extract_dish_dna(item_id, st_var, st_meta) == dish_dna
+	else:
+		base_ok = st_var == variant
+	if not base_ok:
+		return false
+	if ident is Dictionary:
+		var want := ident as Dictionary
+		var have := sample_identity(item_id, st_var, st_meta, db)
+		for k in want.keys():
+			if String(have.get(k, "")) != String(want[k]):
+				return false
+	return true
 
 
 static func count_shared_sellable_stock(
@@ -1484,10 +1542,14 @@ static func count_shared_sellable_stock(
 	item_id: String,
 	variant: String = "",
 	dish_dna: String = "",
-	include_fridge: bool = false
+	include_fridge: bool = false,
+	ident_meta: Variant = null,
+	db: Variant = null
 ) -> int:
+	## Pass the listing's `meta` as `ident_meta` for strict same-product (pattern / UGC) matching.
 	if homes_store == null or item_id.is_empty():
 		return 0
+	var ident: Variant = sample_identity(item_id, variant, ident_meta as Dictionary, db) if (ident_meta is Dictionary) else null
 	var homes := IsleHomesteadStorageScript.collect_player_homes(homes_store)
 	var total := 0
 	for h_v in homes:
@@ -1496,10 +1558,10 @@ static func count_shared_sellable_stock(
 			continue
 		if include_fridge:
 			for ft in h.fridge_items:
-				if not _is_slot_excluded_from_commerce(ft) and _slot_matches_sku(ft, item_id, variant, dish_dna):
+				if not _is_slot_excluded_from_commerce(ft) and _slot_matches_sku(ft, item_id, variant, dish_dna, ident, db):
 					total += maxi(1, int(ft.get("qty", 1)))
 		for st in h.storage_items:
-			if not _is_slot_excluded_from_commerce(st) and _slot_matches_sku(st, item_id, variant, dish_dna):
+			if not _is_slot_excluded_from_commerce(st) and _slot_matches_sku(st, item_id, variant, dish_dna, ident, db):
 				total += maxi(1, int(st.get("qty", 1)))
 	return total
 
@@ -1511,10 +1573,12 @@ static func _pop_one_from_shared_stock(
 	dish_dna: String,
 	prefer_fridge: bool,
 	allow_fridge: bool,
-	db: Variant
+	db: Variant,
+	ident_meta: Variant = null
 ) -> Dictionary:
 	if homes_store == null or item_id.is_empty():
 		return {"ok": false, "reason": "sold_out"}
+	var ident: Variant = sample_identity(item_id, variant, ident_meta as Dictionary, db) if (ident_meta is Dictionary) else null
 	var homes := IsleHomesteadStorageScript.collect_player_homes(homes_store)
 	var db_c := db as IsleContentDBScript if (db is IsleContentDBScript) else null
 
@@ -1540,7 +1604,7 @@ static func _pop_one_from_shared_stock(
 				var st := arr[i]
 				if _is_slot_excluded_from_commerce(st):
 					continue
-				if not _slot_matches_sku(st, item_id, variant, dish_dna):
+				if not _slot_matches_sku(st, item_id, variant, dish_dna, ident, db):
 					continue
 				var rem_sec := 999999999
 				if db_c != null:
@@ -1587,13 +1651,15 @@ static func _build_listing_availability(
 	mode: String,
 	item_id: String,
 	variant: String,
-	homes_store: Variant
+	homes_store: Variant,
+	meta: Dictionary = {},
+	db: Variant = null
 ) -> Dictionary:
 	if mode == "consumable":
 		return {"available_qty": 1, "sold_out": false}
 	if mode == "replica":
 		return {"available_qty": 99, "sold_out": false}
-	var stock_n := count_shared_sellable_stock(homes_store, item_id, variant, "", false)
+	var stock_n := count_shared_sellable_stock(homes_store, item_id, variant, "", false, meta, db)
 	return {"available_qty": stock_n, "sold_out": stock_n <= 0}
 
 
@@ -1687,7 +1753,7 @@ static func collect_venue_listings(
 				})
 				if not bool(chk.get("ok", false)):
 					continue
-				var av := _build_listing_availability(mode, iid, variant, homes_store)
+				var av := _build_listing_availability(mode, iid, variant, homes_store, meta, db)
 				var is_so := bool(av["sold_out"])
 				if is_so:
 					sold_out_cnt += 1
@@ -1786,7 +1852,7 @@ static func collect_outdoor_listings(
 			})
 			if not bool(chk.get("ok", false)):
 				continue
-			var av := _build_listing_availability(mode, iid, variant, homes_store)
+			var av := _build_listing_availability(mode, iid, variant, homes_store, meta, db)
 			var is_so := bool(av["sold_out"])
 			if is_so:
 				sold_out_cnt += 1
@@ -1940,7 +2006,10 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 		var s_pre: Variant = (it_pre.get("meta", {}) as Dictionary).get("sale", null) if (it_pre.get("meta") is Dictionary) else null
 		if not (s_pre is Dictionary):
 			return {"ok": false, "reason": "item_not_listed"}
-		pre_mode = String((s_pre as Dictionary).get("mode", ""))
+		var s_pre_err := validate_sale_meta(s_pre)
+		if not s_pre_err.is_empty():
+			return {"ok": false, "reason": s_pre_err}
+		pre_mode = String((s_pre as Dictionary).get("mode", "")).strip_edges().to_lower()
 		pre_pinned = bool((s_pre as Dictionary).get("pinned", false))
 	else:
 		if not tile_map.placements.has(pid) or not (tile_map.placements[pid] is Dictionary):
@@ -1949,9 +2018,14 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 		var s_pre2: Variant = (p_pre.get("meta", {}) as Dictionary).get("sale", null) if (p_pre.get("meta") is Dictionary) else null
 		if not (s_pre2 is Dictionary):
 			return {"ok": false, "reason": "item_not_listed"}
-		pre_mode = String((s_pre2 as Dictionary).get("mode", ""))
+		var s_pre2_err := validate_sale_meta(s_pre2)
+		if not s_pre2_err.is_empty():
+			return {"ok": false, "reason": s_pre2_err}
+		pre_mode = String((s_pre2 as Dictionary).get("mode", "")).strip_edges().to_lower()
 		pre_pinned = bool((s_pre2 as Dictionary).get("pinned", false))
 
+	if not (pre_mode in VALID_MODES):
+		return {"ok": false, "reason": "invalid_sale_mode"}
 	if pre_mode == "sample" and homes_store == null:
 		return {"ok": false, "reason": "missing_homes_store"}
 	if pre_mode == "consumable" and pre_pinned and tile_map != null and bool(tile_map.write_fence):
@@ -2009,11 +2083,14 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 		var sale_v: Variant = meta.get("sale", null)
 		if not (sale_v is Dictionary):
 			return {"ok": false, "reason": "item_not_listed"}
+		var sale_err := validate_sale_meta(sale_v)
+		if not sale_err.is_empty():
+			return {"ok": false, "reason": sale_err}
 		var sale := sale_v as Dictionary
-		if not _is_valid_price(sale.get("price", 0)):
-			return {"ok": false, "reason": "invalid_price"}
 		var price := int(sale["price"])
 		var mode := String(sale.get("mode", "")).strip_edges().to_lower()
+		if mode != pre_mode:
+			return {"ok": false, "reason": "listing_changed"}
 		var pinned := bool(sale.get("pinned", false))
 		var seller_cid := String(sale.get("seller_cid", "clover")).strip_edges().to_lower()
 
@@ -2046,6 +2123,18 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 		else:
 			if tourist_budget < price:
 				return {"ok": false, "reason": "insufficient_tourist_budget"}
+
+		# Pre-mutation guards: never touch stock, wallets or placements before these pass.
+		var forbid_self_payee := bool(ctx.get("forbid_self_payee", false))
+		if buyer_kind == "resident" and forbid_self_payee and payee_cid == buyer_cid:
+			return {"ok": false, "reason": "cannot_buy_own_listing"}
+		var stamp_auto_shop_day := int(ctx.get("set_last_auto_shop_day", -1))
+		if buyer_kind == "resident" and stamp_auto_shop_day >= 0 and residents_store != null:
+			var bst: Variant = residents_store.get_resident(buyer_cid)
+			if bst != null and int(bst.last_auto_shop_day) == stamp_auto_shop_day:
+				return {"ok": false, "reason": "daily_limit_reached"}
+		if mode == "sample" and count_shared_sellable_stock(homes_store, iid, variant, "", false, meta, db) <= 0:
+			return {"ok": false, "reason": "sold_out"}
 
 		var dna := extract_dish_dna(iid, variant, meta)
 		var delivery_iid := iid
@@ -2129,13 +2218,13 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 					created_pin_id = new_pido
 			sold_out_after = true
 		elif mode == "sample":
-			var pop_r := _pop_one_from_shared_stock(homes_store, iid, variant, "", false, false, db)
+			var pop_r := _pop_one_from_shared_stock(homes_store, iid, variant, "", false, false, db, meta)
 			if not bool(pop_r.get("ok", false)):
 				return {"ok": false, "reason": "sold_out"}
 			delivery_var = String(pop_r.get("variant", variant))
 			delivery_dur = int(pop_r.get("durability", -1))
 			delivery_meta = (pop_r.get("meta", {}) as Dictionary).duplicate(true)
-			sold_out_after = count_shared_sellable_stock(homes_store, iid, variant, "", false) <= 0
+			sold_out_after = count_shared_sellable_stock(homes_store, iid, variant, "", false, meta, db) <= 0
 		elif mode == "replica":
 			delivery_meta = _build_replica_delivery_meta(iid, meta, db, ugc_registry, buyer_kind)
 			if _is_tabletop_box_item(iid, meta, db):
@@ -2146,6 +2235,8 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 						if not rt_iid.is_empty():
 							delivery_iid = rt_iid
 			sold_out_after = false
+		else:
+			return {"ok": false, "reason": "invalid_sale_mode"}
 
 		# Deliver item to resident buyer (atomic rollback on pocket full)
 		var delivered_to := "tourist_consume"
@@ -2162,6 +2253,10 @@ static func purchase_listing(ctx: Dictionary) -> Dictionary:
 		var cr := payee_wallet.credit_bells(price, true)
 		if not bool(cr.get("ok", false)):
 			return {"ok": false, "reason": String(cr.get("reason", "payee_wallet_and_abd_full"))}
+		if buyer_kind == "resident" and stamp_auto_shop_day >= 0 and residents_store != null:
+			var bst2: Variant = residents_store.get_resident(buyer_cid)
+			if bst2 != null:
+				bst2.last_auto_shop_day = stamp_auto_shop_day
 
 		var ed := _is_edible_entry(delivery_iid, delivery_var, delivery_meta, db)
 		return {
@@ -2297,10 +2392,13 @@ static func _is_curatable_consumable_item(item_id: String, variant: String, meta
 static func _pick_and_pop_surplus_candidate(
 	homes_store: Variant,
 	manager_pockets: IslePocketsScript,
-	db: IsleContentDBScript
+	db: IsleContentDBScript,
+	placer: Callable = Callable()
 ) -> Dictionary:
 	## Selects 1 unit from abundant (>= 2) unlocked non-gift shared fridge/storage stock,
 	## or from the manager's own unlocked, unequipped pockets (>= 2 surplus).
+	## When `placer` is valid it is called as `placer.call(item_id) -> Dictionary` BEFORE popping;
+	## candidates whose placer result is empty are skipped, and the chosen spot is returned in `"spot"`.
 	var homes := IsleHomesteadStorageScript.collect_player_homes(homes_store)
 	var counts: Dictionary = {} # key -> {id, variant, dna, is_food, total}
 	for h_v in homes:
@@ -2339,6 +2437,11 @@ static func _pick_and_pop_surplus_candidate(
 	for ck in ckeys:
 		var info := counts[ck] as Dictionary
 		var is_f := bool(info["is_food"])
+		var spot: Dictionary = {}
+		if placer.is_valid():
+			spot = placer.call(String(info["item_id"])) as Dictionary
+			if spot.is_empty():
+				continue
 		var pop_r := _pop_one_from_shared_stock(
 			homes_store,
 			String(info["item_id"]),
@@ -2349,6 +2452,8 @@ static func _pick_and_pop_surplus_candidate(
 			db
 		)
 		if bool(pop_r.get("ok", false)):
+			if not spot.is_empty():
+				pop_r["spot"] = spot
 			return pop_r
 
 	if manager_pockets != null:
@@ -2365,11 +2470,16 @@ static func _pick_and_pop_surplus_candidate(
 			var pmd: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
 			if not _is_curatable_consumable_item(piid, pvar, pmd, db):
 				continue
+			var p_spot: Dictionary = {}
+			if placer.is_valid():
+				p_spot = placer.call(piid) as Dictionary
+				if p_spot.is_empty():
+					continue
 			var rm := manager_pockets.remove_slot(si, 1)
 			if bool(rm.get("ok", false)):
 				var rem_d := rm.get("removed", {}) as Dictionary
 				var rem_m: Dictionary = rem_d.get("meta", {}) as Dictionary if (rem_d.get("meta") is Dictionary) else {}
-				return {
+				var out_p := {
 					"ok": true,
 					"source": "manager_pocket",
 					"item_id": piid,
@@ -2377,6 +2487,9 @@ static func _pick_and_pop_surplus_candidate(
 					"durability": int(rem_d.get("durability", -1)),
 					"meta": _clean_item_meta_for_delivery(rem_m),
 				}
+				if not p_spot.is_empty():
+					out_p["spot"] = p_spot
+				return out_p
 	return {"ok": false, "reason": "no_surplus_stock"}
 
 
@@ -2549,10 +2662,13 @@ static func _has_any_restock_work(
 	tile_map: Variant,
 	mgr_pockets: IslePocketsScript,
 	db: IsleContentDBScript,
-	catalog: Variant
+	catalog: Variant,
+	only_pin_id: String = ""
 ) -> bool:
 	var cand_pins := get_sold_out_pins(tile_map, scope, home_id if scope == "indoor" else "")
 	for pin in cand_pins:
+		if not only_pin_id.is_empty() and String(pin.get("pin_id", "")) != only_pin_id:
+			continue
 		var piid := String(pin.get("item_id", ""))
 		var pvar := String(pin.get("variant", ""))
 		var pdna := String(pin.get("dish_dna", ""))
@@ -2682,6 +2798,7 @@ static func restock_venue_or_stall_by_manager(ctx: Dictionary) -> Dictionary:
 
 	var home_id := String(ctx.get("home_id", "")).strip_edges()
 	var stall_pid := String(ctx.get("stall_pid", "")).strip_edges()
+	var only_pin_id := String(ctx.get("only_pin_id", "")).strip_edges()
 	var manager_cid := String(ctx.get("manager_cid", "")).strip_edges().to_lower()
 	if manager_cid.is_empty():
 		if scope == "indoor" and not home_id.is_empty() and homes_store is Object and (homes_store as Object).has_method("get_home_venue"):
@@ -2713,7 +2830,7 @@ static func restock_venue_or_stall_by_manager(ctx: Dictionary) -> Dictionary:
 		pre_anchor_xz = pre_st.get("anchor_xz", Vector2.ZERO) as Vector2
 
 	var pre_mgr_pockets: IslePocketsScript = residents_store.get_pockets(manager_cid) as IslePocketsScript if (residents_store != null and residents_store is Object and (residents_store as Object).has_method("get_pockets")) else null
-	if not _has_any_restock_work(scope, home_id, home_obj, stall_pid, pre_anchor_xz, eff_allow_free_slots, homes_store, tile_map, pre_mgr_pockets, db, catalog):
+	if not _has_any_restock_work(scope, home_id, home_obj, stall_pid, pre_anchor_xz, eff_allow_free_slots, homes_store, tile_map, pre_mgr_pockets, db, catalog, only_pin_id):
 		return {
 			"ok": true,
 			"noop": true,
@@ -2748,6 +2865,8 @@ static func restock_venue_or_stall_by_manager(ctx: Dictionary) -> Dictionary:
 			if placed_total >= max_restock:
 				break
 			var pin_id := String(pin.get("pin_id", ""))
+			if not only_pin_id.is_empty() and pin_id != only_pin_id:
+				continue
 			var piid := String(pin.get("item_id", ""))
 			var pvar := String(pin.get("variant", ""))
 			var pdna := String(pin.get("dish_dna", ""))
@@ -2905,9 +3024,12 @@ static func restock_venue_or_stall_by_manager(ctx: Dictionary) -> Dictionary:
 					for hi in range(r_items.size()):
 						var hit := r_items[hi] as Dictionary
 						var hiid := String(hit.get("id", ""))
-						if (hiid in FREE_SLOT_DISPLAY_HOSTS) or IsleRoomLayoutScript.item_is_table_host(hiid, db):
-							if not home_obj.is_room_item_occupied(rid, hit):
-								host_indices.append(hi)
+						# Only real table hosts: `IsleHome.surface_indices` carries their surface children on move / pickup.
+						if not IsleRoomLayoutScript.item_is_table_host(hiid, db):
+							continue
+						if IsleHomeScript.is_explicitly_user_locked(hit) or home_obj.is_room_item_occupied(rid, hit):
+							continue
+						host_indices.append(hi)
 					for hi in host_indices:
 						if placed_total >= max_restock:
 							break
@@ -2916,28 +3038,28 @@ static func restock_venue_or_stall_by_manager(ctx: Dictionary) -> Dictionary:
 						var h_fp := IsleRoomLayoutScript.get_item_footprint(String(hit.get("id", "")), db, int(hit.get("rot", 0)))
 						var hx2 := int(hit.get("x2", 0))
 						var hz2 := int(hit.get("z2", 0))
-						var spot_found := false
-						var sx2 := hx2
-						var sz2 := hz2
-						for dz in range(0, maxi(1, h_fp.y - 1), 2):
-							for dx in range(0, maxi(1, h_fp.x - 1), 2):
-								var cand_x := hx2 + dx
-								var cand_z := hz2 + dz
-								var cand_rect := Rect2i(cand_x, cand_z, 2, 2)
-								if _spot_reserved_by_indoor_pin(remaining_pins, home_id, rid, cand_rect, db):
-									continue
-								if _can_place_indoor_commerce_item(home_obj, rid, "dish_custom", cand_x, cand_z, 0, huid, db):
-									spot_found = true
-									sx2 = cand_x
-									sz2 = cand_z
-									break
-							if spot_found:
-								break
-						if not spot_found:
-							continue
-						var picked := _pick_and_pop_surplus_candidate(homes_store, mgr_pockets, db)
+						var rid_c := rid
+						var pins_c := remaining_pins
+						var find_spot := func(cand_iid: String) -> Dictionary:
+							# Tabletop-only goods, validated with their own footprint on this exact host.
+							if IsleRoomLayoutScript.get_item_place_layer(cand_iid, db) != "surface":
+								return {}
+							var c_fp := IsleRoomLayoutScript.get_item_footprint(cand_iid, db, 0)
+							for dz in range(0, maxi(1, h_fp.y - c_fp.y + 1)):
+								for dx in range(0, maxi(1, h_fp.x - c_fp.x + 1)):
+									var cand_x := hx2 + dx
+									var cand_z := hz2 + dz
+									if _spot_reserved_by_indoor_pin(pins_c, home_id, rid_c, Rect2i(cand_x, cand_z, c_fp.x, c_fp.y), db):
+										continue
+									if _can_place_indoor_commerce_item(home_obj, rid_c, cand_iid, cand_x, cand_z, 0, huid, db):
+										return {"x2": cand_x, "z2": cand_z}
+							return {}
+						var picked := _pick_and_pop_surplus_candidate(homes_store, mgr_pockets, db, find_spot)
 						if not bool(picked.get("ok", false)):
-							break
+							continue
+						var spot_d := picked.get("spot", {}) as Dictionary
+						var sx2 := int(spot_d.get("x2", hx2))
+						var sz2 := int(spot_d.get("z2", hz2))
 						var ciid := String(picked["item_id"])
 						var cvar := String(picked.get("variant", ""))
 						var cmeta: Dictionary = (picked.get("meta", {}) as Dictionary).duplicate(true)

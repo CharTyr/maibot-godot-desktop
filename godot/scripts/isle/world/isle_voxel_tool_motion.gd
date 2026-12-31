@@ -115,28 +115,11 @@ const ACTION_ALIASES: Dictionary = {
 	"play_piano": "play_instrument",
 	"sky_gaze_wish": "sky_gaze_wish",
 	"star_wish": "sky_gaze_wish",
-	# --- Tomodachi Life ("人森") signature quirks, camera reactions & duo mini-games ---
-	"floor_roll": "floor_roll",
-	"gorogoro": "floor_roll",
+	# --- Calm floor & window moments ---
 	"floor_sit_relax": "floor_sit_relax",
 	"floor_sit": "floor_sit_relax",
-	"fourth_wall_wave": "fourth_wall_wave",
-	"screen_wave": "fourth_wall_wave",
-	"camera_shy_blush": "camera_shy_blush",
-	"shy_blush": "camera_shy_blush",
-	"chin_think_eureka": "chin_think_eureka",
-	"eureka": "chin_think_eureka",
-	"food_bliss_spin": "food_bliss_spin",
-	"favorite_food_spin": "food_bliss_spin",
-	"cute_sneeze_hiccup": "cute_sneeze_hiccup",
-	"sneeze": "cute_sneeze_hiccup",
 	"window_peek": "window_peek",
 	"peek_window": "window_peek",
-	"rps_throw": "rps_throw",
-	"rps_win": "rps_win",
-	"rps_lose": "rps_lose",
-	"sync_happy_dance": "sync_happy_dance",
-	"happy_dance": "sync_happy_dance",
 }
 
 const ACTION_DURATIONS: Dictionary = {
@@ -175,18 +158,8 @@ const ACTION_DURATIONS: Dictionary = {
 	"sketch_paint": 1.26,
 	"play_instrument": 1.30,
 	"sky_gaze_wish": 1.18,
-	"floor_roll": 2.32,
 	"floor_sit_relax": 2.18,
-	"fourth_wall_wave": 1.48,
-	"camera_shy_blush": 1.54,
-	"chin_think_eureka": 1.58,
-	"food_bliss_spin": 1.66,
-	"cute_sneeze_hiccup": 1.16,
 	"window_peek": 1.72,
-	"rps_throw": 1.14,
-	"rps_win": 1.08,
-	"rps_lose": 1.14,
-	"sync_happy_dance": 1.86,
 }
 
 const ONE_HAND_INTERACT_KINDS: Array[String] = [
@@ -218,18 +191,8 @@ const TWO_HAND_TUCK_KINDS: Array[String] = [
 	"stretch_yawn",
 	"warm_hands",
 	"play_instrument",
-	"floor_roll",
 	"floor_sit_relax",
-	"fourth_wall_wave",
-	"camera_shy_blush",
-	"chin_think_eureka",
-	"food_bliss_spin",
-	"cute_sneeze_hiccup",
 	"window_peek",
-	"rps_throw",
-	"rps_win",
-	"rps_lose",
-	"sync_happy_dance",
 ]
 
 
@@ -1243,39 +1206,8 @@ static func eval_rig_pose(
 				off_lift = 0.30 * env_sg
 
 		# =====================================================================
-		# Tomodachi Life ("人森") Signature Apartment Quirks, Camera & Mini-Games
+		# Calm floor & window moments
 		# =====================================================================
-		"floor_roll":
-			# Classic Tomodachi Life carefree rug rolling (ゴロゴロ):
-			# Settle onto back with pillow lift (zero hat/hair ground clip!), roll left & right across carpet while kicking chibi legs!
-			use_off_arm = true
-			use_legs = true
-			var env_fr := _s01(u / 0.17) if u < 0.17 else (1.0 - _s01((u - 0.83) / 0.17) if u > 0.83 else 1.0)
-			var roll_u := clampf((u - 0.15) / 0.70, 0.0, 1.0)
-			var roll_wave := sin(roll_u * TAU * 1.5) * env_fr
-			var kick_wave := sin(roll_u * TAU * 3.0) * env_fr
-			pelvis_pitch_deg = -79.0 * env_fr
-			pelvis_roll_deg = roll_wave * 34.0
-			# True cylindrical rolling: +spine roll moves body laterally without sliding!
-			pelvis_x_v = roll_wave * 5.2
-			pelvis_y_v = 11.4 * env_fr
-			pelvis_z_v = 11.4 * env_fr
-			head_pillow_z_u = 1.85 * env_fr
-			torso_rot = Vector3(6.0 * env_fr, 0.0, -roll_wave * 4.0)
-			head_pitch = 6.0 * env_fr
-			head_roll = roll_wave * 8.0
-			happy_blink = (u >= 0.20 and u <= 0.82)
-			hold_arm = Vector3((-76.0 + kick_wave * 18.0) * env_fr, 0.0, sx * lerpf(16.0, 56.0, env_fr))
-			hold_elbow = Vector3(-26.0 * env_fr, 0.0, 0.0)
-			hold_lift = 0.45 * env_fr
-			off_arm = Vector3((-76.0 - kick_wave * 18.0) * env_fr, 0.0, -sx * lerpf(16.0, 56.0, env_fr))
-			off_elbow = Vector3(-26.0 * env_fr, 0.0, 0.0)
-			off_lift = 0.45 * env_fr
-			leg_hold_x = (-18.0 + kick_wave * 22.0) * env_fr
-			leg_off_x = (-18.0 - kick_wave * 22.0) * env_fr
-			leg_hold_z = sx * 8.0 * env_fr
-			leg_off_z = -sx * 8.0 * env_fr
-
 		"floor_sit_relax":
 			# Cozy floor-sprawl sitting directly on room rug or sunny grass: V-splayed legs + hands propped behind + dreamy head sway!
 			use_off_arm = true
@@ -1298,159 +1230,6 @@ static func eval_rig_pose(
 			leg_hold_z = sx * 13.0 * env_fs
 			leg_off_z = -sx * 13.0 * env_fs
 
-		"fourth_wall_wave":
-			# Fourth-Wall Camera Awareness: resident looks straight up into the player's screen lens & waves BOTH hands excitedly!
-			seated_ok = true
-			use_off_arm = true
-			var env_fw := _s01(u / 0.16) if u < 0.16 else (1.0 - _s01((u - 0.84) / 0.16) if u > 0.84 else 1.0)
-			var wv := sin(u * TAU * 3.0) * env_fw
-			var hop_fw := absf(sin(u * PI * 3.0)) * env_fw
-			pelvis_y_v = hop_fw * 0.82
-			torso_rot = Vector3(-7.0 * env_fw, 0.0, wv * 6.5)
-			head_pitch = -20.0 * env_fw
-			head_roll = -wv * 6.0
-			happy_blink = (u >= 0.22 and u <= 0.80)
-			hold_arm = Vector3(-12.0 * env_fw, -sx * 26.0 * env_fw, sx * (lerpf(14.0, 104.0, env_fw) + wv * 18.0))
-			hold_elbow = Vector3(0.0, 0.0, sx * (28.0 + wv * 16.0) * env_fw)
-			hold_lift = 0.82 * env_fw
-			off_arm = Vector3(-12.0 * env_fw, sx * 26.0 * env_fw, -sx * (lerpf(14.0, 104.0, env_fw) - wv * 18.0))
-			off_elbow = Vector3(0.0, 0.0, -sx * (28.0 - wv * 16.0) * env_fw)
-			off_lift = 0.82 * env_fw
-
-		"camera_shy_blush":
-			# Fourth-Wall Close-Up Bashful Blush: notices player zooming in, cups both cheeks & wiggles shyly!
-			seated_ok = true
-			use_off_arm = true
-			var env_cb := _s01(u / 0.18) if u < 0.18 else (1.0 - _s01((u - 0.84) / 0.16) if u > 0.84 else 1.0)
-			var wig := sin(u * TAU * 2.5) * env_cb
-			pelvis_y_v = -0.28 * env_cb + absf(wig) * 0.20
-			torso_rot = Vector3(5.0 * env_cb, wig * 11.0, wig * 5.5)
-			head_pitch = -10.0 * env_cb
-			head_yaw = wig * 13.0
-			head_roll = wig * 8.0
-			happy_blink = (u >= 0.16 and u <= 0.86)
-			hold_arm = Vector3(-84.0 * env_cb, -sx * 20.0 * env_cb, lerpf(sx * 14.0, -sx * 8.0, env_cb))
-			hold_elbow = Vector3(-54.0 * env_cb, 0.0, 0.0)
-			hold_lift = 0.36 * env_cb
-			off_arm = Vector3(-84.0 * env_cb, sx * 20.0 * env_cb, lerpf(-sx * 14.0, sx * 8.0, env_cb))
-			off_elbow = Vector3(-54.0 * env_cb, 0.0, 0.0)
-			off_lift = 0.36 * env_cb
-
-		"chin_think_eureka":
-			# Independent/Thinker Pose: chin-in-hand pondering -> knot-continuous lightbulb Eureka jump!
-			seated_ok = true
-			use_off_arm = true
-			if u < 0.58:
-				var wt := _s01(u / 0.18)
-				var nod_t := sin((u / 0.58) * TAU) * wt
-				torso_rot = Vector3(4.0 * wt, sx * 6.0 * wt, sx * 3.5 * wt)
-				head_pitch = (6.0 + nod_t * 4.0) * wt
-				head_roll = sx * 8.5 * wt
-				head_yaw = sx * 6.0 * wt
-				hold_arm = Vector3(-78.0 * wt, -sx * 18.0 * wt, lerpf(sx * 14.0, -sx * 10.0, wt))
-				hold_elbow = Vector3(-56.0 * wt, 0.0, 0.0)
-				hold_lift = 0.30 * wt
-				off_arm = Vector3(-44.0 * wt, sx * 24.0 * wt, lerpf(-sx * 14.0, sx * 14.0, wt))
-				off_elbow = Vector3(-46.0 * wt, 0.0, 0.0)
-			elif u < 0.84:
-				var we := (u - 0.58) / 0.26
-				var we_s := _ease_out(we)
-				var hop_e := sin(we * PI)
-				pelvis_y_v = hop_e * 1.38
-				torso_rot = Vector3(lerpf(4.0, 0.0, we_s) - 9.0 * hop_e, lerpf(sx * 6.0, 0.0, we_s), lerpf(sx * 3.5, 0.0, we_s))
-				head_pitch = lerpf(6.0, 0.0, we_s) - 12.0 * hop_e
-				head_roll = lerpf(sx * 8.5, 0.0, we_s)
-				head_yaw = lerpf(sx * 6.0, 0.0, we_s)
-				happy_blink = (we >= 0.25)
-				hold_arm = Vector3(lerpf(-78.0, -142.0, we_s), lerpf(-sx * 18.0, 0.0, we_s), sx * lerpf(-10.0, 24.0, we_s))
-				hold_elbow = Vector3(lerpf(-56.0, -10.0, we_s), 0.0, 0.0)
-				hold_lift = lerpf(0.30, 0.88, we_s)
-				off_arm = Vector3(lerpf(-44.0, 0.0, we_s) - 24.0 * hop_e, lerpf(sx * 24.0, 0.0, we_s), lerpf(sx * 14.0, -sx * 14.0, we_s) - sx * 14.0 * hop_e)
-				off_elbow = Vector3(lerpf(-46.0, 0.0, we_s) - 16.0 * hop_e, 0.0, 0.0)
-			else:
-				var wr := _s01((u - 0.84) / 0.16)
-				hold_arm = Vector3(lerpf(-142.0, 0.0, wr), 0.0, sx * lerpf(24.0, 14.0, wr))
-				hold_elbow = Vector3(lerpf(-10.0, 0.0, wr), 0.0, 0.0)
-				hold_lift = lerpf(0.88, 0.0, wr)
-				off_arm = Vector3(0.0, 0.0, -sx * 14.0)
-
-		"food_bliss_spin":
-			# Tomodachi Life gourmet bliss: knot-continuous cheek savor -> 360° spin jump -> smooth settle!
-			use_off_arm = true
-			use_legs = true
-			if u < 0.34:
-				var ws := _s01(u / 0.16)
-				var trem := sin((u / 0.34) * PI * 3.0) * sin((u / 0.34) * PI) * ws
-				pelvis_y_v = absf(trem) * 0.35
-				torso_rot = Vector3(-4.0 * ws, trem * 6.0, trem * 5.0)
-				head_roll = trem * 7.0
-				happy_blink = true
-				hold_arm = Vector3(-82.0 * ws, -sx * 20.0 * ws, lerpf(sx * 14.0, -sx * 8.0, ws))
-				hold_elbow = Vector3(-54.0 * ws, 0.0, 0.0)
-				hold_lift = 0.36 * ws
-				off_arm = Vector3(-82.0 * ws, sx * 20.0 * ws, lerpf(-sx * 14.0, sx * 8.0, ws))
-				off_elbow = Vector3(-54.0 * ws, 0.0, 0.0)
-				off_lift = 0.36 * ws
-			elif u < 0.86:
-				var wp := (u - 0.34) / 0.52
-				var wp_s := _s01(wp)
-				var arc := sin(wp * PI)
-				pelvis_spin_deg = wp_s * 360.0
-				pelvis_y_v = arc * 1.68
-				torso_rot = Vector3(lerpf(-4.0, 0.0, wp_s) - 10.0 * arc, 0.0, 0.0)
-				head_pitch = -14.0 * arc
-				happy_blink = true
-				var arm_x := lerpf(-82.0, -42.0, wp_s) - 56.0 * arc
-				var arm_y := lerpf(20.0, 0.0, wp_s)
-				var arm_z := lerpf(-8.0, 14.0, wp_s) + 52.0 * arc
-				var elb_x := lerpf(-54.0, 0.0, wp_s)
-				var lft := lerpf(0.36, 0.0, wp_s) + 0.68 * arc
-				hold_arm = Vector3(arm_x, -sx * arm_y, sx * arm_z)
-				hold_elbow = Vector3(elb_x, 0.0, 0.0)
-				hold_lift = lft
-				off_arm = Vector3(arm_x, sx * arm_y, -sx * arm_z)
-				off_elbow = Vector3(elb_x, 0.0, 0.0)
-				off_lift = lft
-				leg_hold_x = -24.0 * arc
-				leg_off_x = 18.0 * arc
-			else:
-				var wd := _s01((u - 0.86) / 0.14)
-				pelvis_spin_deg = 0.0
-				hold_arm = Vector3(lerpf(-42.0, 0.0, wd), 0.0, sx * 14.0)
-				off_arm = Vector3(lerpf(-42.0, 0.0, wd), 0.0, -sx * 14.0)
-
-		"cute_sneeze_hiccup":
-			# Rain/night slapstick sneeze: dramatic two-beat inhale tilt-back -> sudden snap bow "ACHOO!" -> sheepish nose rub!
-			seated_ok = true
-			use_off_arm = true
-			if u < 0.48:
-				var wi := _ease_in(u / 0.48)
-				var hitch := sin((u / 0.48) * PI * 2.0) * 0.22
-				torso_rot = Vector3((-17.0 - hitch * 8.0) * wi, 0.0, 0.0)
-				pelvis_y_v = 0.32 * wi
-				head_pitch = -22.0 * wi
-				hold_arm = Vector3(-36.0 * wi, 0.0, sx * (18.0 + 18.0 * wi))
-				off_arm = Vector3(-36.0 * wi, 0.0, -sx * (18.0 + 18.0 * wi))
-			elif u < 0.68:
-				var ws2 := _ease_out((u - 0.48) / 0.20)
-				torso_rot = Vector3(lerpf(-17.0, 26.0, ws2), 0.0, 0.0)
-				pelvis_y_v = sin(ws2 * PI) * 0.65 - 0.35 * ws2
-				head_pitch = lerpf(-22.0, 18.0, ws2)
-				happy_blink = true
-				hold_arm = Vector3(lerpf(-36.0, -72.0, ws2), -sx * 16.0 * ws2, -sx * 8.0 * ws2)
-				hold_elbow = Vector3(-44.0 * ws2, 0.0, 0.0)
-				off_arm = Vector3(lerpf(-36.0, -72.0, ws2), sx * 16.0 * ws2, sx * 8.0 * ws2)
-				off_elbow = Vector3(-44.0 * ws2, 0.0, 0.0)
-			else:
-				var wr2 := _s01((u - 0.68) / 0.32)
-				torso_rot = Vector3(lerpf(26.0, 0.0, wr2), 0.0, 0.0)
-				pelvis_y_v = lerpf(-0.35, 0.0, wr2)
-				head_pitch = lerpf(18.0, 0.0, wr2)
-				hold_arm = Vector3(lerpf(-72.0, 0.0, wr2), lerpf(-sx * 16.0, 0.0, wr2), sx * lerpf(-8.0, 14.0, wr2))
-				hold_elbow = Vector3(lerpf(-44.0, 0.0, wr2), 0.0, 0.0)
-				off_arm = Vector3(lerpf(-72.0, 0.0, wr2), lerpf(sx * 16.0, 0.0, wr2), -sx * lerpf(-8.0, 14.0, wr2))
-				off_elbow = Vector3(lerpf(-44.0, 0.0, wr2), 0.0, 0.0)
-
 		"window_peek":
 			# Hands clasped neatly behind back, rising onto tiptoes to peer curiously out through window light shafts!
 			use_off_arm = true
@@ -1469,108 +1248,6 @@ static func eval_rig_pose(
 			off_arm = Vector3(26.0 * env_wp, -sx * 20.0 * env_wp, lerpf(-sx * 14.0, sx * 8.0, env_wp))
 			off_elbow = Vector3(-34.0 * env_wp, 0.0, 0.0)
 
-		"rps_throw":
-			# Two-Resident Rock-Paper-Scissors: knot-continuous 3 rhythmic pumps -> forward throw hold -> recover!
-			use_off_arm = true
-			if u < 0.68:
-				var beat := absf(sin((u / 0.68) * PI * 3.0))
-				pelvis_y_v = beat * 0.52
-				torso_rot = Vector3(6.0 * beat, -sx * 6.0, 0.0)
-				head_pitch = 4.0 * beat
-				hold_arm = Vector3(-52.0 - beat * 38.0, -sx * 8.0, sx * 12.0)
-				hold_elbow = Vector3(-38.0 + beat * 16.0, 0.0, 0.0)
-				hold_lift = 0.28 + beat * 0.22
-				off_arm = Vector3(-22.0, sx * 10.0, -sx * 20.0)
-				off_elbow = Vector3(-24.0, 0.0, 0.0)
-			elif u < 0.86:
-				var wf := _s01((u - 0.68) / 0.14)
-				pelvis_y_v = lerpf(0.0, -0.35, wf)
-				torso_rot = Vector3(lerpf(0.0, 12.0, wf), -sx * lerpf(6.0, 12.0, wf), 0.0)
-				hold_arm = Vector3(lerpf(-52.0, -86.0, wf), -sx * lerpf(8.0, 6.0, wf), sx * lerpf(12.0, 8.0, wf))
-				hold_elbow = Vector3(lerpf(-38.0, -8.0, wf), 0.0, 0.0)
-				hold_lift = lerpf(0.28, 0.46, wf)
-				off_arm = Vector3(lerpf(-22.0, 16.0, wf), lerpf(sx * 10.0, 0.0, wf), -sx * lerpf(20.0, 24.0, wf))
-				off_elbow = Vector3(lerpf(-24.0, 0.0, wf), 0.0, 0.0)
-			else:
-				var wr_rps := _s01((u - 0.86) / 0.14)
-				pelvis_y_v = lerpf(-0.35, 0.0, wr_rps)
-				torso_rot = Vector3(lerpf(12.0, 0.0, wr_rps), lerpf(-sx * 12.0, 0.0, wr_rps), 0.0)
-				hold_arm = Vector3(lerpf(-86.0, 0.0, wr_rps), lerpf(-sx * 6.0, 0.0, wr_rps), sx * lerpf(8.0, 14.0, wr_rps))
-				hold_elbow = Vector3(lerpf(-8.0, 0.0, wr_rps), 0.0, 0.0)
-				hold_lift = lerpf(0.46, 0.0, wr_rps)
-				off_arm = Vector3(lerpf(16.0, 0.0, wr_rps), 0.0, -sx * lerpf(24.0, 14.0, wr_rps))
-
-		"rps_win":
-			# RPS Winner: double-fist victorious sky-punch jump!
-			use_off_arm = true
-			use_legs = true
-			var env_rw := sin(u * PI)
-			var jmp := absf(sin(u * PI * 2.0)) * env_rw
-			pelvis_y_v = jmp * 1.48
-			torso_rot = Vector3(-10.0 * env_rw, 0.0, sin(u * TAU * 2.0) * 6.0 * env_rw)
-			head_pitch = -12.0 * env_rw
-			happy_blink = true
-			hold_arm = Vector3(-136.0 * env_rw, 0.0, sx * lerpf(14.0, 34.0, env_rw))
-			hold_elbow = Vector3(-14.0 * env_rw, 0.0, 0.0)
-			hold_lift = 0.86 * env_rw
-			off_arm = Vector3(-136.0 * env_rw, 0.0, -sx * lerpf(14.0, 34.0, env_rw))
-			off_elbow = Vector3(-14.0 * env_rw, 0.0, 0.0)
-			off_lift = 0.86 * env_rw
-			leg_hold_x = -20.0 * jmp
-			leg_off_x = 16.0 * jmp
-
-		"rps_lose":
-			# RPS Loser: classic Tomodachi Life comical dramatic shoulder-slump & head-droop sigh!
-			use_off_arm = true
-			var env_rl := _s01(u / 0.18) if u < 0.18 else (1.0 - _s01((u - 0.82) / 0.18) if u > 0.82 else 1.0)
-			var shake_l := sin(u * TAU * 2.5) * env_rl
-			pelvis_y_v = -0.62 * env_rl
-			torso_rot = Vector3(24.0 * env_rl, shake_l * 5.0, 0.0)
-			head_pitch = 22.0 * env_rl
-			head_yaw = shake_l * 9.0
-			happy_blink = true
-			hold_arm = Vector3(-14.0 * env_rl, 0.0, sx * 10.0)
-			off_arm = Vector3(-14.0 * env_rl, 0.0, -sx * 10.0)
-
-		"sync_happy_dance":
-			# Tomodachi Life goofy-adorable synchronized Mii dance: left-pump hop -> right-pump hop -> 360° spin V-pose!
-			use_off_arm = true
-			use_legs = true
-			var env_sd := _s01(u / 0.10) if u < 0.10 else (1.0 - _s01((u - 0.90) / 0.10) if u > 0.90 else 1.0)
-			if u < 0.64:
-				var du := u / 0.64
-				var sw_d := sin(du * TAU * 2.0)
-				var bnc_d := absf(sin(du * PI * 4.0))
-				pelvis_x_v = sw_d * 1.45 * env_sd
-				pelvis_y_v = bnc_d * 1.15 * env_sd
-				torso_rot = Vector3(-5.0 * env_sd, sw_d * 14.0, sw_d * 11.0)
-				head_roll = -sw_d * 8.5
-				happy_blink = (bnc_d > 0.55)
-				var r_high := clampf(0.5 + 0.5 * sw_d, 0.0, 1.0)
-				var l_high := 1.0 - r_high
-				hold_arm = Vector3(lerpf(-32.0, -128.0, r_high) * env_sd, 0.0, sx * lerpf(22.0, 54.0, r_high))
-				hold_elbow = Vector3(-24.0 * env_sd, 0.0, 0.0)
-				hold_lift = (0.25 + 0.60 * r_high) * env_sd
-				off_arm = Vector3(lerpf(-32.0, -128.0, l_high) * env_sd, 0.0, -sx * lerpf(22.0, 54.0, l_high))
-				off_elbow = Vector3(-24.0 * env_sd, 0.0, 0.0)
-				off_lift = (0.25 + 0.60 * l_high) * env_sd
-				leg_hold_x = sw_d * 24.0 * env_sd
-				leg_off_x = -sw_d * 24.0 * env_sd
-			else:
-				var su := (u - 0.64) / 0.36
-				var su_in := _s01(su / 0.25)
-				var s_arc := sin(su * PI)
-				pelvis_spin_deg = _s01(clampf(su / 0.78, 0.0, 1.0)) * 360.0
-				pelvis_y_v = s_arc * 1.42
-				torso_rot = Vector3(lerpf(-5.0, -8.0, su_in) * env_sd, 0.0, 0.0)
-				head_pitch = -10.0 * su_in * env_sd
-				happy_blink = true
-				hold_arm = Vector3(lerpf(-80.0, -124.0, su_in) * env_sd, 0.0, sx * lerpf(38.0, 52.0, su_in) * env_sd)
-				hold_elbow = Vector3(lerpf(-24.0, 0.0, su_in) * env_sd, 0.0, 0.0)
-				hold_lift = lerpf(0.55, 0.84, su_in) * env_sd
-				off_arm = Vector3(lerpf(-80.0, -124.0, su_in) * env_sd, 0.0, -sx * lerpf(38.0, 52.0, su_in) * env_sd)
-				off_elbow = Vector3(lerpf(-24.0, 0.0, su_in) * env_sd, 0.0, 0.0)
-				off_lift = lerpf(0.55, 0.84, su_in) * env_sd
 
 	return {
 		"torso_rot_deg": torso_rot,
@@ -2081,39 +1758,7 @@ static func spawn_micro_fx(
 					origin_local + r * lat + f * 0.18,
 					r * (lat * 0.5) + Vector3(0.0, 0.85 + float(i) * 0.12, 0.0),
 					-0.30, 0.44, 0.86, wcols[i % wcols.size()])
-		"camera_shy_blush":
-			var bcols: Array[Color] = [Color("#F48B82"), Color("#FFB6AD"), Color("#FFE0D8")]
-			for i in range(5):
-				var ang_b := float(i) * TAU / 5.0 + 0.25
-				_push_fx_particle(mmi, fx_pool,
-					Vector3(cos(ang_b) * 0.32, 1.05, sin(ang_b) * 0.24),
-					Vector3(cos(ang_b) * 0.55, 0.88 + float(i % 2) * 0.22, sin(ang_b) * 0.55),
-					-0.45, 0.46, 0.95 if i % 2 == 0 else 0.78, bcols[i % bcols.size()])
-		"food_bliss_spin", "sync_happy_dance", "rps_win":
-			var fcols: Array[Color] = [Color("#FFE26A"), Color("#F28A76"), Color("#76C8B8"), Color("#FFF4C2")]
-			for i in range(7):
-				var ang_f := float(i) * TAU / 7.0
-				_push_fx_particle(mmi, fx_pool,
-					Vector3(cos(ang_f) * 0.28, 0.85, sin(ang_f) * 0.28),
-					Vector3(cos(ang_f) * 1.05, 1.35 + float(i % 3) * 0.25, sin(ang_f) * 1.05),
-					-1.35, 0.48, 1.12 if i % 2 == 0 else 0.86, fcols[i % fcols.size()])
-		"chin_think_eureka":
-			var lcols2: Array[Color] = [Color("#FFE866"), Color("#FFF8C8"), Color("#F5C042")]
-			for i in range(5):
-				var ang_e := float(i) * TAU / 5.0
-				_push_fx_particle(mmi, fx_pool,
-					Vector3(cos(ang_e) * 0.18, 1.55, sin(ang_e) * 0.18),
-					Vector3(cos(ang_e) * 0.85, 1.25, sin(ang_e) * 0.85),
-					-0.90, 0.40, 1.05, lcols2[i % lcols2.size()])
-		"cute_sneeze_hiccup":
-			var scols2: Array[Color] = [Color("#E4F4FC"), Color("#B8E2F8"), Color("#FAFDFE")]
-			for i in range(4):
-				var lat_s := (float(i) - 1.5) * 0.22
-				_push_fx_particle(mmi, fx_pool,
-					f * 0.36 + r * (lat_s * 0.5) + Vector3(0.0, 0.92, 0.0),
-					f * 1.45 + r * lat_s + Vector3(0.0, 0.45, 0.0),
-					-2.4, 0.32, 0.88, scols2[i % scols2.size()])
-		"floor_roll", "floor_sit_relax", "fourth_wall_wave", "window_peek", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "sketch_paint":
+		"floor_sit_relax", "window_peek", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "sketch_paint":
 			var acols: Array[Color] = [Color("#FFF1B5"), Color("#EAC465"), Color("#E5816E"), Color("#68AEA8")]
 			for i in range(4):
 				var ang := float(i) * TAU / 4.0 + 0.35

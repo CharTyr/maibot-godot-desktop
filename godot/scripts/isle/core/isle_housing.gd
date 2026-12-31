@@ -18,6 +18,7 @@ const IsleHomesStoreScript = preload("res://scripts/isle/core/isle_homes_store.g
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+static func _commerce() -> Script: return load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
 
 var _invites: Dictionary = {} # invite_id -> {invite_id, inviter_cid, target_cid, target_home_id, created_ms}
 var _invite_seq: int = 0
@@ -42,6 +43,21 @@ static func is_item_personal_to(entry: Dictionary, cid: String) -> bool:
 		return true
 	if String(md.get("gift_to", "")).strip_edges().to_lower() == key:
 		return true
+	return false
+
+
+static func is_personal_belonging(entry: Dictionary) -> bool:
+	## True when the entry is explicitly owned by any resident (`personal_owner` / `owner_cid` / `gift_to`);
+	## such items move with their owner and must never be sold or consumed as shared stock.
+	if entry.is_empty():
+		return false
+	var meta_v: Variant = entry.get("meta", null)
+	if not (meta_v is Dictionary):
+		return false
+	var md := meta_v as Dictionary
+	for k in ["personal_owner", "owner_cid", "gift_to"]:
+		if not String(md.get(k, "")).strip_edges().is_empty():
+			return true
 	return false
 
 
@@ -516,12 +532,16 @@ func move_resident_home(
 				var r_items: Array = (rd.get("items", []) as Array).duplicate(true)
 				var uid_set := rm_room_uids[r_id] as Dictionary
 				var kept: Array = []
+				var live_tm: Variant = k.get("tile_map")
 				for it_v in r_items:
 					var u := String((it_v as Dictionary).get("uid", ""))
 					if uid_set.has(u):
 						for sw_k in IsleHomeScript.SWITCHES:
 							if rd.get(sw_k) is Dictionary:
 								(rd[sw_k] as Dictionary).erase(u)
+						# Drop sold-out pins anchored to the furniture that leaves (move commit snapshots every module incl. tile_map).
+						if live_tm != null:
+							_commerce().call("clear_pins_for_indoor_item_or_host", live_tm, src_hid, r_id, it_v as Dictionary, k.db)
 					else:
 						kept.append(it_v)
 				rd["items"] = kept

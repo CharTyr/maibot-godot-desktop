@@ -15,6 +15,22 @@ static func _pins_by_id(comm: Dictionary) -> Dictionary:
 					out[pid_s] = (pv as Dictionary).duplicate(true)
 	return out
 
+static func _children_by_host(placements: Dictionary) -> Dictionary:
+	## host pid -> {child pid: item_id} for every tabletop child in a placements snapshot.
+	var out: Dictionary = {}
+	for cpid in placements:
+		var c: Variant = placements[cpid]
+		if not (c is Dictionary) or not ((c as Dictionary).get("meta") is Dictionary):
+			continue
+		var hp := String(((c as Dictionary)["meta"] as Dictionary).get("host_pid", ""))
+		if hp.is_empty():
+			continue
+		if not out.has(hp):
+			out[hp] = {}
+		(out[hp] as Dictionary)[String(cpid)] = String((c as Dictionary).get("item_id", (c as Dictionary).get("def_id", "")))
+	return out
+
+
 static func capture(tm, pk, home) -> Dictionary:
 	var comm_snap: Dictionary = {}
 	if tm != null and tm.get("landmarks") is Dictionary and (tm.landmarks as Dictionary).get("commerce_v1") is Dictionary:
@@ -56,6 +72,14 @@ static func delta(before: Dictionary, after: Dictionary) -> Dictionary:
 			pin_diffs[k_pb] = [{}, (pins_b[k_pb] as Dictionary).duplicate(true)]
 	if not pin_diffs.is_empty():
 		rec["pin_diffs"] = pin_diffs
+	# Tabletop child sets of every touched placement, so replay refuses to move/stow a host whose
+	# surface changed meanwhile (resident restock, tourist purchase) instead of orphaning goods.
+	var kids_a := _children_by_host(before.map)
+	var kids_b := _children_by_host(after.map)
+	var hosts: Dictionary = {}
+	for pid in rec.map:
+		hosts[pid] = [(kids_a.get(pid, {}) as Dictionary).duplicate(), (kids_b.get(pid, {}) as Dictionary).duplicate()]
+	rec["hosts"] = hosts
 	return rec
 
 static func _inventory(key: String, pk, home, edit := false) -> Array:
@@ -94,6 +118,13 @@ static func replay(rec: Dictionary, redo: bool, tm, pk, home, occupied: Array, a
 			var ppair: Array = pdiffs_chk[pin_k] as Array
 			var expect_p: Dictionary = ppair[src] as Dictionary
 			if live_pins.get(pin_k, {}) != expect_p:
+				return denied
+	if rec.has("hosts") and rec["hosts"] is Dictionary:
+		var live_kids := _children_by_host(tm.placements)
+		var hosts_chk: Dictionary = rec["hosts"] as Dictionary
+		for hpid in hosts_chk:
+			var expect_kids: Dictionary = (hosts_chk[hpid] as Array)[src] as Dictionary
+			if (live_kids.get(hpid, {}) as Dictionary) != expect_kids:
 				return denied
 	var acres := []
 	var infrastructure := false

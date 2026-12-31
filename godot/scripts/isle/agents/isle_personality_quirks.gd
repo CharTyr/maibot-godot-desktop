@@ -2,18 +2,30 @@ extends RefCounted
 class_name IslePersonalityQuirks
 ## Local behavior uses the player's explicit choices. Prose stays for roleplay.
 
+const Traits = preload("res://scripts/isle/core/isle_resident_traits.gd")
+
 const ARCHETYPES: Array[String] = ["lively", "dreamy", "thinker", "cool"]
 const INTERESTS := {
-	"钓鱼": ["fish", "fish_bank"], "捕虫": ["stroll", "water_garden"],
-	"潜水": ["fish_bank", "view"], "园艺": ["water", "water_garden", "plant"],
-	"种植": ["plant", "harvest_crop", "water_garden"], "采集": ["harvest", "gather", "hit_rock"],
-	"烹饪": ["cook"], "木工": ["workbench", "diy_tinker", "chop_tree"],
-	"建造": ["workbench", "diy_tinker", "hit_rock"], "绘画": ["easel", "window_peek"],
-	"阅读": ["read", "bookshelf_browse", "bulletin_read"], "音乐": ["music", "jukebox", "instrument", "music_listen", "hum_tune"],
-	"游戏": ["guest_chat", "partner_visit"], "穿搭": ["mirror", "wardrobe", "shop"],
-	"装修": ["workbench", "diy_tinker", "tidy"], "购物": ["shop"],
-	"摄影": ["view", "window_peek", "gaze_sky"], "散步": ["stroll", "stroll_plaza"],
-	"观景": ["view", "window_peek", "fish_bank", "gaze_sky"], "美食": ["cook", "sip_tea"],
+	"钓鱼": ["fish", "fish_bank", "fish_watch"],
+	"捕虫": ["bug_watch", "bug_stalk"],
+	"潜水": ["sea_shore", "fish_bank", "view"],
+	"园艺": ["water", "water_garden", "plant"],
+	"种植": ["plant", "harvest_crop", "water_garden"],
+	"采集": ["harvest", "gather", "hit_rock"],
+	"烹饪": ["cook", "dining"],
+	"木工": ["workbench", "diy_tinker", "chop_tree", "crafting"],
+	"建造": ["workbench", "diy_tinker", "hit_rock", "crafting"],
+	"绘画": ["easel", "window_peek", "paint"],
+	"阅读": ["read", "bookshelf_browse", "bulletin_read", "reading"],
+	"音乐": ["music", "jukebox", "instrument", "music_listen", "hum_tune"],
+	"游戏": ["tabletop", "guest_chat", "partner_visit", "duo_game"],
+	"穿搭": ["mirror", "wardrobe", "shop", "boutique"],
+	"装修": ["workbench", "diy_tinker", "tidy", "decor"],
+	"购物": ["shop", "boutique", "commerce", "stall_browse"],
+	"摄影": ["photo_spot", "view", "window_peek", "gaze_sky"],
+	"散步": ["stroll", "stroll_plaza", "stroll_shore"],
+	"观景": ["view", "photo_spot", "window_peek", "fish_bank", "gaze_sky"],
+	"美食": ["cook", "dining", "sip_tea"],
 }
 
 
@@ -46,6 +58,195 @@ static func is_night(state: Variant, hour: int, default_hour: int = 22) -> bool:
 	return posmod(hour - bedtime(state, default_hour), 24) < 8
 
 
+static func learned_habits_of(state: Variant) -> Array:
+	return state.learned_habits if state != null and "learned_habits" in state else []
+
+
+static func has_habit_for_hour(state: Variant, hour: int, activity: String) -> bool:
+	var hkey := Traits.make_habit_key(Traits.period_for_hour(hour), activity)
+	if hkey.is_empty():
+		return false
+	return learned_habits_of(state).has(hkey)
+
+
+static func matching_habits_for_hour(state: Variant, hour: int) -> Array[String]:
+	var out: Array[String] = []
+	var period := Traits.period_for_hour(hour)
+	var prefix := period + "|"
+	for hv in learned_habits_of(state):
+		var hs := String(hv)
+		if hs.begins_with(prefix):
+			var act := hs.trim_prefix(prefix)
+			if not act.is_empty() and not out.has(act):
+				out.append(act)
+	return out
+
+
+# =============================================================================
+# 16-Trait Observable Behavioral Modifiers (Pure, Zero Hidden Mood/Affinity)
+# =============================================================================
+static func walk_speed_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "活泼" in traits:
+		mult *= 1.10
+	if "勤快" in traits:
+		mult *= 1.06
+	if "悠闲" in traits:
+		mult *= 0.88
+	if "慵懒" in traits:
+		mult *= 0.90
+	return clampf(mult, 0.80, 1.16)
+
+
+static func seat_duration_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "慵懒" in traits:
+		mult *= 1.45
+	if "悠闲" in traits:
+		mult *= 1.30
+	if "专注" in traits:
+		mult *= 1.25
+	if "勤快" in traits:
+		mult *= 0.70
+	if "活泼" in traits:
+		mult *= 0.82
+	return clampf(mult, 0.60, 1.75)
+
+
+static func idle_pause_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "慵懒" in traits:
+		mult *= 1.35
+	if "悠闲" in traits:
+		mult *= 1.25
+	if "专注" in traits:
+		mult *= 1.20
+	if "勤快" in traits:
+		mult *= 0.75
+	if "活泼" in traits:
+		mult *= 0.85
+	return clampf(mult, 0.65, 1.65)
+
+
+static func duty_cooldown_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "勤快" in traits:
+		mult *= 0.65
+	if "规律" in traits:
+		mult *= 0.85
+	if "慵懒" in traits:
+		mult *= 1.45
+	if "随性" in traits:
+		mult *= 1.15
+	return clampf(mult, 0.55, 1.65)
+
+
+static func social_cooldown_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "外向" in traits:
+		mult *= 0.60
+	if "活泼" in traits:
+		mult *= 0.82
+	if "体贴" in traits:
+		mult *= 0.82
+	if "内向" in traits:
+		mult *= 1.75
+	return clampf(mult, 0.50, 2.0)
+
+
+static func roam_radius_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "好奇" in traits:
+		mult *= 1.35
+	if "活泼" in traits:
+		mult *= 1.15
+	if "恋家" in traits:
+		mult *= 0.65
+	if "慵懒" in traits:
+		mult *= 0.78
+	return clampf(mult, 0.55, 1.50)
+
+
+static func curiosity_weight_mult(state: Variant) -> float:
+	var traits := traits_of(state)
+	if "好奇" in traits:
+		return 2.4
+	if "专注" in traits:
+		return 1.3
+	return 1.0
+
+
+static func hungry_seek_threshold(state: Variant) -> float:
+	var traits := traits_of(state)
+	if "贪吃" in traits:
+		return 48.0
+	return 42.0
+
+
+static func deposit_free_slots_threshold(state: Variant) -> int:
+	var traits := traits_of(state)
+	if "细心" in traits:
+		return 6
+	if "勤快" in traits:
+		return 5
+	return 4
+
+
+static func share_food_recipient_fullness(state: Variant) -> float:
+	var traits := traits_of(state)
+	if "体贴" in traits:
+		return 78.0
+	if "外向" in traits:
+		return 70.0
+	return 65.0
+
+
+static func share_food_cooldown_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	if "体贴" in traits:
+		return 0.65
+	if "内向" in traits:
+		return 1.35
+	return 1.0
+
+
+static func bedtime_energy_threshold(state: Variant) -> float:
+	var traits := traits_of(state)
+	if "规律" in traits:
+		return 96.0
+	if "随性" in traits:
+		return 74.0
+	return 86.0
+
+
+static func focus_duration_scale(state: Variant) -> float:
+	var traits := traits_of(state)
+	var mult := 1.0
+	if "专注" in traits:
+		mult *= 1.40
+	if "细心" in traits:
+		mult *= 1.20
+	if "随性" in traits:
+		mult *= 0.85
+	return clampf(mult, 0.75, 1.65)
+
+
+static func prefers_home_stay(state: Variant) -> bool:
+	var traits := traits_of(state)
+	return ("恋家" in traits) or ("内向" in traits)
+
+
+static func prefers_duo_play(state: Variant) -> bool:
+	var traits := traits_of(state)
+	return ("爱玩" in traits) or ("活泼" in traits) or ("外向" in traits)
+
+
 static func resolve_temperament(villagers: Variant, cid: String) -> String:
 	var clean_id := cid.strip_edges().to_lower()
 	var state: Variant = settings(villagers, clean_id)
@@ -75,7 +276,7 @@ static func resolve_temperament(villagers: Variant, cid: String) -> String:
 static func favors_pastime(temperament: String, kind: String) -> bool:
 	match temperament:
 		"lively":
-			return kind in ["partner_visit", "music", "guest_chat", "rug_roll", "jukebox", "instrument"]
+			return kind in ["partner_visit", "music", "guest_chat", "jukebox", "instrument"]
 		"dreamy":
 			return kind in ["tree", "flower", "bench", "floor_sit", "window_peek"]
 		"thinker":
@@ -83,24 +284,6 @@ static func favors_pastime(temperament: String, kind: String) -> bool:
 		"cool":
 			return kind in ["campfire", "workbench", "mirror", "hearth"]
 	return false
-
-
-static func fourth_wall_reaction_for(temperament: String, rng_roll: float = 0.35) -> Dictionary:
-	match temperament:
-		"dreamy":
-			if rng_roll < 0.68:
-				return {"action": "camera_shy_blush", "emote": "heart"}
-			return {"action": "fourth_wall_wave", "emote": "happy"}
-		"thinker":
-			if rng_roll < 0.58:
-				return {"action": "chin_think_eureka", "emote": "lamp"}
-			return {"action": "fourth_wall_wave", "emote": "sparkle"}
-		"cool":
-			if rng_roll < 0.55:
-				return {"action": "fourth_wall_wave", "emote": "music"}
-			return {"action": "chin_think_eureka", "emote": "sparkle"}
-		_:
-			return {"action": "fourth_wall_wave", "emote": "happy"}
 
 
 static func pick_sleep_dream_wish(temperament: String, is_raining: bool, has_rod: bool, roll_idx: int) -> String:
@@ -120,19 +303,19 @@ static func pick_sleep_dream_wish(temperament: String, is_raining: bool, has_rod
 
 static func pick_signature_idle_quirk(temperament: String, is_chilly_or_wet: bool, rng_roll: float) -> Dictionary:
 	if is_chilly_or_wet and rng_roll < 0.22:
-		return {"action": "cute_sneeze_hiccup", "emote": "sweat"}
+		return {"action": "stretch_yawn", "emote": ""}
 	match temperament:
 		"thinker":
 			if rng_roll < 0.52:
-				return {"action": "chin_think_eureka", "emote": "lamp"}
+				return {"action": "sky_gaze_wish", "emote": ""}
 			return {"action": "hum_sway", "emote": "music"}
 		"lively":
 			if rng_roll < 0.45:
-				return {"action": "sync_happy_dance", "emote": "music"}
-			return {"action": "hum_sway", "emote": "happy"}
+				return {"action": "hum_sway", "emote": "music"}
+			return {"action": "stretch_yawn", "emote": ""}
 		"cool":
 			if rng_roll < 0.38:
-				return {"action": "chin_think_eureka", "emote": "sparkle"}
+				return {"action": "sky_gaze_wish", "emote": ""}
 			return {"action": "stretch_yawn", "emote": ""}
 		_:
 			if rng_roll < 0.48:

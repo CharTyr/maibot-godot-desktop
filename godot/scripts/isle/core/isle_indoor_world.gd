@@ -1322,7 +1322,12 @@ func _apply_actor_indoor_visuals(k: Node, act: ValleyResidentActor, rec: Diction
 		else:
 			act.set_meta("resting_on_bed", false)
 			act.set_activity_posture("sitting")
-			act.unequip_handheld_prop(false)
+			var seat_prop := String(rec.get("prop", ""))
+			if not seat_prop.is_empty() and cat != null:
+				if String(act.equipped_prop_id) != seat_prop:
+					act.equip_handheld_prop(cat, seat_prop)
+			else:
+				act.unequip_handheld_prop(false)
 			act.show_pixel_bubble("tea", "", 4.0)
 	else:
 		var pos := rec.get("local_pos", Vector3.ZERO) as Vector3
@@ -1335,6 +1340,7 @@ func _apply_actor_indoor_visuals(k: Node, act: ValleyResidentActor, rec: Diction
 		act.current_anchor_pos = pos
 		act.position = pos
 		act.apply_driven_motion(pos, face.normalized() if face.length_squared() > 0.001 else Vector2(0.0, 1.0), 0.0, 0.0)
+		var stand_prop := String(rec.get("prop", ""))
 		if act_kind == "read":
 			act.set_activity_posture("reading")
 			if cat != null:
@@ -1349,8 +1355,37 @@ func _apply_actor_indoor_visuals(k: Node, act: ValleyResidentActor, rec: Diction
 				act.clear_activity_posture()
 			if String(act.active_bubble_info.get("emote", "")) in ["book", "tea", "sleep"]:
 				act.clear_pixel_bubble()
-			if String(act.equipped_prop_id) == "book":
+			if not stand_prop.is_empty() and cat != null:
+				if String(act.equipped_prop_id) != stand_prop:
+					act.equip_handheld_prop(cat, stand_prop)
+			elif String(act.equipped_prop_id) in ["book", "paintbrush", "tea_cup", "coffee_cup", "croissant"]:
 				act.unequip_handheld_prop(false)
+
+
+func clear_indoor_prop_for(k: Node, cid: String) -> void:
+	set_indoor_prop_for(k, cid, "")
+
+
+func set_indoor_prop_for(k: Node, cid: String, prop_id: String, face_xz: Vector2 = Vector2.ZERO) -> void:
+	var key := cid.strip_edges().to_lower()
+	if not _presence.has(key):
+		return
+	var rec := _presence[key] as Dictionary
+	rec["prop"] = prop_id.strip_edges()
+	if face_xz.length_squared() > 0.001:
+		rec["facing_xz"] = face_xz.normalized()
+	_presence[key] = rec
+	if k != null and k.has_method("is_interior_active") and bool(k.call("is_interior_active")):
+		var stg: Variant = k.get("_interior_stage")
+		if stg != null and is_instance_valid(stg) and String(stg.site_id) == canonical_home_site_id(String(rec.get("home_id", ""))) and String(stg.room_id) == String(rec.get("room_id", "")):
+			var act: ValleyResidentActor = (k.player_actor if key == "clover" else (stg._indoor_npc_actors.get(key, null) as ValleyResidentActor))
+			if act != null and is_instance_valid(act):
+				var cat := _resolve_catalog(k)
+				if rec["prop"].is_empty():
+					if String(act.equipped_prop_id) in ["book", "paintbrush", "tea_cup", "coffee_cup", "croissant"]:
+						act.unequip_handheld_prop(false)
+				elif cat != null and String(act.equipped_prop_id) != String(rec["prop"]):
+					act.equip_handheld_prop(cat, String(rec["prop"]))
 
 
 func sit_for(
@@ -1579,6 +1614,7 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 	if String(rec.get("activity", "")) in ["sit", "read", "sleep", "rest", "take_book", "put_book"]:
 		rec["activity"] = ""
 	rec["book_source"] = ""
+	rec["prop"] = ""
 	_presence[key] = rec
 
 	if not clear_actor_visuals or k == null or _is_stay_behind(k, key):
@@ -1599,7 +1635,7 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 				k.player_actor.clear_activity_posture()
 			if String(k.player_actor.active_bubble_info.get("emote", "")) in ["book", "tea", "sleep"]:
 				k.player_actor.clear_pixel_bubble()
-			if String(k.player_actor.equipped_prop_id) == "book":
+			if String(k.player_actor.equipped_prop_id) in ["book", "paintbrush", "tea_cup", "coffee_cup", "croissant"]:
 				k.player_actor.unequip_handheld_prop(false)
 			k.player_actor.occupied_socket_uid = ""
 			k.player_actor.set_meta("resting_on_bed", false)
@@ -1620,7 +1656,7 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 				k.player_actor.clear_activity_posture()
 			if String(k.player_actor.active_bubble_info.get("emote", "")) in ["book", "tea", "sleep"]:
 				k.player_actor.clear_pixel_bubble()
-			if String(k.player_actor.equipped_prop_id) == "book":
+			if String(k.player_actor.equipped_prop_id) in ["book", "paintbrush", "tea_cup", "coffee_cup", "croissant"]:
 				k.player_actor.unequip_handheld_prop(false)
 		if k.has_method("_sync_player_handheld_prop"):
 			k.call("_sync_player_handheld_prop")
@@ -1709,6 +1745,8 @@ func tick(k: Node, delta: float) -> void:
 				read_book_for(k, key, String(pend.get("bookshelf_uid", "")), String(pend.get("seat_uid", "")))
 			elif pkind == "rest":
 				rest_for(k, key, String(pend.get("mode", "rest")), String(pend.get("uid", "")), int(pend.get("slot", -1)), String(pend.get("actor_tag", "player")))
+			elif pkind == "personal_indoor_vignette" and k.get("personal_life") != null and k.personal_life.has_method("on_indoor_vignette_arrived"):
+				k.personal_life.call("on_indoor_vignette_arrived", k, key, pend)
 			elif pkind == "partner_indoor_action" and k.has_method("_execute_partner_indoor_action"):
 				k.call("_execute_partner_indoor_action", key, pend.get("act", {}) as Dictionary)
 

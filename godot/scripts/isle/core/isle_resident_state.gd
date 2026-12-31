@@ -40,6 +40,8 @@ var traits: Array = []
 var hobbies: Array = []
 var duties: Array = []
 var chronotype: String = IsleResidentTraitsScript.DEFAULT_CHRONOTYPE
+var learned_habits: Array = []
+var habit_counts: Dictionary = {}
 var last_auto_shop_day: int = -1
 var last_auto_decor_day: int = -1
 
@@ -84,9 +86,45 @@ func reset_fresh(_seed: int = 0) -> void:
 	hobbies = []
 	duties = []
 	chronotype = IsleResidentTraitsScript.DEFAULT_CHRONOTYPE
+	learned_habits = []
+	habit_counts = {}
 	last_auto_shop_day = -1
 	last_auto_decor_day = -1
 	_import_errors.clear()
+
+
+func record_learned_habit(period: String, activity: String, source: String) -> Dictionary:
+	var r := IsleResidentTraitsScript.record_habit_observation(learned_habits, habit_counts, period, activity, source)
+	if not bool(r.get("ok", false)):
+		return r
+	learned_habits = r["habits"] as Array
+	habit_counts = r["counts"] as Dictionary
+	return r
+
+
+func set_learned_habits(p_habits: Array, p_counts: Variant = null) -> Dictionary:
+	var h_errs := IsleResidentTraitsScript.validate_learned_habits(p_habits)
+	if not h_errs.is_empty():
+		return {"ok": false, "reason": h_errs[0], "errors": h_errs}
+	if p_counts != null:
+		var c_errs := IsleResidentTraitsScript.validate_habit_counts(p_counts)
+		if not c_errs.is_empty():
+			return {"ok": false, "reason": c_errs[0], "errors": c_errs}
+		habit_counts = IsleResidentTraitsScript.copy_clean_habit_counts(p_counts as Dictionary)
+	learned_habits = IsleResidentTraitsScript.copy_clean_strings(p_habits)
+	return {"ok": true, "learned_habits": learned_habits.duplicate(), "habit_counts": habit_counts.duplicate()}
+
+
+func clear_learned_habit(hkey: String = "") -> Dictionary:
+	if hkey.strip_edges().is_empty():
+		var had := not learned_habits.is_empty() or not habit_counts.is_empty()
+		learned_habits = []
+		habit_counts = {}
+		return {"ok": true, "changed": had, "learned_habits": [], "habit_counts": {}}
+	var r := IsleResidentTraitsScript.remove_learned_habit(learned_habits, habit_counts, hkey.strip_edges())
+	learned_habits = r["habits"] as Array
+	habit_counts = r["counts"] as Dictionary
+	return {"ok": true, "changed": bool(r.get("changed", false)), "learned_habits": learned_habits.duplicate(), "habit_counts": habit_counts.duplicate()}
 
 
 func set_personality_profile(p_traits: Array, p_hobbies: Array, p_chronotype: String, p_duties: Variant = null) -> Dictionary:
@@ -178,6 +216,10 @@ func export_state() -> Dictionary:
 		out["duties"] = duties.duplicate()
 	if chronotype != IsleResidentTraitsScript.DEFAULT_CHRONOTYPE:
 		out["chronotype"] = chronotype
+	if not learned_habits.is_empty():
+		out["learned_habits"] = learned_habits.duplicate()
+	if not habit_counts.is_empty():
+		out["habit_counts"] = habit_counts.duplicate()
 	if last_auto_shop_day >= 0:
 		out["last_auto_shop_day"] = last_auto_shop_day
 	if last_auto_decor_day >= 0:
@@ -405,6 +447,22 @@ func import_state(d: Dictionary) -> void:
 		else:
 			chronotype = String(d["chronotype"])
 
+	if d.has("learned_habits"):
+		var lh_errs := IsleResidentTraitsScript.validate_learned_habits(d["learned_habits"])
+		if not lh_errs.is_empty():
+			for lhe in lh_errs:
+				_import_errors.append(lhe)
+		else:
+			learned_habits = IsleResidentTraitsScript.copy_clean_strings(d["learned_habits"] as Array)
+
+	if d.has("habit_counts"):
+		var hc_errs := IsleResidentTraitsScript.validate_habit_counts(d["habit_counts"])
+		if not hc_errs.is_empty():
+			for hce in hc_errs:
+				_import_errors.append(hce)
+		else:
+			habit_counts = IsleResidentTraitsScript.copy_clean_habit_counts(d["habit_counts"] as Dictionary)
+
 	if d.has("last_auto_shop_day"):
 		var s_day_v: Variant = d["last_auto_shop_day"]
 		if not _is_valid_strict_int(s_day_v) or int(s_day_v) < -1:
@@ -471,6 +529,10 @@ func validate_state() -> Array[String]:
 		errs.append("%s:%s" % [prefix, de])
 	for ce in IsleResidentTraitsScript.validate_chronotype(chronotype):
 		errs.append("%s:%s" % [prefix, ce])
+	for lhe in IsleResidentTraitsScript.validate_learned_habits(learned_habits):
+		errs.append("%s:%s" % [prefix, lhe])
+	for hce in IsleResidentTraitsScript.validate_habit_counts(habit_counts):
+		errs.append("%s:%s" % [prefix, hce])
 	if last_auto_shop_day < -1:
 		errs.append("%s:invalid_last_auto_shop_day" % prefix)
 	if last_auto_decor_day < -1:

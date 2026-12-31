@@ -270,6 +270,7 @@ CORE_ISLE_CHECKS=(
   isle_venue_renovation_and_world_check
   isle_player_commerce_engine_check
   isle_phase4_and_phase5_e2e_check
+  isle_offline_resident_life_check
   isle_contiguous_buildings_check
   isle_voxel_blocks_check
   isle_nintendo_pathfinding_check

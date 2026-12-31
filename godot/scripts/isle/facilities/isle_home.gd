@@ -20,6 +20,7 @@ const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleHouseRenovationScript = preload("res://scripts/isle/facilities/isle_house_renovation.gd")
 static func _rsb() -> Script: return load("res://scripts/room_shell_builder.gd") as Script
+static func _commerce() -> Script: return load("res://scripts/isle/facilities/isle_player_commerce.gd") as Script
 
 const FRIDGE_CAPACITY: int = 40
 const TENT_CHEST_STORAGE_CAPACITY: int = 40
@@ -1834,4 +1835,9 @@ func validate_state() -> Array[String]:
 			seen_uids[uid] = true
 			if not (int(it.get("rot", 0)) in IsleRoomLayoutScript.VALID_ROTS):
 				errs.append("invalid_room_item_rot")
+			var it_meta_v: Variant = it.get("meta", null)
+			if it_meta_v is Dictionary and (it_meta_v as Dictionary).has("sale"):
+				var sale_err := String(_commerce().call("validate_sale_meta", (it_meta_v as Dictionary)["sale"]))
+				if not sale_err.is_empty():
+					errs.append("invalid_room_item_sale:" + sale_err)
 	return errs

@@ -348,6 +348,7 @@ var _stay_behind_actors: Dictionary = {} # cid -> ValleyResidentActor (hidden ma
 var control_switch_seq: int = 0
 var _non_hero_body_last_utc: int = -1
 var _non_hero_body_accum_s: float = 0.0
+var _prev_hero_life_runs: bool = true
 ## cid -> {char_id, location, active_execution_id, execution_seq, seat_uid, walk_*, recent_outcomes}
 var _resident_runtimes: Dictionary = {}
 ## Monotonic scene epoch bumped on every outdoor map switch (main / Mystery Tour / Harbor / Home Visit).
@@ -1732,6 +1733,46 @@ func get_resident_preset(cid: String) -> String:
 		if st != null and st.role == "resident":
 			return st.preset
 	return ""
+
+
+func note_resident_habit_in_tx(cid: String, activity_id: String, source: String) -> Dictionary:
+	## Phase 1D: Records a learned-habit observation inside an already-open commit_op transaction
+	## (strictly player/agent ONLY — offline autonomy NEVER writes habits; zero extra disk writes).
+	var src := source.strip_edges().to_lower()
+	if src != "player" and src != "agent":
+		return {"ok": false, "reason": "autonomy_cannot_learn_habit"}
+	if residents == null or clock == null or onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
+		return {"ok": false, "reason": "world_unavailable"}
+	if is_away_from_main_island() or (tile_map != null and tile_map.write_fence):
+		return {"ok": false, "reason": "away_from_main_island"}
+	if session != null and (session.read_only or session.commit_unknown_locked):
+		return {"ok": false, "reason": "read_only"}
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = controlled_cid if not controlled_cid.is_empty() else "clover"
+	var st := residents.get_resident(key)
+	if st == null:
+		return {"ok": false, "reason": "missing_resident"}
+	var hr: int = int(clock.get_datetime().get("hour", 10))
+	var period: String = IsleResidentTraits.period_for_hour(hr)
+	return st.record_learned_habit(period, activity_id, src)
+
+
+func record_resident_learned_habit(cid: String, activity_id: String, source: String) -> Dictionary:
+	var src := source.strip_edges().to_lower()
+	if src != "player" and src != "agent":
+		return {"ok": false, "reason": "autonomy_cannot_learn_habit"}
+	if session == null or session.read_only or session.commit_unknown_locked:
+		return {"ok": false, "reason": "read_only"}
+	if is_away_from_main_island() or (tile_map != null and tile_map.write_fence):
+		return {"ok": false, "reason": "away_from_main_island"}
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = controlled_cid if not controlled_cid.is_empty() else "clover"
+	var touched := PackedStringArray(["residents"]) if session.get_module("residents") != null else PackedStringArray()
+	return session.commit_op(src, "record_resident_habit", func() -> Dictionary:
+		return note_resident_habit_in_tx(key, activity_id, src)
+	, "", {}, true, touched)
 
 
 func get_resident_recipe(cid: String) -> Dictionary:
@@ -3712,6 +3753,7 @@ func _on_session_world_imported() -> void:
 		_housing.reset_runtime()
 	_non_hero_body_last_utc = int(clock.get_effective_utc_sec()) if clock != null else -1
 	_non_hero_body_accum_s = 0.0
+	_prev_hero_life_runs = true
 	_terraform_cells.clear()
 	_terraform_acres.clear()
 	_cancel_fell_tree_sequence()
@@ -4121,7 +4163,7 @@ func _mount_scene_objects(init_vis: Dictionary, stream_chunks: bool = false) -> 
 	if _startup_select_mode and player_actor != null:
 		player_actor.visible = false
 	if autonomy != null:
-		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
+		autonomy.bind_world_context(tile_nav, player_actor, db, cat, bugs, homes)
 
 	camera_rig = IsleCameraRigScript.new()
 	camera_rig.name = "IsleCameraRig"
@@ -5868,6 +5910,11 @@ func _on_resident_route_terminated(cid: String, _reason: String) -> void:
 
 func _on_autonomy_control_changed(cid: String, prev_owner: String, new_owner: String, new_gen: int) -> void:
 	## Ownership changes are side-effect free for residents; only queued Agent commands are purged.
+	if new_owner != "autonomy":
+		if personal_life != null:
+			personal_life.cancel_hobby_fishing(self, cid)
+		if indoor_world != null and indoor_world.has_method("clear_indoor_prop_for"):
+			indoor_world.clear_indoor_prop_for(self, cid)
 	if _resident_gateway != null and is_instance_valid(_resident_gateway) and _resident_gateway.has_method("on_resident_control_changed"):
 		_resident_gateway.call("on_resident_control_changed", cid, prev_owner, new_owner, new_gen)
 	if ui_root != null and ui_root.villager_modal != null and ui_root.villager_modal.is_open:
@@ -11341,9 +11388,6 @@ func _bind_autonomy_callbacks() -> void:
 		autonomy.on_greet_player = func(_cid: String, partner_pos: Vector3) -> void:
 			if hero_life != null:
 				hero_life.notify_partner_wave(self, partner_pos)
-	if not autonomy.on_duo_game_player.is_valid():
-		autonomy.on_duo_game_player = func(game_kind: String, partner_pos: Vector3, clover_wins: bool) -> bool:
-			return hero_life != null and hero_life.notify_partner_duo_game(self, game_kind, partner_pos, clover_wins)
 	if not autonomy.on_life_event.is_valid():
 		autonomy.on_life_event = func(cid_ev: String, kind_ev: String, summary_ev: String, details_ev: Dictionary, parts_ev: Array, cd_ev: float) -> void:
 			_record_partner_life_event(cid_ev, kind_ev, summary_ev, details_ev, parts_ev, cd_ev)
@@ -11380,6 +11424,22 @@ func _process(delta: float) -> void:
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
 	var _hero_life_runs := not is_visiting_home() and not (is_on_harbor() and get_traveler_cid() != "clover")
+	if _hero_life_runs != _prev_hero_life_runs:
+		var _main_clk_ho: Variant = get_main_module("clock")
+		if _main_clk_ho == null:
+			_main_clk_ho = clock
+		if not _hero_life_runs:
+			if hero_life != null and float(hero_life.elapsed) > 0.0:
+				var pend_el := float(hero_life.elapsed)
+				hero_life.elapsed = 0.0
+				advance_non_hero_bodies(pend_el, false)
+		else:
+			if hero_life != null:
+				hero_life.elapsed = 0.0
+		_non_hero_body_accum_s = 0.0
+		if _main_clk_ho != null:
+			_non_hero_body_last_utc = int(_main_clk_ho.get_effective_utc_sec())
+		_prev_hero_life_runs = _hero_life_runs
 	if _hero_life_runs:
 		hero_life.tick(self, delta)
 	if not _startup_select_mode and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
@@ -11434,7 +11494,6 @@ func _process(delta: float) -> void:
 			_tick_raindrop_chime_echo(delta, true)
 			_tick_cabin_indoor_partner_micro_life(delta)
 			_tick_home_visiting_partner_micro_life(delta)
-			_tick_partner_fourth_wall_camera(delta, true)
 			## R2-T.2 / R3-17: Clover being indoors must NEVER freeze the partner's outdoor autonomous
 			## life, and an indoor Clover must NEVER be resurrected from `_bound_player`.
 			if not is_away_from_main_island():
@@ -11520,7 +11579,6 @@ func _process(delta: float) -> void:
 				var cat_aut: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut, not is_interior_active())
 				_enforce_manager_single_location_truth()
-				_tick_partner_fourth_wall_camera(delta, false)
 			_sync_ground_actor_contacts(delta)
 			if is_multiplayer_active():
 				if harbor_peers != null and game != null:
@@ -12630,6 +12688,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			# MV-16: First-time Critterpedia discovery is a memorable experience -> Life Diary (inside the tx!).
 			if not on_harbor_rf:
 				_record_first_catch_in_tx("fish", "首次钓到", f_out)
+				if bool(f_out.get("ok", false)) and main_outdoor:
+					note_resident_habit_in_tx(rf_cid, "fish", "player")
 			if main_outdoor and bool(f_out.get("ok", false)) and seasonal_events != null and seasonal_events.is_derby_running_for("fish"):
 				var f_iid := String(f_out.get("fish_id", ""))
 				var f_var := String(f_out.get("variant", "normal"))
@@ -13333,7 +13393,7 @@ func _apply_player_preset(preset_id: String, pos: Vector3) -> void:
 	if ui_root != null:
 		ui_root.set_player_actor_ref(player_actor)
 	if autonomy != null:
-		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
+		autonomy.bind_world_context(tile_nav, player_actor, db, cat, bugs, homes)
 	_sync_player_portraits_to_ui()
 	_sync_player_handheld_prop()
 	if old_actor != null and is_instance_valid(old_actor):
@@ -16210,6 +16270,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 					bd_c.effort(2)
 			if tr_c != null:
 				tr_c.auto_fill_from_pockets(pk_c, db)
+			note_resident_habit_in_tx(bound_cid, "cook" if st_kind == "cooking" else "craft", "player")
 			cr["actor_cid"] = bound_cid
 		return cr
 	)
@@ -16234,8 +16295,10 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 			var deliv_c := String(res.get("delivered_to", "pockets"))
 			if deliv_c == "fridge":
 				ui_root.show_toast("口袋已满，已存入冰箱")
-			elif deliv_c in ["storage", "overflow"]:
+			elif deliv_c == "storage":
 				ui_root.show_toast("口袋已满，已存入家中储物箱")
+			elif deliv_c == "overflow":
+				ui_root.show_toast("口袋与仓库已满，已暂存并将在次日寄入信箱")
 			ui_root.refresh_all_views()
 	else:
 		var r_d := String(res.get("reason", ""))
@@ -16924,28 +16987,13 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 	## visiting indoor partner! Releasing control resumes the visit seamlessly.
 	if not offline_ok:
 		return
-	# Pending RPS outcome beat
-	var rps_rem := float(partner.get_meta("_visit_rps_rem", 0.0))
-	if rps_rem > 0.0:
-		rps_rem -= delta
-		if rps_rem <= 0.0:
-			partner.set_meta("_visit_rps_rem", 0.0)
-			if bool(partner.get_meta("_visit_rps_won", false)):
-				partner.play_tool_action("rps_win")
-				partner.show_pixel_bubble("happy", "", 2.3)
-			else:
-				partner.play_tool_action("rps_lose")
-				partner.show_pixel_bubble("sweat", "", 2.3)
-		else:
-			partner.set_meta("_visit_rps_rem", rps_rem)
-		return
 	var cur_hr_v := int(clock.get_datetime().get("hour", 20)) if clock != null else 20
 	var visit_window_still_ok := bool(partner.get_meta("_visit_forced", false)) or ((cur_hr_v >= 20 and cur_hr_v < 22) or (cur_hr_v >= 7 and cur_hr_v < 8))
 	if not visit_window_still_ok and not bool(partner.get_meta("_visit_departing", false)):
 		partner.set_meta("_visit_departing", true)
 		if player_actor != null:
 			partner.face_towards_world_pos(player_actor.current_anchor_pos, 4.0)
-		partner.play_tool_action("fourth_wall_wave")
+		partner.trigger_greet_hop()
 		partner.show_pixel_bubble("happy", "", 2.0)
 		var exit_r: Rect2 = interior_stage.current_mask_info.get("exit_rect", Rect2())
 		var exit_pt := Vector3(exit_r.get_center().x, 0.0, exit_r.get_center().y) if exit_r.has_area() else Vector3(0.0, 0.0, 2.4)
@@ -16989,7 +17037,7 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 					partner.look_at_curiosity(admire_p + Vector3(0.0, 0.60, 0.0), 3.2, true)
 					var v_cls := IsleHeroLifeScript.classify_vignette_item(self, admire_iid)
 					if v_cls == "workbench":
-						partner.play_tool_action("chin_think_eureka", admire_p)
+						partner.play_tool_action("interact_touch", admire_p)
 						partner.show_pixel_bubble("lamp", "", 2.3)
 					elif v_cls == "instrument":
 						partner.play_tool_action("play_instrument", admire_p)
@@ -16998,7 +17046,7 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 						partner.play_tool_action("hum_sway", admire_p)
 						partner.show_pixel_bubble("music", "", 2.4)
 					elif v_cls == "bookshelf_browse":
-						partner.play_tool_action("chin_think_eureka", admire_p)
+						partner.play_tool_action("interact_touch", admire_p)
 						partner.show_pixel_bubble("book", "", 2.3)
 					elif v_cls == "mirror":
 						partner.play_tool_action("admire_mirror", admire_p)
@@ -17051,29 +17099,6 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 		if hero_life != null:
 			hero_life.notify_partner_wave(self, partner.current_anchor_pos)
 		return
-	var duo_cd := maxf(0.0, float(partner.get_meta("_visit_duo_cd", 8.0)) - delta)
-	partner.set_meta("_visit_duo_cd", duo_cd)
-	if duo_cd <= 0.0 and player_actor != null and hero_life != null and hero_life.local(self):
-		var dist_h := partner.current_anchor_pos.distance_to(player_actor.current_anchor_pos)
-		if dist_h <= 3.35 and dist_h >= 0.85:
-			partner.set_meta("_visit_duo_cd", randf_range(15.0, 22.0))
-			partner.set_meta("_visit_beat_cd", 6.0)
-			if randf() < 0.52:
-				var c_wins := randf() < 0.5
-				if hero_life.notify_partner_duo_game(self, "rps", partner.current_anchor_pos, c_wins):
-					partner.face_towards_world_pos(player_actor.current_anchor_pos, 4.0)
-					partner.play_tool_action("rps_throw", player_actor.current_anchor_pos)
-					partner.show_pixel_bubble("think", "", 1.15)
-					partner.set_meta("_visit_rps_rem", 1.16)
-					partner.set_meta("_visit_rps_won", not c_wins)
-					return
-			else:
-				if hero_life.notify_partner_duo_game(self, "sync_dance", partner.current_anchor_pos, true):
-					var cy_in := deg_to_rad(partner.cam_yaw_deg)
-					partner.face_towards_world_pos(partner.current_anchor_pos + Vector3(sin(cy_in), 0.0, cos(cy_in)) * 2.2, 4.0)
-					partner.play_tool_action("sync_happy_dance")
-					partner.show_pixel_bubble("heart", "", 2.4)
-					return
 	var bcd := float(partner.get_meta("_visit_beat_cd", 6.0)) - delta
 	if bcd > 0.0:
 		partner.set_meta("_visit_beat_cd", bcd)
@@ -17102,44 +17127,8 @@ func _tick_home_visiting_partner_micro_life(delta: float) -> void:
 		partner.play_tool_action("hum_sway")
 		partner.show_pixel_bubble("music", "", 2.2)
 	else:
-		partner.play_tool_action("chin_think_eureka")
+		partner.play_tool_action("interact_touch")
 		partner.show_pixel_bubble("sparkle", "", 2.2)
-
-
-func _tick_partner_fourth_wall_camera(delta: float, is_indoor: bool) -> void:
-	if delta >= 0.5 or villagers == null or not villagers.manager_only or ui_root == null or ui_root.is_input_blocked():
-		return
-	var vid := IsleVillagersScript.MANAGER_ID
-	if (autonomy != null and autonomy.get_owner(vid) != "autonomy") or (is_resident_ai_online_fast(vid)):
-		return
-	var partner: ValleyResidentActor = null
-	if is_indoor and is_interior_active():
-		partner = interior_stage._indoor_npc_actors.get(vid, null) as ValleyResidentActor
-	elif not is_indoor and world_props != null:
-		partner = world_props.get_npc_actor(vid)
-	if partner == null or not is_instance_valid(partner) or not partner.visible:
-		return
-	var cd := maxf(0.0, float(partner.get_meta("_fourth_wall_cd", 0.0)) - delta)
-	partner.set_meta("_fourth_wall_cd", cd)
-	if cd > 0.0 or partner.is_tool_action_active() or (player_controller != null and player_controller.is_moving()):
-		partner.set_meta("_fourth_wall_watch_s", 0.0)
-		return
-	if hero_life != null and hero_life.is_camera_watching_closely(self, partner.current_anchor_pos):
-		var ws := float(partner.get_meta("_fourth_wall_watch_s", 0.0)) + delta
-		if ws >= 2.5:
-			partner.set_meta("_fourth_wall_watch_s", 0.0)
-			partner.set_meta("_fourth_wall_cd", 38.0)
-			if not partner.is_seated_or_seating():
-				var cy_p := deg_to_rad(partner.cam_yaw_deg)
-				partner.face_towards_world_pos(partner.current_anchor_pos + Vector3(sin(cy_p), 0.0, cos(cy_p)) * 2.2, 4.0)
-			var temp_p := hero_life.Quirks.resolve_temperament(villagers, vid)
-			var react_p := hero_life.Quirks.fourth_wall_reaction_for(temp_p, randf())
-			partner.play_tool_action(String(react_p.get("action", "fourth_wall_wave")))
-			partner.show_pixel_bubble(String(react_p.get("emote", "music")), "", 2.6)
-		else:
-			partner.set_meta("_fourth_wall_watch_s", ws)
-	else:
-		partner.set_meta("_fourth_wall_watch_s", maxf(0.0, float(partner.get_meta("_fourth_wall_watch_s", 0.0)) - delta * 1.5))
 
 
 func switch_interior_room(target_room: String, entry: String = "front") -> Dictionary:
@@ -20537,7 +20526,6 @@ func shutdown_kernel() -> void:
 	_world_bubbles_suppressed = false
 	if autonomy != null:
 		autonomy.on_greet_player = Callable()
-		autonomy.on_duo_game_player = Callable()
 		autonomy.on_life_event = Callable()
 	if _maibot_companion != null and is_instance_valid(_maibot_companion):
 		_maibot_companion.call("shutdown")
@@ -22594,7 +22582,6 @@ func _pose_harbor_stage_participants() -> void:
 				player_controller.face_world_point(south_pt)
 			player_actor.apply_driven_motion(player_actor.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
 			player_actor.trigger_greet_hop()
-			player_actor.play_tool_action("fourth_wall_wave")
 			player_actor.show_pixel_bubble("happy", "", 1.8)
 	if _harbor_peers != null:
 		harbor_peers.trigger_stage_peers_camera_pose()
@@ -25405,6 +25392,8 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 			villagers.life.effort(2)
 		if nook_miles != null:
 			nook_miles.record_stat("flowers_watered", total_w)
+		var water_cid := controlled_cid if not controlled_cid.is_empty() else "clover"
+		note_resident_habit_in_tx(water_cid, "garden" if int(fw.get("watered_count", 0)) > 0 else "farm", "player")
 		return {
 			"ok": true,
 			"total_watered": total_w,
@@ -25438,6 +25427,9 @@ func harvest_crop_op(target_cell: Vector2i) -> Dictionary:
 		var result := farming.harvest_crop_at(target_cell, amap, pockets, nook_miles, false, is_currently_raining())
 		if result.ok and villagers.manager_only:
 			hero_life.record_harvest(self, result.produce_id, result.qty)
+		if result.ok:
+			var hc_cid := controlled_cid if not controlled_cid.is_empty() else "clover"
+			note_resident_habit_in_tx(hc_cid, "farm", "player")
 		return result
 	)
 	if bool(res.get("ok", false)):

@@ -142,7 +142,11 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else maxf(0.0, seconds)
 		sleep_at = maxi(sleep_at, now)
 		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
-		if energy >= 100.0:
+		var keep_night_sleep := false
+		if home_rest and clk_sl != null and clk_sl.has_method("get_datetime") and k != null:
+			var hr_sl := posmod(int((clk_sl.call("get_datetime") as Dictionary).get("hour", 10)), 24)
+			keep_night_sleep = Quirks.is_night(Quirks.settings(k.get("villagers"), actor_cid), hr_sl, 23)
+		if energy >= 100.0 and not keep_night_sleep:
 			mode = "awake"
 			sleep_at = 0
 			home_rest = false
@@ -199,9 +203,19 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		if is_moving:
 			energy = maxf(0.0, energy - dt / 480.0)
 			if energy <= TIRED and not is_swimming and not is_player_controlled:
-				mode = "rest"
-				home_rest = in_cabin
-				bed = {}
+				var has_built_home_sleep := false
+				if k != null and actor_cid != "starter_uchi" and k.has_method("get_resident_home"):
+					var aut_sl: Variant = k.get("autonomy")
+					var owner_ok: bool = aut_sl != null and aut_sl.has_method("get_owner") and String(aut_sl.call("get_owner", actor_cid)) == "autonomy"
+					if owner_ok:
+						var rh_sl: Variant = k.call("get_resident_home", actor_cid)
+						var under_reno: bool = rh_sl != null and rh_sl.get("renovation") != null and bool(rh_sl.renovation.is_under_construction())
+						if rh_sl != null and int(rh_sl.stage) >= 1 and not under_reno:
+							has_built_home_sleep = true
+				if not has_built_home_sleep or energy <= 5.0:
+					mode = "rest"
+					home_rest = in_cabin
+					bed = {}
 		elif in_cabin or is_sleep_hour or is_seated:
 			energy = minf(100.0, energy + dt * 0.50)
 		else:

@@ -1169,7 +1169,7 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if stage_want > _tool_action_fx_stage and allow_vfx:
 			_tool_action_fx_stage = stage_want
 			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint", "floor_roll", "food_bliss_spin", "sync_happy_dance"]:
+	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint"]:
 		var stage_multi := 0
 		if u >= 0.18 and u <= 0.80:
 			stage_multi = 1 + int(floor((u - 0.18) / 0.21))
@@ -1185,8 +1185,8 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 		if u >= trigger_u and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
 			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
-	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "fourth_wall_wave", "camera_shy_blush", "chin_think_eureka", "cute_sneeze_hiccup", "window_peek", "rps_win"]:
-		var trig_b := 0.60 if _tool_action_kind == "chin_think_eureka" else (0.50 if _tool_action_kind == "cute_sneeze_hiccup" else (0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.28)))
+	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "window_peek"]:
+		var trig_b := 0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.28)
 		if u >= trig_b and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
 			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)

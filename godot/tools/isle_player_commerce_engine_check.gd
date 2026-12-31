@@ -32,6 +32,7 @@ const IsleHomeSnapshotScript = preload("res://scripts/isle/social/isle_home_snap
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleCabinScript = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
+const IsleOutdoorHistoryScript = preload("res://scripts/isle/activities/isle_outdoor_history.gd")
 
 var _passed: int = 0
 var _failed: int = 0
@@ -177,6 +178,7 @@ func _run() -> void:
 	_test_3_sold_out_pins_and_manager_restock(db)
 	_test_4_outdoor_stalls_and_signboard_linking(db)
 	_test_5_rollback_fail_closed_and_snapshot_privacy(db)
+	_test_6_review_regressions(db)
 
 	_cleanup_tmp()
 	if _failed > 0:
@@ -889,6 +891,171 @@ func _test_5_rollback_fail_closed_and_snapshot_privacy(db: IsleContentDBScript) 
 		"P1-01: noop restock returns noop=true with 0 disk writes / 0 generation bump",
 		{"res": noop_r, "gen": [gen_before_noop, sess.save_generation], "rev": [rev_before_noop, sess.world_revision]}
 	)
+
+
+func _total_bells(residents: IsleResidentsStoreScript) -> int:
+	var total := 0
+	for rcid in residents.list_resident_ids():
+		var w := residents.get_wallet(rcid)
+		total += w.pocket_bells + w.abd_bells
+	return total
+
+
+func _test_6_review_regressions(db: IsleContentDBScript) -> void:
+	print("[6/6] Review regressions: malformed sale tags, pattern-identity samples, self-payee precheck, outdoor undo conflict")
+	var sb := _make_sandbox(db, "t6", true)
+	var sess := sb["session"] as IsleSessionScript
+	var tm := sb["tile_map"] as IsleTileMapScript
+	var homes := sb["homes"] as IsleHomesStoreScript
+	var residents := sb["residents"] as IsleResidentsStoreScript
+	var vh := homes.get_home("home_000001")
+	var hero_h := homes.get_hero_home()
+
+	# 6A: Indoor sale tags with empty / unknown mode (or bool price) fail closed in IsleHome.validate_state
+	#     and purchase_listing ships nothing while charging nothing.
+	var bad_sales: Array[Dictionary] = [
+		{"price": 300, "seller_cid": "clover", "pinned": false, "mode": ""},
+		{"price": 300, "seller_cid": "clover", "pinned": false, "mode": "gift"},
+		{"price": true, "seller_cid": "clover", "pinned": false, "mode": "consumable"},
+		{"price": 300.5, "seller_cid": "clover", "pinned": false, "mode": "consumable"},
+		{"price": 300, "seller_cid": "clover", "pinned": false, "mode": "consumable", "bonus": 1},
+	]
+	residents.get_wallet("starter_uchi").credit_bells(2000, false)
+	for bi in range(bad_sales.size()):
+		var bad_sale := bad_sales[bi]
+		(vh.rooms["main"] as Dictionary)["items"] = [
+			{"uid": "bad_sale", "id": "fruit_apple", "x2": 0, "z2": 0, "rot": 0, "variant": "", "meta": {"sale": bad_sale.duplicate(true)}},
+		]
+		var v_errs := vh.validate_state()
+		var has_sale_err := false
+		for ve in v_errs:
+			if String(ve).begins_with("invalid_room_item_sale:"):
+				has_sale_err = true
+		_assert(has_sale_err, "6A.%d IsleHome.validate_state rejects malformed indoor sale tag" % bi, {"sale": bad_sale, "errs": v_errs})
+		var bells_before := _total_bells(residents)
+		var uchi_apples_before := residents.get_pockets("starter_uchi").count_item("fruit_apple")
+		var bad_buy := IslePlayerCommerceScript.purchase_listing({
+			"session": sess, "scope": "indoor", "home_id": "home_000001", "room_id": "main", "uid": "bad_sale",
+			"homes_store": homes, "tile_map": tm, "residents_store": residents, "db": db,
+			"buyer_kind": "resident", "buyer_cid": "starter_uchi",
+		})
+		_assert(
+			not bool(bad_buy.get("ok", true))
+			and _total_bells(residents) == bells_before
+			and residents.get_pockets("starter_uchi").count_item("fruit_apple") == uchi_apples_before
+			and not vh.find_room_item("main", "bad_sale").is_empty(),
+			"6A.%d purchase_listing refuses malformed tag with zero delivery and zero charge" % bi,
+			bad_buy
+		)
+	var good_sale := {"price": 300, "seller_cid": "clover", "pinned": false, "mode": "consumable"}
+	_assert(IslePlayerCommerceScript.validate_sale_meta(good_sale).is_empty(), "6A validate_sale_meta accepts a well-formed tag")
+
+	# 6B: Pattern A sample never sells (or counts) pattern B stock.
+	hero_h.edit_storage().clear()
+	vh.edit_storage().clear()
+	hero_h.edit_storage().append({"id": "furn_wood_signpost", "qty": 1, "durability": 0, "variant": "", "meta": {"design_id": "des_preset_1", "deposited_by": "clover"}})
+	(vh.rooms["main"] as Dictionary)["items"] = [
+		{"uid": "samp_sign_a", "id": "furn_wood_signpost", "x2": 0, "z2": 0, "rot": 0, "variant": "", "meta": {"design_id": "des_preset_0"}},
+	]
+	var l_sign_a := IslePlayerCommerceScript.list_indoor_item(sess, homes, tm, db, "home_000001", "main", "samp_sign_a", 900, "clover", false, "sample")
+	_assert(bool(l_sign_a.get("ok", false)), "6B pattern A signpost listed as sample", l_sign_a)
+	var stock_a := IslePlayerCommerceScript.count_shared_sellable_stock(homes, "furn_wood_signpost", "", "", false, {"design_id": "des_preset_0"}, db)
+	var stock_b := IslePlayerCommerceScript.count_shared_sellable_stock(homes, "furn_wood_signpost", "", "", false, {"design_id": "des_preset_1"}, db)
+	_assert(stock_a == 0 and stock_b == 1, "6B strict sample identity: pattern A stock 0, pattern B stock 1", {"a": stock_a, "b": stock_b})
+	var bells_b0 := _total_bells(residents)
+	var buy_a := IslePlayerCommerceScript.purchase_listing({
+		"session": sess, "scope": "indoor", "home_id": "home_000001", "room_id": "main", "uid": "samp_sign_a",
+		"homes_store": homes, "tile_map": tm, "residents_store": residents, "db": db,
+		"buyer_kind": "resident", "buyer_cid": "starter_uchi",
+	})
+	_assert(
+		not bool(buy_a.get("ok", true)) and String(buy_a.get("reason", "")) == "sold_out"
+		and hero_h.storage_items.size() == 1
+		and String((hero_h.storage_items[0].get("meta", {}) as Dictionary).get("design_id", "")) == "des_preset_1"
+		and _total_bells(residents) == bells_b0,
+		"6B buying pattern A sample never deducts pattern B stock",
+		{"res": buy_a, "storage": hero_h.storage_items}
+	)
+	hero_h.edit_storage().append({"id": "furn_wood_signpost", "qty": 1, "durability": 0, "variant": "", "meta": {"design_id": "des_preset_0", "deposited_by": "clover"}})
+	var buy_a2 := IslePlayerCommerceScript.purchase_listing({
+		"session": sess, "scope": "indoor", "home_id": "home_000001", "room_id": "main", "uid": "samp_sign_a",
+		"homes_store": homes, "tile_map": tm, "residents_store": residents, "db": db,
+		"buyer_kind": "resident", "buyer_cid": "starter_uchi",
+	})
+	var left_ids: Array[String] = []
+	for st in hero_h.storage_items:
+		left_ids.append(String((st.get("meta", {}) as Dictionary).get("design_id", "")))
+	_assert(bool(buy_a2.get("ok", false)) and left_ids == ["des_preset_1"], "6B pattern A sale consumed only pattern A stock", {"res": buy_a2, "left": left_ids})
+	# Personal belongings never count as shared sample stock.
+	hero_h.edit_storage().append({"id": "furn_wood_signpost", "qty": 1, "durability": 0, "variant": "", "meta": {"design_id": "des_preset_0", "owner_cid": "res_000001"}})
+	var stock_personal := IslePlayerCommerceScript.count_shared_sellable_stock(homes, "furn_wood_signpost", "", "", false, {"design_id": "des_preset_0"}, db)
+	_assert(stock_personal == 0, "6B personal belonging (owner_cid) excluded from sample stock", stock_personal)
+
+	# 6C: forbid_self_payee rejects before any stock / wallet / placement change.
+	hero_h.edit_storage().clear()
+	hero_h.edit_storage().append({"id": "furn_wooden_chair", "qty": 2, "durability": 0, "variant": "", "meta": {"deposited_by": "clover"}})
+	homes.set_home_venue("home_000001", {"sign_mount": "wall", "sign_design_id": "", "manager_cid": "res_000001"})
+	(vh.rooms["main"] as Dictionary)["items"] = [
+		{"uid": "self_chair", "id": "furn_wooden_chair", "x2": 0, "z2": 0, "rot": 0, "variant": "", "meta": {}},
+		{"uid": "self_apple", "id": "fruit_apple", "x2": 2, "z2": 0, "rot": 0, "variant": "", "meta": {}},
+	]
+	_assert(bool(IslePlayerCommerceScript.list_indoor_item(sess, homes, tm, db, "home_000001", "main", "self_chair", 800, "clover", false, "sample").get("ok", false)), "6C listed sample chair")
+	_assert(bool(IslePlayerCommerceScript.list_indoor_item(sess, homes, tm, db, "home_000001", "main", "self_apple", 200, "clover", false).get("ok", false)), "6C listed consumable apple")
+	residents.get_wallet("res_000001").credit_bells(3000, false)
+	var storage_before := hero_h.storage_items.duplicate(true)
+	var items_before := ((vh.rooms["main"] as Dictionary)["items"] as Array).duplicate(true)
+	var bells_c0 := _total_bells(residents)
+	var pk_before := residents.get_pockets("res_000001").slots.duplicate(true)
+	for uid_c in ["self_chair", "self_apple"]:
+		var self_r := IslePlayerCommerceScript.purchase_listing({
+			"session": sess, "scope": "indoor", "home_id": "home_000001", "room_id": "main", "uid": uid_c,
+			"homes_store": homes, "tile_map": tm, "residents_store": residents, "db": db,
+			"buyer_kind": "resident", "buyer_cid": "res_000001", "forbid_self_payee": true,
+		})
+		_assert(not bool(self_r.get("ok", true)) and String(self_r.get("reason", "")) == "cannot_buy_own_listing", "6C %s self-payee purchase rejected" % uid_c, self_r)
+	_assert(
+		hero_h.storage_items == storage_before
+		and ((vh.rooms["main"] as Dictionary)["items"] as Array) == items_before
+		and _total_bells(residents) == bells_c0
+		and residents.get_pockets("res_000001").slots == pk_before,
+		"6C self-payee rejection left stock, display, wallets and pockets untouched"
+	)
+	homes.clear_resident_as_venue_manager("res_000001")
+
+	# 6D: Outdoor undo of "place empty table" refuses once a resident restocked goods onto it meanwhile.
+	var pk_clover := residents.get_pockets("clover")
+	var before_cap := IsleOutdoorHistoryScript.capture(tm, pk_clover, hero_h)
+	var tbl_ok := tm.add_placement({"id": "hist_tbl", "kind": "furniture", "item_id": "furn_wooden_table", "cx": 20, "cz": 20, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": {}})
+	_assert(tbl_ok, "6D placed empty outdoor table")
+	var rec := IsleOutdoorHistoryScript.delta(before_cap, IsleOutdoorHistoryScript.capture(tm, pk_clover, hero_h))
+	_assert((rec.get("map", {}) as Dictionary).has("hist_tbl"), "6D history record captured the table placement", rec)
+	# Background restock drops an apple on the new table.
+	var kid_ok := tm.add_placement({"id": "hist_apple", "kind": "furniture", "item_id": "fruit_apple", "cx": 20, "cz": 20, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "hist_tbl", "surface_slot": 0, "local_offset": [0.0, 1.0, 0.0]}})
+	_assert(kid_ok, "6D background restock placed apple on the table")
+	var undo_r := IsleOutdoorHistoryScript.replay(rec, false, tm, pk_clover, hero_h, [], null)
+	_assert(
+		not bool(undo_r.get("ok", true)) and String(undo_r.get("reason", "")) == "history_conflict"
+		and tm.placements.has("hist_tbl") and tm.placements.has("hist_apple"),
+		"6D undo returns history_conflict and keeps table + tabletop goods in place",
+		undo_r
+	)
+	_assert(tm.validate_state().is_empty(), "6D tile map stays valid after refused undo", tm.validate_state())
+	# Once the goods are gone again, undo is allowed.
+	tm.remove_placement("hist_apple")
+	var undo_ok := IsleOutdoorHistoryScript.replay(rec, false, tm, pk_clover, hero_h, [], null)
+	_assert(bool(undo_ok.get("ok", false)) and not tm.placements.has("hist_tbl"), "6D undo succeeds when tabletop set matches the record", undo_ok)
+
+	# 6E: IsleTileMap.validate_state rejects orphan / out-of-host tabletop children.
+	tm.placements["orph_kid"] = {"id": "orph_kid", "kind": "furniture", "item_id": "fruit_apple", "cx": 22, "cz": 22, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "no_such_tbl", "surface_slot": 0}}
+	_assert(tm.validate_state().has("surface_child_missing_host"), "6E orphan tabletop child (missing host) rejected", tm.validate_state())
+	tm.placements.erase("orph_kid")
+	tm.add_placement({"id": "host_tbl2", "kind": "furniture", "item_id": "furn_wooden_table", "cx": 24, "cz": 24, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": {}})
+	tm.placements["far_kid"] = {"id": "far_kid", "kind": "furniture", "item_id": "fruit_apple", "cx": 30, "cz": 24, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "host_tbl2", "surface_slot": 0}}
+	_assert(tm.validate_state().has("surface_child_outside_host"), "6E tabletop child outside its host rect rejected", tm.validate_state())
+	tm.placements["far_kid"]["cx"] = 999
+	_assert(tm.validate_state().has("surface_child_out_of_bounds"), "6E tabletop child with out-of-bounds coords rejected", tm.validate_state())
+	tm.placements.erase("far_kid")
+	_assert(tm.validate_state().is_empty(), "6E tile map valid again after removing bad children", tm.validate_state())
 
 
 func _make_cabin_sell_host(db: IsleContentDBScript) -> Node:

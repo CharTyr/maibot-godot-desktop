@@ -128,6 +128,12 @@ func _try_save() -> void:
 		return
 
 	var sess: IsleSession = _bound_kernel.session if is_instance_valid(_bound_kernel) else null
+	var habits_dirty := _traits_editor.is_habits_dirty()
+	var habit_arg: Variant = null
+	var count_arg: Variant = null
+	if habits_dirty:
+		habit_arg = _traits_editor.draft_learned_habits
+		count_arg = _traits_editor.draft_habit_counts
 	if not text_dirty:
 		var tr_res := IsleResidentTraitsScript.commit_resident_profile_tags(
 			sess,
@@ -136,7 +142,9 @@ func _try_save() -> void:
 			_traits_editor.draft_hobbies,
 			_traits_editor.draft_chronotype,
 			"player",
-			_traits_editor.draft_duties
+			_traits_editor.draft_duties,
+			habit_arg,
+			count_arg
 		)
 		if bool(tr_res.get("ok", false)):
 			ValleyPocketUiTheme.play_sfx("success", self)
@@ -159,11 +167,18 @@ func _try_save() -> void:
 	var clean_t := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_traits)
 	var clean_h := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_hobbies)
 	var clean_d := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_duties)
+	var clean_lh := IsleResidentTraitsScript.copy_clean_strings(_traits_editor.draft_learned_habits)
+	var clean_hc := IsleResidentTraitsScript.copy_clean_habit_counts(_traits_editor.draft_habit_counts)
 	var clean_c := _traits_editor.draft_chronotype
 	var save_both := func() -> Dictionary:
 		if not on_save.is_valid() or not bool(on_save.call(editor.text)):
 			return {"ok": false, "reason": "document_save_failed"}
-		return _bound_state.set_personality_profile(clean_t, clean_h, clean_c, clean_d)
+		var pr := _bound_state.set_personality_profile(clean_t, clean_h, clean_c, clean_d)
+		if not bool(pr.get("ok", false)):
+			return pr
+		if not habits_dirty:
+			return pr
+		return _bound_state.set_learned_habits(clean_lh, clean_hc)
 	var both_res := sess.commit_op("player", "edit_profile_and_traits", save_both)
 	if bool(both_res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)

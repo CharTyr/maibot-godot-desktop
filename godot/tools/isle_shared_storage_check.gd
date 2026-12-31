@@ -14,6 +14,7 @@ const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_
 const IsleHousekeepingScript = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleHomeModalScript = preload("res://scripts/isle/ui/isle_home_modal.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const MakerScript = preload("res://scripts/valley_character_maker.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
@@ -727,6 +728,70 @@ func _run() -> void:
 		"6.7 P1-07 stale unlocked clover entry NEVER steals shifted locked stack or other depositor's stack",
 		{"res": lock_guard_r, "fridge": h1_re.fridge_items}
 	)
+	hm2.close_modal()
+
+	# ==========================================================================
+	# 7. P1-08 Freshness-bucket identity: fresh vs aging stacks of the same ingredient never cross-match
+	# ==========================================================================
+	_clear_pockets(pk_a_re)
+	h1_re.fridge_items.clear()
+	var fresh_md := IsleFoodEcologyScript.make_fresh_meta("fruit_apple", 1, k.db, {"deposited_by": "clover"})
+	var fresh_u_arr: Array = fresh_md.get("fresh_u", []) as Array
+	_assert(not fresh_u_arr.is_empty(), "7.0 fruit_apple is perishable with fresh_u units", fresh_md)
+	var base_life := int(fresh_u_arr[0]) if not fresh_u_arr.is_empty() else 1000
+	var fresh_md2 := fresh_md.duplicate(true)
+	fresh_md2["fresh_u"] = [base_life - 7]
+	var aging_md := fresh_md.duplicate(true)
+	aging_md["fresh_u"] = [int(base_life * 0.3)]
+	aging_md["fresh_state"] = IsleFoodEcologyScript.STATE_AGING
+	var fresh_slot := {"id": "fruit_apple", "qty": 1, "durability": 0, "variant": "", "meta": fresh_md}
+	var fresh_slot2 := {"id": "fruit_apple", "qty": 1, "durability": 0, "variant": "", "meta": fresh_md2}
+	var aging_slot := {"id": "fruit_apple", "qty": 1, "durability": 0, "variant": "", "meta": aging_md}
+	var fp_fresh := IsleHomesteadStorageScript.slot_identity_fingerprint(fresh_slot, k.db)
+	var fp_fresh2 := IsleHomesteadStorageScript.slot_identity_fingerprint(fresh_slot2, k.db)
+	var fp_aging := IsleHomesteadStorageScript.slot_identity_fingerprint(aging_slot, k.db)
+	_assert(fp_fresh == fp_fresh2, "7.1 fingerprint ignores ticking fresh_u seconds within the same bucket", [fp_fresh, fp_fresh2])
+	_assert(fp_fresh != fp_aging, "7.2 fingerprint separates fresh vs aging buckets", [fp_fresh, fp_aging])
+
+	# 7B: Fresh apple selected, eaten concurrently -> stale fresh entry must NOT withdraw the aging apple.
+	h1_re.fridge_items.append(fresh_slot.duplicate(true))
+	h1_re.fridge_items.append(aging_slot.duplicate(true))
+	hm2.set_depositor_filter("all")
+	k.ui_root.open_home("fridge", "home_clover")
+	hm2.size = Vector2(660, 414)
+	hm2._compute_layout()
+	var fresh_card_idx := -1
+	for ci in range(hm2._storage_cards.size()):
+		var c_ent: Dictionary = hm2._storage_cards[ci].get("entry", {}) as Dictionary if (hm2._storage_cards[ci].get("entry") is Dictionary) else {}
+		if String(c_ent.get("fingerprint", "")) == fp_fresh:
+			fresh_card_idx = ci
+	_assert(hm2._storage_cards.size() == 2 and fresh_card_idx >= 0, "7.3 fridge lists fresh and aging apples as separate cards", hm2._storage_cards.size())
+	if fresh_card_idx >= 0:
+		var fresh_rect := hm2._storage_cards[fresh_card_idx]["rect"] as Rect2
+		hm2._gui_input(_click_pos(fresh_rect.get_center()))
+		var stale_fresh_ent: Dictionary = hm2.get_shared_storage_entry(int(hm2._storage_cards[fresh_card_idx]["idx"]))
+		h1_re.fridge_items.remove_at(0) # resident eats the fresh apple
+		var fr_guard := IsleHomesteadStorageScript.withdraw_from_shared_fridge(stale_fresh_ent, 1, pk_a_re, k.db)
+		_assert(
+			not bool(fr_guard.get("ok", true)) and String(fr_guard.get("reason", "")) == "stock_changed"
+			and pk_a_re.count_item("fruit_apple") == 0 and h1_re.fridge_items.size() == 1,
+			"7.4 stale fresh entry never re-matches the aging apple",
+			{"res": fr_guard, "fridge": h1_re.fridge_items}
+		)
+		# 7C: Second click lands where the aging apple now sits -> only re-selects, never withdraws.
+		hm2._compute_layout()
+		var aging_rect := hm2._storage_cards[0]["rect"] as Rect2
+		var dbl := _click_pos(aging_rect.get_center())
+		dbl.double_click = true
+		hm2._gui_input(dbl)
+		_assert(
+			pk_a_re.count_item("fruit_apple") == 0 and h1_re.fridge_items.size() == 1
+			and String(hm2._selected_snapshot.get("fingerprint", "")) == fp_aging,
+			"7.5 double-click on a re-flowed card only re-selects the new item",
+			{"fridge": h1_re.fridge_items, "sel": hm2._selected_snapshot}
+		)
+		hm2._gui_input(dbl)
+		_assert(pk_a_re.count_item("fruit_apple") == 1 and h1_re.fridge_items.is_empty(), "7.6 confirming double-click on the same aging item withdraws it", h1_re.fridge_items)
 	hm2.close_modal()
 
 	# Clean shutdown & temp directory removal

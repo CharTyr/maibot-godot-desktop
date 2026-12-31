@@ -451,17 +451,17 @@ func _run() -> void:
 		if k.player_actor != null and is_instance_valid(k.player_actor):
 			k.player_actor.clear_pixel_bubble()
 
-		# Sustain joyful waving celebrations across the fireworks finale
+		# Sustain joyful celebrations across the fireworks finale
 		if not wave2_done and since_mid >= 2.20:
 			wave2_done = true
 			k.harbor_peers.trigger_stage_peers_camera_pose()
 			if k.player_actor != null:
-				k.player_actor.play_tool_action("fourth_wall_wave")
+				k.player_actor.trigger_greet_hop()
 		elif not wave3_done and since_mid >= 4.60:
 			wave3_done = true
 			k.harbor_peers.trigger_stage_peers_camera_pose()
 			if k.player_actor != null:
-				k.player_actor.play_tool_action("fourth_wall_wave")
+				k.player_actor.trigger_greet_hop()
 
 		await _capture_frame(i)
 

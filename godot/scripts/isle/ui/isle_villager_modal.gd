@@ -255,6 +255,12 @@ func _save_traits_editor() -> bool:
 		close_traits_editor()
 		return true
 	var sess := _get_session()
+	var habits_dirty := _traits_editor.is_habits_dirty()
+	var habit_arg: Variant = null
+	var count_arg: Variant = null
+	if habits_dirty:
+		habit_arg = _traits_editor.draft_learned_habits
+		count_arg = _traits_editor.draft_habit_counts
 	var res := IsleResidentTraitsScript.commit_resident_profile_tags(
 		sess,
 		st,
@@ -262,7 +268,9 @@ func _save_traits_editor() -> bool:
 		_traits_editor.draft_hobbies,
 		_traits_editor.draft_chronotype,
 		"player",
-		_traits_editor.draft_duties
+		_traits_editor.draft_duties,
+		habit_arg,
+		count_arg
 	)
 	if bool(res.get("ok", false)):
 		_traits_editor.mark_saved()

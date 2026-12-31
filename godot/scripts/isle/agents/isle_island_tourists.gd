@@ -159,6 +159,8 @@ static func is_island_ready_for_tourists(k: Node) -> bool:
 		return false
 	if bool(k.session.is_ephemeral_scene):
 		return false
+	if bool(k.session.hosting_home):
+		return false
 	if k.has_method("is_away_from_main_island") and bool(k.call("is_away_from_main_island")):
 		return false
 	if k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")):

@@ -660,7 +660,7 @@ func _play_duo_beat(_k: Node, actors: Dictionary, ev: Dictionary) -> void:
 			if partner.has_method("look_at_curiosity"):
 				partner.call("look_at_curiosity", fpos + Vector3(0.0, 0.55, 0.0), 3.4, true)
 			if partner.has_method("play_tool_action"):
-				partner.call("play_tool_action", "chin_think_eureka" if (beat_i % 2 == 0) else "interact_touch", fpos)
+				partner.call("play_tool_action", "interact_touch", fpos)
 			if partner.has_method("show_pixel_bubble"):
 				partner.call("show_pixel_bubble", "star" if p_kind == "keepsake" else "sparkle", "", 2.8)
 			if hero.has_method("look_at_curiosity"):

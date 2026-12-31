@@ -12,7 +12,7 @@ var last_attempt := {}
 var rng: RandomNumberGenerator
 
 
-static func preference(state: Variant, kind: String) -> int:
+static func preference(state: Variant, kind: String, hour: int = -1) -> int:
 	var traits := Quirks.traits_of(state)
 	var score := 23 if Quirks.enjoys(state, kind) else 0
 	if kind in ["plant", "chop_tree", "hit_rock", "harvest", "water", "tidy", "gather"]:
@@ -23,6 +23,18 @@ static func preference(state: Variant, kind: String) -> int:
 		score += 12
 	if kind in ["sit", "view", "stroll"] and "悠闲" in traits:
 		score += 12
+	if hour >= 0:
+		var hab_act := ""
+		match kind:
+			"fish": hab_act = "fish"
+			"water", "plant": hab_act = "garden"
+			"harvest_crop": hab_act = "farm"
+			"cook": hab_act = "cook"
+			"read": hab_act = "read"
+			"shop": hab_act = "shop"
+			"view", "stroll": hab_act = "stroll_shore"
+		if not hab_act.is_empty() and Quirks.has_habit_for_hour(state, hour, hab_act):
+			score += 14
 	return score
 
 
@@ -146,7 +158,7 @@ func options(k: Node, targets: Array) -> Array:
 		if kind == "harvest" and food >= 2 and pressure < 0.6 and not Quirks.enjoys(state, kind):
 			continue
 		var penalty := 35 if kind == last_choice else 0
-		option.score = float(option.value) + preference(state, kind) - penalty + rng.randf_range(-9, 9)
+		option.score = float(option.value) + preference(state, kind, hour) - penalty + rng.randf_range(-9, 9)
 		if option.score >= 25:
 			result.append(option)
 	choices = result

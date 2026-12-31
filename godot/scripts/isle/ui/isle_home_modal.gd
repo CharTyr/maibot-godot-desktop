@@ -89,6 +89,7 @@ var _selected_storage_idx: int = -1
 var _selected_group_key: String = ""
 var _selected_snapshot: Dictionary = {}
 var _selected_pocket_idx: int = -1
+var _selected_pocket_fp: String = ""
 var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -343,6 +344,27 @@ func _entry_matches_selection(ent: Dictionary, gkey: String, snap: Dictionary) -
 		if ent_fp != snap_fp:
 			return false
 	return true
+
+
+func _entry_click_fingerprint(entry: Dictionary) -> String:
+	if entry.is_empty():
+		return ""
+	var slot_d: Dictionary = entry.get("slot", {}) as Dictionary if (entry.get("slot") is Dictionary) else {}
+	return String(entry.get("fingerprint", IsleHomesteadStorageScript.slot_identity_fingerprint(slot_d, db)))
+
+
+func _second_click_hits_same_storage(idx: int, entry: Dictionary) -> bool:
+	## A follow-up click only confirms the withdrawal when it lands on the same item identity the
+	## first click selected; if stock re-flowed into that card in between, it only re-selects.
+	if _selected_storage_idx != idx or _selected_snapshot.is_empty():
+		return false
+	var want := String(_selected_snapshot.get("fingerprint", ""))
+	return not want.is_empty() and _entry_click_fingerprint(entry) == want
+
+
+func _pocket_card_fingerprint(pc: Dictionary) -> String:
+	var sd: Dictionary = pc.get("slot", {}) as Dictionary if (pc.get("slot") is Dictionary) else {}
+	return IsleHomesteadStorageScript.slot_identity_fingerprint(sd, db)
 
 
 func _find_matching_entry_idx(gkey: String, snap: Dictionary) -> int:
@@ -834,9 +856,7 @@ func _gui_input(event: InputEvent) -> void:
 				if (sc["rect"] as Rect2).has_point(mp):
 					var idx := int(sc["idx"])
 					var sc_entry: Dictionary = sc.get("entry", {}) as Dictionary if (sc.get("entry") is Dictionary) else {}
-					if mb.double_click or _selected_storage_idx == idx:
-						if _selected_storage_idx != idx or _selected_group_key.is_empty():
-							_set_selected_storage_from_entry(idx, sc_entry)
+					if (mb.double_click or _selected_storage_idx == idx) and _second_click_hits_same_storage(idx, sc_entry):
 						var ok_wd := _try_emit_withdraw(is_fr, idx)
 						ValleyPocketUiTheme.play_sfx("press" if ok_wd else "deny", self)
 					else:
@@ -847,14 +867,17 @@ func _gui_input(event: InputEvent) -> void:
 			for pc in _pocket_cards:
 				if (pc["rect"] as Rect2).has_point(mp):
 					var sidx := int(pc["slot_idx"])
-					if mb.double_click or _selected_pocket_idx == sidx:
+					var pc_fp := _pocket_card_fingerprint(pc)
+					if (mb.double_click or _selected_pocket_idx == sidx) and _selected_pocket_idx == sidx and pc_fp == _selected_pocket_fp:
 						if is_fr:
 							deposit_fridge_requested.emit(sidx)
 						else:
 							deposit_slot_requested.emit(sidx)
 						_selected_pocket_idx = -1
+						_selected_pocket_fp = ""
 					else:
 						_selected_pocket_idx = sidx
+						_selected_pocket_fp = pc_fp
 						_set_selected_storage(-1)
 					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return

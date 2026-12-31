@@ -97,9 +97,9 @@ var _occupied_seats: Dictionary = {} # socket_uid ("pid:slot") -> cid
 var _villager_seat: Dictionary = {} # cid -> socket_uid
 var _pair_social_cds: Dictionary = {} # "cid_a|cid_b" -> remaining_sec
 var _greet_cds: Dictionary = {} # cid -> remaining_sec
+var _recent_outdoor_acts: Dictionary = {} # cid -> Array[String] (last 2 semantic outdoor acts for variety)
 var _controlled_invite_global_cd: float = 0.0 # Island-wide 3600s (1h) cooldown for inviting player-controlled resident
 var on_greet_player: Callable = Callable()
-var on_duo_game_player: Callable = Callable()
 var water_target: Callable
 var on_life_event: Callable = Callable()
 ## Set by IsleKernel: returns true while this resident's IsleResidentMover is actively driving them,
@@ -146,6 +146,8 @@ var _npc_facing: Dictionary = {} # cid -> Vector2
 var _bound_player: ValleyResidentActor = null
 var _bound_db: Variant = null
 var _bound_catalog: Variant = null
+var _bound_bugs: Variant = null
+var _bound_homes: Variant = null
 var _last_world_props: Variant = null
 var _last_villagers: Variant = null
 var _last_tile_map: IsleTileMapScript = null
@@ -168,12 +170,18 @@ func bind_world_context(
 	p_tile_nav: IsleTileNavScript = null,
 	p_player_actor: ValleyResidentActor = null,
 	p_db: Variant = null,
-	p_catalog: Variant = null
+	p_catalog: Variant = null,
+	p_bugs: Variant = null,
+	p_homes: Variant = null
 ) -> void:
 	_bound_nav = p_tile_nav
 	_bound_player = p_player_actor
 	_bound_db = p_db
 	_bound_catalog = p_catalog
+	if p_bugs != null:
+		_bound_bugs = p_bugs
+	if p_homes != null:
+		_bound_homes = p_homes
 
 
 func get_handoff_gen(vid: String) -> int:
@@ -209,6 +217,7 @@ func reset_runtime() -> void:
 	_villager_seat.clear()
 	_pair_social_cds.clear()
 	_greet_cds.clear()
+	_recent_outdoor_acts.clear()
 	_controlled_invite_global_cd = 0.0
 	_cabin_duty_defer_rem.clear()
 	_seat_exec_id.clear()
@@ -223,6 +232,8 @@ func reset_runtime() -> void:
 	_visiting_home_cids.clear()
 	_bound_db = null
 	_bound_catalog = null
+	_bound_bugs = null
+	_bound_homes = null
 	_last_world_props = null
 	_last_villagers = null
 	_last_tile_map = null
@@ -839,9 +850,28 @@ func _drive_walk_via_mover(cid: String, actor: ValleyResidentActor, p: Dictionar
 	return true
 
 
+func has_recent_pair_social(cid_a: String, cid_b: String) -> bool:
+	var a := cid_a.strip_edges().to_lower()
+	var b := cid_b.strip_edges().to_lower()
+	if a.is_empty() or b.is_empty() or a == b:
+		return false
+	var pk := ("%s|%s" % [a, b]) if a < b else ("%s|%s" % [b, a])
+	return _pair_social_cds.has(pk)
+
+
+func mark_pair_social_cd(cid_a: String, cid_b: String, sec: float) -> void:
+	var a := cid_a.strip_edges().to_lower()
+	var b := cid_b.strip_edges().to_lower()
+	if a.is_empty() or b.is_empty() or a == b:
+		return
+	var pk := ("%s|%s" % [a, b]) if a < b else ("%s|%s" % [b, a])
+	var cur := float(_pair_social_cds.get(pk, 0.0))
+	_pair_social_cds[pk] = maxf(cur, maxf(1.0, sec))
+
+
 func _is_stale_autonomy_delegation(cid: String, p: Dictionary) -> bool:
 	## R2-A: is the LIVE execution an AUTONOMY-owned route whose plan has been superseded?
-	## NEVER true for a player-owned or Agent-owned route.
+	## NEVER true for a player-owned, Agent-owned, or IslePersonalLife-dispatched route.
 	if not get_mover_tag.is_valid():
 		return false
 	var tag_v: Variant = get_mover_tag.call(cid)
@@ -851,6 +881,8 @@ func _is_stale_autonomy_delegation(cid: String, p: Dictionary) -> bool:
 	if not bool(tag.get("valid", false)):
 		return false
 	if String(tag.get("source", "")) != "autonomy":
+		return false
+	if not String(tag.get("personal_duty", "")).is_empty():
 		return false
 	if p.is_empty():
 		return false
@@ -984,10 +1016,12 @@ func on_mover_seat_arrival(cid: String, act: Dictionary) -> void:
 	if _bound_catalog != null:
 		actor.equip_handheld_prop(_bound_catalog, cozy_p)
 	var p2: Dictionary = plans.get(c, {}) as Dictionary
+	var st_s: Variant = Quirks.settings(_last_villagers, c)
+	var seat_sc := Quirks.seat_duration_scale(st_s)
 	p2["mode"] = "seated"
 	p2["last_outdoor_activity"] = "seated"
 	p2["seat_prop"] = cozy_p
-	p2["seat_timer"] = srng.randf_range(22.0, 36.0) if has_co_sitter_on_furniture(spid, c) else srng.randf_range(14.0, 25.0)
+	p2["seat_timer"] = (srng.randf_range(22.0, 36.0) if has_co_sitter_on_furniture(spid, c) else srng.randf_range(14.0, 25.0)) * seat_sc
 	p2["seat_micro_cd"] = 2.2 if has_co_sitter_on_furniture(spid, c) else 4.5
 	p2.erase("_mover_delegated")
 	p2.erase("_mover_goal_cell")
@@ -2194,6 +2228,57 @@ func _seat_prop(cid: String, rng: IsleRngScript.StreamHandle) -> String:
 	return COZY_SEAT_PROPS[rng.randi_range(0, COZY_SEAT_PROPS.size() - 1)]
 
 
+func _clear_outdoor_hobby_prop(actor: ValleyResidentActor, p: Dictionary) -> void:
+	if actor == null or not is_instance_valid(actor):
+		return
+	var hprop := String(p.get("hobby_prop", ""))
+	if not hprop.is_empty():
+		p["hobby_prop"] = ""
+		if String(actor.equipped_prop_id) == hprop:
+			actor.unequip_handheld_prop(false)
+			_apply_weather_time_prop_for_actor("", actor, p, _bound_catalog)
+
+
+func _resident_owns_tool_kind(cid: String, kind: String) -> bool:
+	var st: Variant = Quirks.settings(_last_villagers, cid)
+	if st == null or not ("pockets" in st) or st.pockets == null or _bound_db == null:
+		return false
+	var pk: Variant = st.pockets
+	for i in range(int(pk.capacity)):
+		var sd: Dictionary = pk.get_slot(i) as Dictionary
+		if sd.is_empty():
+			continue
+		var iid := String(sd.get("id", ""))
+		if iid.is_empty():
+			continue
+		if String((_bound_db.get_item(iid) as Dictionary).get("tool_kind", "")) == kind:
+			return true
+		if kind == "net" and (iid.find("net") >= 0):
+			return true
+	return false
+
+
+func _resolve_resident_home_anchor_cell(cid: String, tile_map: IsleTileMapScript) -> Vector2i:
+	if tile_map == null or _bound_homes == null:
+		return Vector2i(-1, -1)
+	var st: Variant = Quirks.settings(_last_villagers, cid)
+	if st == null or not ("home_id" in st):
+		return Vector2i(-1, -1)
+	var hid := String(st.home_id).strip_edges()
+	if hid.is_empty() or hid == "home_partner_cabin":
+		return Vector2i(-1, -1)
+	var pl: Dictionary = _bound_homes.get_home_placement(hid, tile_map) as Dictionary
+	if pl.is_empty():
+		return Vector2i(-1, -1)
+	var cx := int(pl.get("cx", -1))
+	var cz := int(pl.get("cz", -1))
+	var bw := maxi(2, int(pl.get("w", 3)))
+	var bh := maxi(2, int(pl.get("h", 3)))
+	if cx < 0 or cz < 0:
+		return Vector2i(-1, -1)
+	return Vector2i(cx + int(bw / 2), cz + bh + 1)
+
+
 func _assign_next_goal(
 	cid: String,
 	actor: ValleyResidentActor,
@@ -2205,6 +2290,7 @@ func _assign_next_goal(
 	clock_hour: int,
 	world_seed: int
 ) -> void:
+	_clear_outdoor_hobby_prop(actor, p)
 	var seq := int(p.get("replan_seq", 0)) + 1
 	var rng := IsleRngScript.for_stream(world_seed, "goal_%s_%d" % [cid, seq], day_key * 24 + posmod(clock_hour, 24))
 	var last := String(p.get("last_outdoor_activity", ""))
@@ -2229,8 +2315,10 @@ func _assign_next_goal(
 		seat_prob = 0.25
 	elif player_seated_outdoors and ("外向" in traits or "体贴" in traits):
 		seat_prob = 0.96
-	elif Quirks.enjoys(state, "read") or "悠闲" in traits:
+	elif Quirks.enjoys(state, "read") or "悠闲" in traits or "慵懒" in traits:
 		seat_prob = 0.68
+	elif "勤快" in traits or "活泼" in traits:
+		seat_prob = 0.26
 	if last != "seated" and not _last_is_raining and rng.randf() < seat_prob:
 		var seat_pick := _find_nearby_outdoor_seat(cid, actor.current_anchor_pos, tile_map, nav, db_ref, rng)
 		if not seat_pick.is_empty():
@@ -2250,7 +2338,8 @@ func _assign_next_goal(
 			p["replan_seq"] = seq
 			return
 	# Evening dry-weather plaza campfire gathering (warm hands & hum island melody by the fire!)
-	if last != "campfire_warm" and not _last_is_raining and (clock_hour >= 18 or clock_hour < 6) and _last_world_props != null and rng.randf() < 0.36:
+	var campfire_prob := 0.62 if Quirks.has_habit_for_hour(state, clock_hour, "campfire") else 0.36
+	if last != "campfire_warm" and not _last_is_raining and (clock_hour >= 18 or clock_hour < 6) and _last_world_props != null and rng.randf() < campfire_prob:
 		var cf_goal := _find_campfire_gather_spot(actor.current_anchor_pos, tile_map, nav, rng)
 		if not cf_goal.is_empty():
 			p["activity"] = {"id": "campfire_warm", "label": "正在篝火旁烤火哼歌", "short": "篝火小聚", "bubble": "fire"}
@@ -2260,13 +2349,15 @@ func _assign_next_goal(
 			p["path_wps"] = cf_goal["path_wps"]
 			p["path_idx"] = 0
 			p["path_dirty"] = false
-			p["waypoint_timer"] = rng.randf_range(9.0, 14.0)
+			p["waypoint_timer"] = rng.randf_range(9.0, 14.0) * Quirks.idle_pause_scale(state)
 			p["replan_seq"] = seq
 			return
-	# Grounded semantic landmark goal (shoreline water-gazing/fish-watching, real flowers/crops, DIY workbench, bulletin, music, or off-duty visit near Clover!)
+	# Grounded semantic landmark goal (bugs, easels, instruments, tabletop, shoreline, flowers, workbench, bulletin, music, photo spot!)
 	var is_partner_breather := (cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")) and is_partner_work_hours(clock_hour))
-	var sem_max_r := 11.0 if is_partner_breather or quiet_hours else 24.0
-	if rng.randf() < 0.72:
+	var roam_sc := Quirks.roam_radius_scale(state)
+	var sem_max_r := (11.0 if is_partner_breather or quiet_hours else 24.0) * roam_sc
+	var sem_prob := 0.84 if ("好奇" in traits or "规律" in traits or not Quirks.matching_habits_for_hour(state, clock_hour).is_empty()) else (0.62 if "随性" in traits else 0.74)
+	if rng.randf() < sem_prob:
 		var sem_goal := _find_semantic_outdoor_goal(cid, actor.current_anchor_pos, tile_map, nav, db_ref, clock_hour, sem_max_r, rng, last)
 		if not sem_goal.is_empty():
 			p["activity"] = sem_goal["activity"]
@@ -2276,15 +2367,15 @@ func _assign_next_goal(
 			p["path_wps"] = sem_goal["path_wps"]
 			p["path_idx"] = 0
 			p["path_dirty"] = false
-			p["waypoint_timer"] = rng.randf_range(7.0, 12.5)
+			p["waypoint_timer"] = rng.randf_range(7.0, 12.5) * clampf(Quirks.idle_pause_scale(state) * Quirks.focus_duration_scale(state), 0.55, 2.0)
 			p["replan_seq"] = seq
 			return
 
 	# Otherwise pick a fresh reachable stroll target via IsleTileNav A* (using honest open-stroll activity labels!)
 	var po := tile_map.get_plaza_origin()
 	var roam_anchor := po
-	var roam_rx := 12
-	var roam_rz := 10
+	var roam_rx := maxi(5, int(round(12.0 * roam_sc)))
+	var roam_rz := maxi(5, int(round(10.0 * roam_sc)))
 	if cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")):
 		var cabin_p := resolve_cabin_porch_cell(_last_villagers, tile_map, nav, cid)
 		if cabin_p.x >= 0:
@@ -2294,8 +2385,14 @@ func _assign_next_goal(
 				roam_rz = 5
 			else:
 				roam_anchor = Vector2i(int((cabin_p.x + po.x + 3) / 2), int((cabin_p.y + po.y + 3) / 2))
-				roam_rx = 14
-				roam_rz = 12
+				roam_rx = maxi(6, int(round(14.0 * roam_sc)))
+				roam_rz = maxi(6, int(round(12.0 * roam_sc)))
+	elif Quirks.prefers_home_stay(state):
+		var home_anc := _resolve_resident_home_anchor_cell(cid, tile_map)
+		if home_anc.x >= 0:
+			roam_anchor = home_anc
+			roam_rx = maxi(5, int(round(8.0 * roam_sc)))
+			roam_rz = maxi(5, int(round(7.0 * roam_sc)))
 	var acell := IsleTileMapScript.world_to_cell(actor.current_anchor_pos.x, actor.current_anchor_pos.z)
 	var chosen_cell := acell
 	var chosen_wps: Array = []
@@ -2319,7 +2416,7 @@ func _assign_next_goal(
 	p["path_wps"] = chosen_wps
 	p["path_idx"] = 0
 	p["path_dirty"] = false
-	p["waypoint_timer"] = rng.randf_range(5.0, 9.5)
+	p["waypoint_timer"] = rng.randf_range(5.0, 9.5) * Quirks.idle_pause_scale(state)
 	p["replan_seq"] = seq
 
 
@@ -2585,40 +2682,15 @@ func tick(
 				if clover_is_player_controlled:
 					_controlled_invite_global_cd = 3600.0
 				actor.end_driven_control()
-				var erng := IsleRngScript.for_stream(world_seed, "enc_%s_%d" % [cid, int(_tick_accum * 10.0)], day_key * 24 + posmod(clock_hour, 24))
-				var duo_started := false
-				if not co_focus_serene and not _last_is_raining and get_owner("clover") == "autonomy" and on_duo_game_player.is_valid() and d_pl_sq >= 0.95 * 0.95 and not p_actor.is_seated_or_seating():
-					var eroll := erng.randf()
-					if eroll < 0.24:
-						var clover_wins := erng.randf() < 0.5
-						if bool(on_duo_game_player.call("rps", actor.current_anchor_pos, clover_wins)):
-							actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.6)
-							actor.play_tool_action("rps_throw", p_actor.current_anchor_pos)
-							actor.show_pixel_bubble("think", "", 1.15)
-							p["_rps_rem"] = 1.16
-							p["_rps_won"] = not clover_wins
-							p["mode"] = "social"
-							p["social_timer"] = 2.6
-							duo_started = true
-					elif eroll < 0.46:
-						if bool(on_duo_game_player.call("sync_dance", actor.current_anchor_pos, true)):
-							var cy_d := deg_to_rad(actor.cam_yaw_deg)
-							actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(sin(cy_d), 0.0, cos(cy_d)) * 2.2, 3.6)
-							actor.play_tool_action("sync_happy_dance")
-							actor.show_pixel_bubble("heart", "", 2.4)
-							p["mode"] = "social"
-							p["social_timer"] = 2.3
-							duo_started = true
-				if not duo_started:
-					actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.2)
-					actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 3.0, true)
-					actor.trigger_greet_hop()
-					var gr_em := GREET_BUBBLES[absi(cid.hash() + int(_tick_accum)) % GREET_BUBBLES.size()]
-					actor.show_pixel_bubble(gr_em, "", 2.8)
-					if on_greet_player.is_valid():
-						on_greet_player.call(cid, actor.current_anchor_pos)
-					p["mode"] = "social"
-					p["social_timer"] = 1.8
+				actor.face_towards_world_pos(p_actor.current_anchor_pos, 3.2)
+				actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 3.0, true)
+				actor.trigger_greet_hop()
+				var gr_em := GREET_BUBBLES[absi(cid.hash() + int(_tick_accum)) % GREET_BUBBLES.size()]
+				actor.show_pixel_bubble(gr_em, "", 2.8)
+				if on_greet_player.is_valid():
+					on_greet_player.call(cid, actor.current_anchor_pos)
+				p["mode"] = "social"
+				p["social_timer"] = 1.8
 				plans[cid] = p
 				continue
 
@@ -2637,22 +2709,8 @@ func tick(
 			continue
 
 		if mode == "social":
-			var rps_r := float(p.get("_rps_rem", 0.0))
-			if rps_r > 0.0:
-				rps_r -= delta
-				if rps_r <= 0.0:
-					p["_rps_rem"] = 0.0
-					if bool(p.get("_rps_won", false)):
-						actor.play_tool_action("rps_win")
-						actor.show_pixel_bubble("happy", "", 2.3)
-					else:
-						actor.play_tool_action("rps_lose")
-						actor.show_pixel_bubble("sweat", "", 2.3)
-				else:
-					p["_rps_rem"] = rps_r
 			var soc_rem := float(p.get("social_timer", 0.0)) - delta
 			if soc_rem <= 0.0:
-				p["_rps_rem"] = 0.0
 				var res_m := String(p.get("resume_mode", ""))
 				if not res_m.is_empty():
 					p["mode"] = res_m
@@ -2819,7 +2877,7 @@ func tick(
 						plans[cid] = p
 						continue
 					var steer_dir: Vector2 = g_res["dir"] as Vector2
-					var base_spd := 1.85 if mode == "walk_to_cabin" else 1.48
+					var base_spd := 1.85 if mode == "walk_to_cabin" else (1.48 * Quirks.walk_speed_scale(Quirks.settings(_last_villagers, cid)))
 					var arrive_sc := clampf(sqrt(maxf(rem_npc, 0.0) / 0.62), 0.34, 1.0) if (rem_npc < 0.62 and not bool(g_res.get("yielding", false))) else 1.0
 					var eff_spd := base_spd * arrive_sc * float(g_res.get("speed_scale", 1.0))
 					var prev_v: Vector2 = _npc_vel.get(cid, Vector2.ZERO) as Vector2
@@ -2936,10 +2994,11 @@ func tick(
 					if _bound_catalog != null:
 						actor.equip_handheld_prop(_bound_catalog, cozy_p)
 					var co_now := has_co_sitter_on_furniture(String(p.get("seat_pid", "")), cid)
+					var seat_sc_a := Quirks.seat_duration_scale(Quirks.settings(_last_villagers, cid))
 					p["mode"] = "seated"
 					p["last_outdoor_activity"] = "seated"
 					p["seat_prop"] = cozy_p
-					p["seat_timer"] = srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)
+					p["seat_timer"] = (srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)) * seat_sc_a
 					p["seat_micro_cd"] = 2.2 if co_now else 4.5
 					if cid == "starter_uchi":
 						var spid_log := String(p.get("seat_pid", ""))
@@ -2978,19 +3037,44 @@ func tick(
 					elif act_id_a == "diy_tinker":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face + Vector3(0.0, 0.85, 0.0), 3.0, false)
-						actor.play_tool_action("chin_think_eureka", g_face)
+						actor.play_tool_action("interact_touch", g_face)
 						actor.show_pixel_bubble("lamp", "", 2.4)
 						if cid == "starter_uchi":
 							_emit_life_event(cid, "craft", "在工作台旁琢磨了会儿木工", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "bulletin_read":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face + Vector3(0.0, 1.05, 0.0), 3.0, false)
-						actor.play_tool_action("chin_think_eureka", g_face)
+						actor.play_tool_action("interact_touch", g_face)
 						actor.show_pixel_bubble("question", "", 2.3)
 					elif act_id_a == "music_listen":
-						actor.play_tool_action("hum_sway" if co_focus_serene else "sync_happy_dance", g_face)
+						actor.play_tool_action("hum_sway", g_face)
 						if not co_focus_serene:
 							actor.show_pixel_bubble("music", "", 2.4)
+					elif act_id_a == "instrument":
+						actor.play_tool_action("play_instrument", g_face)
+						actor.show_pixel_bubble("music", "", 2.5)
+					elif act_id_a == "easel":
+						if _bound_catalog != null and not _last_is_raining:
+							actor.equip_handheld_prop(_bound_catalog, "paintbrush")
+							p["hobby_prop"] = "paintbrush"
+						actor.play_tool_action("sketch_paint", g_face)
+						actor.show_pixel_bubble("star", "", 2.5)
+					elif act_id_a == "tabletop":
+						actor.play_tool_action("interact_touch", g_face)
+						actor.show_pixel_bubble("happy", "", 2.4)
+					elif act_id_a == "bug_watch":
+						if g_face.is_finite():
+							actor.look_at_curiosity(g_face + Vector3(0.0, 0.35, 0.0), 3.6, true)
+						if _bound_catalog != null and not _last_is_raining and _resident_owns_tool_kind(cid, "net"):
+							actor.equip_handheld_prop(_bound_catalog, "bug_net")
+							p["hobby_prop"] = "bug_net"
+						actor.play_tool_action("interact_touch", g_face)
+						actor.show_pixel_bubble("sparkle", "", 2.5)
+					elif act_id_a in ["photo_spot", "sea_shore"]:
+						if g_face.is_finite():
+							actor.look_at_curiosity(g_face + Vector3(0.0, 0.45, 0.0), 3.6, false)
+						actor.play_tool_action("window_peek" if act_id_a == "photo_spot" else "sky_gaze_wish", g_face)
+						actor.show_pixel_bubble("sparkle" if act_id_a == "photo_spot" else "fish", "", 2.5)
 					elif act_id_a == "fish_bank":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face, 3.4, false)
@@ -3082,9 +3166,10 @@ func tick(
 			var pair_key := ("%s|%s" % [cid_a, cid_b]) if cid_a < cid_b else ("%s|%s" % [cid_b, cid_a])
 			if _pair_social_cds.has(pair_key):
 				continue
-			var ta := Quirks.traits_of(Quirks.settings(villagers, cid_a))
-			var tb := Quirks.traits_of(Quirks.settings(villagers, cid_b))
-			_pair_social_cds[pair_key] = 100.0 if "内向" in ta or "内向" in tb else (35.0 if "外向" in ta or "外向" in tb else 55.0)
+			var st_a_soc: Variant = Quirks.settings(villagers, cid_a)
+			var st_b_soc: Variant = Quirks.settings(villagers, cid_b)
+			var soc_mult := maxf(Quirks.social_cooldown_scale(st_a_soc), Quirks.social_cooldown_scale(st_b_soc))
+			_pair_social_cds[pair_key] = clampf(55.0 * soc_mult, 30.0, 115.0)
 			act_a.end_driven_control()
 			act_b.end_driven_control()
 			# Keep lateral spacing |Δx| >= 1.15m so the -28.5° camera never stacks peers N/S
@@ -3192,9 +3277,13 @@ func _tick_seated_partner_micro_life(
 	if p_actor != null and is_instance_valid(p_actor) and actor.current_anchor_pos.distance_to(p_actor.current_anchor_pos) <= 4.8:
 		actor.look_at_curiosity(p_actor.current_anchor_pos + Vector3(0.0, 0.95, 0.0), 2.6, true)
 	var roll := mrng.randf()
-	if sprop in ["tea_cup", "coffee_cup"] and roll < 0.40:
+	var st_seat: Variant = Quirks.settings(_last_villagers, cid)
+	var seat_traits := Quirks.traits_of(st_seat)
+	if "慵懒" in seat_traits and roll < 0.36:
+		actor.play_tool_action("doze_nod")
+	elif sprop in ["tea_cup", "coffee_cup", "croissant"] and roll < 0.44:
 		actor.play_tool_action("sip_drink")
-	elif sprop == "book" and roll < 0.45:
+	elif sprop == "book" and roll < 0.50:
 		actor.play_tool_action("turn_page")
 	elif roll < 0.78:
 		actor.play_tool_action("swing_legs")
@@ -3232,12 +3321,8 @@ func _tick_idle_partner_micro_life(
 	if co_focus_serene:
 		actor.play_tool_action("sky_gaze_wish" if (_last_is_raining or clock_hour >= 19 or clock_hour < 5) else "hum_sway")
 		return
-	var chilly_p := _last_is_raining or clock_hour >= 21 or clock_hour < 6
 	var temp_p := Quirks.resolve_temperament(_last_villagers, cid)
-	if chilly_p and irng.randf() < 0.20:
-		actor.play_tool_action("cute_sneeze_hiccup")
-		actor.show_pixel_bubble("sweat", "", 2.0)
-	elif (_last_is_raining or clock_hour >= 19 or clock_hour < 5) and irng.randf() < 0.52:
+	if (_last_is_raining or clock_hour >= 19 or clock_hour < 5) and irng.randf() < 0.52:
 		actor.play_tool_action("sky_gaze_wish")
 	else:
 		var g_face_i: Vector3 = p.get("goal_face_pos", Vector3.INF) as Vector3
@@ -3248,12 +3333,38 @@ func _tick_idle_partner_micro_life(
 			return
 		if act_id == "diy_tinker" and g_face_i.is_finite() and irng.randf() < 0.60:
 			actor.face_towards_world_pos(g_face_i, 4.0)
-			actor.play_tool_action("chin_think_eureka" if irng.randf() < 0.55 else "interact_touch", g_face_i)
+			actor.play_tool_action("interact_touch", g_face_i)
 			actor.show_pixel_bubble("lamp" if irng.randf() < 0.5 else "sparkle", "", 2.1)
 			return
 		if act_id == "music_listen" and irng.randf() < 0.68:
-			actor.play_tool_action("sync_happy_dance" if irng.randf() < 0.4 else "hum_sway")
+			actor.play_tool_action("hum_sway")
 			actor.show_pixel_bubble("music", "", 2.2)
+			return
+		if act_id == "instrument" and g_face_i.is_finite() and irng.randf() < 0.70:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.play_tool_action("play_instrument", g_face_i)
+			actor.show_pixel_bubble("music", "", 2.2)
+			return
+		if act_id == "easel" and g_face_i.is_finite() and irng.randf() < 0.72:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.play_tool_action("sketch_paint", g_face_i)
+			actor.show_pixel_bubble("star", "", 2.2)
+			return
+		if act_id == "tabletop" and g_face_i.is_finite() and irng.randf() < 0.65:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.play_tool_action("interact_touch", g_face_i)
+			actor.show_pixel_bubble("happy", "", 2.2)
+			return
+		if act_id == "bug_watch" and g_face_i.is_finite() and irng.randf() < 0.68:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.look_at_curiosity(g_face_i + Vector3(0.0, 0.35, 0.0), 3.2, true)
+			actor.play_tool_action("interact_touch", g_face_i)
+			actor.show_pixel_bubble("sparkle" if irng.randf() < 0.6 else "leaf", "", 2.2)
+			return
+		if act_id in ["photo_spot", "sea_shore"] and g_face_i.is_finite() and irng.randf() < 0.65:
+			actor.face_towards_world_pos(g_face_i, 4.0)
+			actor.play_tool_action("window_peek" if act_id == "photo_spot" else "sky_gaze_wish", g_face_i)
+			actor.show_pixel_bubble("sparkle" if act_id == "photo_spot" else "fish", "", 2.2)
 			return
 		var qk_p := Quirks.pick_signature_idle_quirk(temp_p, false, irng.randf())
 		actor.play_tool_action(String(qk_p.get("action", "hum_sway")))
@@ -3312,12 +3423,15 @@ func _find_semantic_outdoor_goal(
 					})
 					break
 
-	# 2. Real island placements: flowers/crops, DIY workbench, bulletin board, outdoor music/radio
+	# 2. Real island placements: flowers/crops, DIY workbench, bulletin board, outdoor music/radio, easel, instrument, tabletop
 	var garden := garden_cells(tile_map)
 	var has_fl := false
 	var has_wb := false
 	var has_bb := false
 	var has_mu := false
+	var has_ea := false
+	var has_in := false
+	var has_tt := false
 	for pv in tile_map.placements.values():
 		var pd := pv as Dictionary
 		var pk := String(pd.get("kind", ""))
@@ -3329,6 +3443,12 @@ func _find_semantic_outdoor_goal(
 		var act_spec: Dictionary = {}
 		if not has_fl and not _last_is_raining and pk in ["flower", "crop"] and can_water(pd, garden):
 			act_spec = {"id": "water_garden", "label": "正在照料庭院花草", "short": "照料花草", "bubble": "flower"}
+		elif not has_ea and not _last_is_raining and pk == "furniture" and (piid == "furn_artist_easel_canvas" or piid.find("easel") >= 0 or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "art")))):
+			act_spec = {"id": "easel", "label": "正在户外画架前写生", "short": "户外写生", "bubble": "star"}
+		elif not has_in and not _last_is_raining and pk == "furniture" and (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "instrument"))):
+			act_spec = {"id": "instrument", "label": "正在弹奏户外乐器", "short": "弹奏乐器", "bubble": "music"}
+		elif not has_tt and not _last_is_raining and pk == "furniture" and (piid.begins_with("ugc_tbox_") or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "tabletop")))):
+			act_spec = {"id": "tabletop", "label": "正在研究桌游棋盘", "short": "玩会儿桌游", "bubble": "happy"}
 		elif not has_wb and not _last_is_raining and pk == "furniture" and (piid == "furn_diy_workbench" or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "workbench")))):
 			act_spec = {"id": "diy_tinker", "label": "正在工作台琢磨手作", "short": "琢磨手作", "bubble": "lamp"}
 		elif not has_bb and pk == "furniture" and (piid == "furn_bulletin_board" or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "bulletin")))):
@@ -3353,44 +3473,120 @@ func _find_semantic_outdoor_goal(
 				elif aid == "diy_tinker": has_wb = true
 				elif aid == "bulletin_read": has_bb = true
 				elif aid == "music_listen": has_mu = true
+				elif aid == "easel": has_ea = true
+				elif aid == "instrument": has_in = true
+				elif aid == "tabletop": has_tt = true
 				break
 
-	# 3. Real shoreline water-gazing / fish-watching (strictly adjacent to actual RIVER / POND / SEA!)
-	for _wi in range(16):
+	# 2b. Live outdoor butterflies/beetles observation & gentle stalking (for 捕虫 / 好奇 residents!)
+	if not _last_is_raining and _bound_bugs != null and _bound_bugs.get("active_bugs") is Dictionary:
+		var abugs: Dictionary = _bound_bugs.get("active_bugs") as Dictionary
+		var bug_added := false
+		for bv in abugs.values():
+			if bug_added or not (bv is Dictionary):
+				break
+			var bd := bv as Dictionary
+			if bool(bd.get("is_swarm", false)) or String(bd.get("ai_state", "")) in ["chasing", "wasp_alert", "wasp_chasing"]:
+				continue
+			if not bd.has("world_pos"):
+				continue
+			var bp: Vector3 = bd["world_pos"] as Vector3
+			var bd_m := Vector2(bp.x - actor_pos.x, bp.z - actor_pos.z).length()
+			if bd_m < 1.6 or bd_m > max_dist_m:
+				continue
+			var bc := IsleTileMapScript.world_to_cell(bp.x, bp.z)
+			for boff in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1)]:
+				var b_adj: Vector2i = bc + boff
+				if b_adj != acell and nav.is_walkable(b_adj.x, b_adj.y) and tile_map.get_height(b_adj.x, b_adj.y) == tile_map.get_height(bc.x, bc.y):
+					pool.append({
+						"cell": b_adj,
+						"face_pos": bp,
+						"activity": {"id": "bug_watch", "label": "正在凑近观察昆虫", "short": "观察昆虫", "bubble": "sparkle"},
+					})
+					bug_added = true
+					break
+
+	# 3. Real shoreline water-gazing / sea-watching / scenic photo spot (strictly adjacent to actual RIVER / POND / SEA!)
+	var state_sem: Variant = Quirks.settings(_last_villagers, cid)
+	var likes_sea := Quirks.enjoys(state_sem, "sea_shore")
+	var likes_photo := Quirks.enjoys(state_sem, "photo_spot")
+	var added_sea := false
+	var added_water := false
+	for _wi in range(20):
 		var wx := clampi(acell.x + int(rng.randi_range(-max_cells, max_cells)), 8, IsleTileMapScript.WIDTH - 9)
 		var wz := clampi(acell.y + int(rng.randi_range(-max_cells, max_cells)), 8, IsleTileMapScript.HEIGHT - 9)
 		if Vector2i(wx, wz) == acell or not nav.is_walkable(wx, wz):
 			continue
 		var water_nb := Vector2i(-1, -1)
+		var water_g := -1
 		for wdir: Vector2i in [Vector2i.DOWN, Vector2i.UP, Vector2i.LEFT, Vector2i.RIGHT]:
 			var nb: Vector2i = Vector2i(wx, wz) + wdir
-			if tile_map.in_bounds(nb.x, nb.y) and tile_map.get_ground(nb.x, nb.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.SEA]:
-				water_nb = nb
-				break
+			if tile_map.in_bounds(nb.x, nb.y):
+				var g_nb := tile_map.get_ground(nb.x, nb.y)
+				if g_nb in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.SEA]:
+					water_nb = nb
+					water_g = g_nb
+					break
 		if water_nb.x >= 0:
-			var w_act: Dictionary = ACTIVITIES[1] if (int(rng.randi_range(0, 1)) == 0 and not _last_is_raining) else ACTIVITIES[5]
-			pool.append({
-				"cell": Vector2i(wx, wz),
-				"face_pos": tile_map.cell_center_world(water_nb.x, water_nb.y),
-				"activity": w_act,
-			})
-			break
+			if water_g == IsleTileMapScript.Ground.SEA and likes_sea and not added_sea:
+				pool.append({
+					"cell": Vector2i(wx, wz),
+					"face_pos": tile_map.cell_center_world(water_nb.x, water_nb.y),
+					"activity": {"id": "sea_shore", "label": "正在海边看浪花", "short": "海边看浪", "bubble": "fish"},
+				})
+				added_sea = true
+			elif not added_water:
+				var w_act: Dictionary
+				if likes_photo and not _last_is_raining:
+					w_act = {"id": "photo_spot", "label": "正在水岸边取景赏景", "short": "水岸赏景", "bubble": "sparkle"}
+				else:
+					w_act = ACTIVITIES[1] if (int(rng.randi_range(0, 1)) == 0 and not _last_is_raining) else ACTIVITIES[5]
+				pool.append({
+					"cell": Vector2i(wx, wz),
+					"face_pos": tile_map.cell_center_world(water_nb.x, water_nb.y),
+					"activity": w_act,
+				})
+				added_water = true
+			if added_water and (not likes_sea or added_sea):
+				break
 
 	if pool.is_empty():
 		return {}
-	var start_i := int(rng.randi_range(0, pool.size() - 1))
-	var state: Variant = Quirks.settings(_last_villagers, cid)
-	if state != null and rng.randf() < 0.78:
-		for off in pool.size():
-			var idx := (start_i + off) % pool.size()
-			if Quirks.enjoys(state, pool[idx].activity.id) and pool[idx].activity.id != last_activity:
-				start_i = idx
-				break
-	var max_dist_sq := max_dist_m * max_dist_m
-	for off in pool.size():
-		var cand := pool[(start_i + off) % pool.size()]
-		if cand.activity.id == last_activity and last_activity != "water_garden":
+	# Weighted preference scoring: hobby enjoyment + current-period learned habits + 好奇 curiosity bonus + variety decay!
+	var cur_mult := Quirks.curiosity_weight_mult(state_sem)
+	var rec_acts: Array = _recent_outdoor_acts.get(cid, []) as Array
+	var scored: Array[Dictionary] = []
+	for idx in range(pool.size()):
+		var cand := pool[idx]
+		var aid_s := String((cand["activity"] as Dictionary).get("id", ""))
+		if aid_s == last_activity and last_activity != "water_garden":
 			continue
+		var w_sc := 1.0
+		if Quirks.enjoys(state_sem, aid_s):
+			w_sc += 4.5
+		if aid_s in ["bug_watch", "bulletin_read", "fish_bank", "photo_spot", "easel", "tabletop"]:
+			w_sc *= cur_mult
+		var hab_id := ""
+		match aid_s:
+			"bug_watch": hab_id = "bug_watch"
+			"water_garden": hab_id = "garden"
+			"diy_tinker": hab_id = "craft"
+			"easel": hab_id = "paint"
+			"instrument", "music_listen": hab_id = "music"
+			"tabletop": hab_id = "tabletop"
+			"fish_bank", "sea_shore", "photo_spot", "gaze_sky": hab_id = "stroll_shore"
+		if not hab_id.is_empty() and Quirks.has_habit_for_hour(state_sem, clock_hour, hab_id):
+			w_sc += 3.5
+		if rec_acts.has(aid_s):
+			w_sc *= 0.45
+		scored.append({"cand": cand, "score": w_sc + rng.randf_range(0.0, 1.8)})
+	if scored.is_empty():
+		for cand_fb in pool:
+			scored.append({"cand": cand_fb, "score": rng.randf_range(0.0, 1.0)})
+	scored.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
+	var max_dist_sq := max_dist_m * max_dist_m
+	for sc_item in scored:
+		var cand := sc_item["cand"] as Dictionary
 		var c_cell := cand["cell"] as Vector2i
 		if not nav.are_cells_connected(acell, c_cell):
 			continue
@@ -3400,5 +3596,12 @@ func _find_semantic_outdoor_goal(
 		var pr := nav.find_path_world(actor_pos, sw, false, false)
 		if bool(pr.get("ok", false)):
 			cand["path_wps"] = pr.get("waypoints", [])
+			var chosen_aid := String((cand["activity"] as Dictionary).get("id", ""))
+			if not chosen_aid.is_empty():
+				var hist: Array = (_recent_outdoor_acts.get(cid, []) as Array).duplicate()
+				hist.append(chosen_aid)
+				while hist.size() > 2:
+					hist.remove_at(0)
+				_recent_outdoor_acts[cid] = hist
 			return cand
 	return {}

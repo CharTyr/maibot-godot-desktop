@@ -1184,6 +1184,48 @@ static func _is_protected_item_entry(entry: Dictionary) -> bool:
 	return false
 
 
+static func _build_materials_script() -> Script:
+	return load("res://scripts/isle/activities/isle_build_materials.gd") as Script
+
+
+static func is_consumable_material_entry(entry: Dictionary, item_id: String) -> bool:
+	## Shared deductible-material gate: reuses `IsleBuildMaterials` eligibility (locked / harbor_gift /
+	## `sell_price_override == 0`) and additionally blocks Harbor peer gifts, commerce replicas and
+	## protected/keepsake/gifted stacks, so 0 G gifts can never fund a renovation.
+	if entry.is_empty() or String(entry.get("id", "")) != item_id:
+		return false
+	if not bool(_build_materials_script().call("_usable", entry, item_id)):
+		return false
+	if _is_protected_item_entry(entry):
+		return false
+	var meta: Dictionary = entry.get("meta", {}) as Dictionary if (entry.get("meta") is Dictionary) else {}
+	if not String(meta.get("gift_from_fp", "")).strip_edges().is_empty():
+		return false
+	if bool(meta.get("commerce_replica", false)):
+		return false
+	return true
+
+
+static func count_consumable_materials(pockets: IslePocketsScript, home: Variant, item_id: String, allow_home_sources: bool = true) -> int:
+	var total := 0
+	if pockets != null:
+		for i in range(pockets.slots.size()):
+			if i == pockets.equipped_slot:
+				continue
+			var sd := pockets.slots[i] as Dictionary
+			if is_consumable_material_entry(sd, item_id):
+				total += maxi(1, int(sd.get("qty", 1)))
+	if allow_home_sources and home != null:
+		var home_list: Array = (home as Array) if (home is Array) else [home]
+		for h_el in home_list:
+			if h_el == null or not (h_el.get("storage_items") is Array):
+				continue
+			for st_v in (h_el.get("storage_items") as Array):
+				if st_v is Dictionary and is_consumable_material_entry(st_v as Dictionary, item_id):
+					total += maxi(1, int((st_v as Dictionary).get("qty", 1)))
+	return total
+
+
 func deposit_materials(
 	actor: String,
 	item_id: String,
@@ -1240,9 +1282,7 @@ func deposit_materials(
 			if i == pockets.equipped_slot:
 				continue
 			var sd := pockets.slots[i] as Dictionary
-			if sd.is_empty() or String(sd.get("id", "")) != item_id:
-				continue
-			if _is_protected_item_entry(sd):
+			if not is_consumable_material_entry(sd, item_id):
 				continue
 			var sq := maxi(1, int(sd.get("qty", 1)))
 			var take_p := mini(want - pulled, sq)
@@ -1263,7 +1303,7 @@ func deposit_materials(
 			var pulled_this_home := 0
 			while si < st_items.size() and pulled < want:
 				var st := st_items[si] as Dictionary
-				if String(st.get("id", "")) != item_id or _is_protected_item_entry(st) or bool(st.get("locked", false)):
+				if not is_consumable_material_entry(st, item_id):
 					si += 1
 					continue
 				var sq := maxi(1, int(st.get("qty", 1)))

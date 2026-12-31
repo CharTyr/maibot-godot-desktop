@@ -2,8 +2,8 @@
 
 > 上一会话：[网页端全链路性能优化](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0854e8cd-25db-4f38-b66a-e0aa9701f706)（已并入原启动线 [Windows 网页端千禧终端卡死](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/9c776494-4bcc-4925-ba5c-724e806fe9e7)）  
 > 总控线程：[MaiValley 总控](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0b6a5036-e449-45c9-833b-809f311e4beb)（`0b6a5036-e449-45c9-833b-809f311e4beb`）  
-> 本轮会话：[网页端全链路性能优化（续 3）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:6d6d46354885022ac0169d4b857028299b45a82008b6eda832ec3e2ea21a0c9e)
-> 本轮从 `024319eb` 开始，`main` 最新代码 `7ce18f4c` 已通过总控复审和官方 Web 导出对照，已本地提交，未推送。
+> 本轮会话：[网页端全链路性能优化（续 4）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:58a84fc145b93aaa676e5775eeaddae2efd70728ef56c222b9fc79314a34a33b)
+> 从 `954cdec3` 开始，最新代码 `71efb18a` 已在本地 `main` 提交并通过总控代码复审，未推送。冷启动标题页的 Renderer RSS 降低约 81–85 MiB。下一步先看第 3.4 节的分配器数据和第 4 节的内核编译峰值。
 
 ---
 
@@ -59,11 +59,19 @@
    - `godot/tools/isle_staged_startup_check.gd` 用实例 ID 检查真实切档后的程序复用与地形材质隔离，避免测试持有旧资源干扰释放。
    - `tools/benchmark_web.py` 的 `title_timing()` 和 `tools/test_benchmark_web.py` 分测标题及回车至首帧的 `LINK_STATUS` 查询次数、累计等待和单次最长等待。
 
+10. **`71efb18a` — 减少 Web 启动内存占用，单次消费 WASM 并复用下载的 PCK 缓冲**
+    - `tools/build_web_pages.py` 的 `_patch_exported_index_js()` 调用 `_patch_boot_buffers()`。Godot 启用 `unloadAfterInit` 时直接消费 WASM 响应流，保留 MIME 修正。复用引擎响应时仍克隆。
+    - 仅当导出大小和响应长度相符时，将 `index.pck` 流式读入定长缓冲，逐块更新进度并校验最终长度。只允许下载器持有的资源包把缓冲交给 MEMFS。用户传入的缓冲、拖放、公共文件复制和 IDBFS 保持原行为。未知模板保留原有加载路径。
+    - `tools/test_web_pages_chunk_cache.py` 新增 `test_boot_buffers_are_single_use_only_for_owned_downloads`，覆盖流复用、分块拼接、缓冲归属、超长、截断、断流和回退。
+
 ### 2.2 证据与复现脚本归档
 
-- 本轮本机归档 `renders/web-perf-handoff-20261231/slot/` 由 Git 忽略。先看 `results.json`。Chrome 对照为 `cap.txt` 与 `cap-reuse2.txt`，Edge 为 `EdgeA.txt` 与 `EdgeB.txt`。Chrome 捕获在 `base/gl.json.gz` 和 `reuse2/gl.json.gz`，复核时按原目录解压到临时目录，令环境变量 `D` 指向临时目录，运行 `python3 diff.py base reuse2`。`A.txt`、`A4.txt` 是拆分实验基线，`B.txt`、`B4.txt` 是已放弃的原型。验证见 `contracts.log`、`run.log` 和 `unit.log`。
+- 本轮 [内存实测目录](renders/web-perf-handoff-20261231/mem/) 和 [开源及引擎调研](renders/web-perf-handoff-20261231/oss-research.md) 在本机，均由 Git 忽略。调研中的模板裁剪、代码缓存和堆增长策略仍是候选。首选第 3.4 节列出的同包数据，文件名对应目录内同名 `.txt` 的首行 JSON。独立冷导出有 102 个导入场景的字节不同，`CF1` 和 `CF2` 不计入对照。
+- `mem/benchmark-manifest.json` 记录共用的原始包。`bench`、`read.py`、`probe.py`、`heap.js` 和 `A2nogc.json/.log` 等可复查启动及分配器采样。`build-final.log`、`unit.log`、`contracts.log` 和各 `*_check.log` 保存验证记录。临时目录 `/tmp/mv-mem.LNngtY` 中 `base/web-dist` 与 `same/web-dist` 仅 `index.js` 不同。重建时用同一个官方导出，保留其清单、分片和 HTML，只替换经新构建流程处理的同版本引擎脚本。
 
-- `renders/web-perf-handoff-20261231/chain/`：保存本轮全部实测 JSON/日志（`smoke.txt`、`profile.txt`、`profile2.txt`、`move1.txt`、`move2.txt`、`bootC.txt`、`bootE.txt`、`bootC4.txt`、`orderC.txt`、`budgetC.txt`、`traceA.log`、`traceAudio.log`、`pcm.log`、`ab.log`、`contracts.log`、`rail-isle_resident_rail_check.log`、`rail-midi_sequencer_check.log`、`rail-isle_staged_startup_check.log`）、辅助脚本（`report.py`、`startup.py`、`checkpcm.py`、`instrument.py`、`ab.gd`、`audio_ab`、`build`、`title`、`go`、`trace`、`check`）及 `pending.patch`。
+- 上轮本机归档 `renders/web-perf-handoff-20261231/slot/` 由 Git 忽略。先看 `results.json`。Chrome 对照为 `cap.txt` 与 `cap-reuse2.txt`，Edge 为 `EdgeA.txt` 与 `EdgeB.txt`。Chrome 捕获在 `base/gl.json.gz` 和 `reuse2/gl.json.gz`，复核时按原目录解压到临时目录，令环境变量 `D` 指向临时目录，运行 `python3 diff.py base reuse2`。`A.txt`、`A4.txt` 是拆分实验基线，`B.txt`、`B4.txt` 是已放弃的原型。验证见 `contracts.log`、`run.log` 和 `unit.log`。
+
+- `renders/web-perf-handoff-20261231/chain/`：保存前序实测 JSON/日志（`smoke.txt`、`profile.txt`、`profile2.txt`、`move1.txt`、`move2.txt`、`bootC.txt`、`bootE.txt`、`bootC4.txt`、`orderC.txt`、`budgetC.txt`、`traceA.log`、`traceAudio.log`、`pcm.log`、`ab.log`、`contracts.log`、`rail-isle_resident_rail_check.log`、`rail-midi_sequencer_check.log`、`rail-isle_staged_startup_check.log`）、辅助脚本（`report.py`、`startup.py`、`checkpcm.py`、`instrument.py`、`ab.gd`、`audio_ab`、`build`、`title`、`go`、`trace`、`check`）及 `pending.patch`。
 - `renders/web-perf-handoff-20261231/startup/`：已并入本线的 Windows 启动线交接单 `README.md`、旧探针 `probes/` 及已证伪的 `loader-order-250ms.patch`。
 - 本机当前临时环境（位于 `/tmp`，系统重启后会清空）：`/tmp/mv-chain.ASLebI/py/bin/python`（含 Playwright + Pillow）、`/tmp/mv-chain.ASLebI/edge/MicrosoftEdge-159.0.4402.72.pkg`。
 
@@ -73,7 +81,7 @@
 
 ### 3.1 契约门禁与原生无头/实机回归（`8c24f35c` 全部通过）
 
-- `python3 tools/lint_valley_contracts.py --with-godot`：**PASS** — `VALLEY_CONTRACTS_PASS checks=7 errors=0`（M1/M2/M4/M5/M6/M7/M8 全绿）。
+- `python3 tools/lint_valley_contracts.py --with-godot` 通过 7/7，错误数为 0。
 - `/tmp/mv-chain.ASLebI/py/bin/python -m unittest tools/test_benchmark_web.py`：**PASS** — `Ran 16 tests ... OK`（需带 Pillow 的 Python 环境）。
 - 18 套针对性 Godot 无头回归（`6a7ab480` 全过，共计 2,369+ 断言 0 失败，并在 `8c24f35c` 复跑 9 套直接关联回归 1,044 断言全绿）：含 `character_maker_check`、`isle_voxel_wardrobe_check`、`isle_critter_pixel_clean_check`、`isle_desktop_pet_mode_check`、`isle_flora_and_save_cache_check`、`isle_tree_grounding_check`、`isle_boundary_streaming_check`、`isle_lake_horizon_culling_check`、`isle_m7_genetics_farm_check`、`isle_mv03_camera_follow_check`、`isle_resident_rail_check`（86/86）、`isle_web_runtime_check`、`isle_boot_warmup_check`、`isle_pickup_interaction_anim_check`、`mc_skin_import_check`、`isle_staged_startup_check`（串行 43/43）、`isle_hud_phone_dblclick_r34_check`（85/85）、`isle_perf_smoke_check`、`isle_tabletop_ui_and_harbor_check`（124/124）、`midi_sequencer_check`（28/28）。
 - **角色图集合批真实渲染逐像素对比**（`gl_compatibility`）：默认麦麦、全裙配饰、换装刷新 3 组画面 **99.988% 逐像素一致**（16,384 像素中仅 2 个边角绘制序差异），树后剪影正常。
@@ -115,15 +123,44 @@
 - Chrome 逐项比较实际链接的顶点、片元 GLSL 源码、属性绑定与变换反馈参数。标题、入档首帧、户外三个阶段的去重集合完全相同，分别为 84、154、182 种。累计链接次数分别为 84 → 84、171 → 154、205 → 188。入档首帧前的 17 次重复链接降至 0。该对照覆盖程序集合，未做逐像素对照。
 - `python3 tools/lint_valley_contracts.py --with-godot` 通过 7/7，`/tmp/mv-chain.ASLebI/py/bin/python -m unittest tools/test_benchmark_web.py` 通过 16/16。隔离用户目录串行执行 Godot 无头检查 `isle_staged_startup_check`（46 项）、`isle_boot_warmup_check`（32 项）、`isle_web_runtime_check`（120 项）、`isle_weather_tide_culinary_check`（85 项）、`isle_lake_horizon_culling_check` 和 `isle_title_screen_check`（379 项），全部通过，零 `SCRIPT ERROR`。
 
+### 3.4 启动缓冲与分配器实测（`954cdec3` → `71efb18a`）
+
+官方 Godot 4.7.2 release Web，M4 Mac、ANGLE Metal、1320×828、DPR 1，模拟网络 50 Mbps / 40 ms。各组 PCK 和 WASM 内容哈希相同。下表为默认千禧终端开场，CPU 1×。每个新浏览器配置内先冷启动再二访，二访标题停稳后按回车。斜线分隔冷启动和二访。RSS 单位为 MiB，耗时单位为 ms。GPU 进程 RSS 与显存用量分开看。
+
+| 浏览器与样本 | 版本 | Renderer RSS | GPU 进程 RSS | 标题停稳 | 最长主线程任务 | 二访回车到首帧 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Chrome 159 CA | 基线 | 1163.8 / 1086.5 | 211.6 / 217.8 | 15805 / 10465 | 1055 / 1055 | 1476 |
+| Chrome 159 CS1 | 优化后 | 1078.5 / 1016.4 | 205.9 / 218.9 | 16008 / 10579 | 1075 / 1074 | 1506 |
+| Chrome 159 CS2 | 优化后 | 1079.0 / 1001.9 | 210.1 / 222.1 | 15957 / 10659 | 1074 / 1084 | 1523 |
+| Chrome 159 CA2 | 基线 | 1162.1 / 1075.2 | 207.7 / 220.3 | 15957 / 10562 | 1072 / 1071 | 1500 |
+| Edge 159 EA | 基线 | 1160.6 / 1076.2 | 192.9 / 207.8 | 16226 / 10800 | 1101 / 1107 | 1588 |
+| Edge 159 ES | 优化后 | 1080.1 / 1017.9 | 192.0 / 203.8 | 16207 / 11106 | 1108 / 1135 | 1622 |
+
+Chrome 两次配对冷启动分别少 85.3、83.1 MiB，二访少 70.1、73.3 MiB。Edge 冷启动少 80.5 MiB，二访少 58.3 MiB。标题和回车入档没有稳定提速，Edge 二访标题多用 306 ms。每组堆容量均为 494.75 MiB。
+
+**Chrome 159 户外**。启动后从入住开始模拟 CPU 4× 限速，固定种子 `20261223`、北半球和 UTC 秒 `1798257600`。下表各列均按 `CAplay`（基线）/ `CSplay`（优化后）/ `CAplay2`（基线复测）排列。帧率统计 WebGL 主画布提交，户外记录 GPU 进程 CPU，未采集其 RSS。
+
+| 场景 | Renderer RSS（MiB） | FPS | 1% Low（FPS） | p95（ms） | p99（ms） | 最慢帧（ms） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 静止 | 1177.5 / 1108.9 / 1194.6 | 57.65 / 57.75 / 57.68 | 11.52 / 11.49 / 11.89 | 20.2 / 20.3 / 19.8 | 22.8 / 24.4 / 22.1 | 150.8 / 149.7 / 146.1 |
+| 平移 | 1188.0 / 1120.4 / 1205.8 | 54.2 / 55.72 / 58.66 | 14.95 / 17.07 / 18.3 | 22.6 / 21.5 / 20.6 | 32.7 / 27.6 / 27.3 | 98 / 99.8 / 91.3 |
+| 重走 | 1163.3 / 958.8 / 1180.5 | 59.92 / 58.39 / 60.01 | 43.59 / 39.37 / 40.72 | 19.6 / 20.1 / 19.2 | 21.7 / 23.3 / 22.6 | 26.0 / 30.5 / 28.9 |
+| 缩放 | 1164.8 / 960.4 / 1181.8 | 60.14 / 60.13 / 60.13 | 36.7 / 38.99 / 36.9 | 19.8 / 19.6 / 19.1 | 25.8 / 24.1 / 26.7 | 28.7 / 27.2 / 27.5 |
+| 持续移镜 60 秒 | 1201.1 / 1000.8 / 1222.3 | 57.05 / 59.8 / 59.94 | 31.94 / 37.61 / 41.41 | 20.6 / 19.4 / 19.2 | 23.6 / 21.1 / 21.1 | 175.7 / 102.8 / 44.8 |
+
+- 静止时少 68.6–85.7 MiB，三次均约 519 次绘制/帧。优化样本在重走时出现明显内存回落，60 秒移镜结束少 200.3–221.5 MiB。优化版只有一次户外样本，回落时机及长期收益需复测。同期 Renderer CPU 为 101.80 / 97.66 / 96.99%，GPU 进程 CPU 为 15.96 / 13.21 / 12.91%，每帧约 527 / 520 / 528 次绘制。入住最长阻塞 959 / 1032 / 981 ms。未确认稳定帧率或 CPU 收益。
+- **WASM 堆**。独立探针 `A2nogc` 在标题停稳后约 1.5 秒遍历单线程 wasm32 的 dlmalloc 块链。494.75 MiB 线性内存容量中，在用块合计约 97.1 MiB，空闲块约 340.5 MiB。块大小含分配器开销，空闲块可供后续分配复用。容量、分配器统计与进程 RSS 是不同口径。最后一次大幅扩容发生在 `leaves_loaded → kernel_loaded`，容量由 238.50 增到 494.75 MiB，标题停稳时保持不变。现有采样不能把全部空闲块归因于这一阶段。
+- **回归**。隔离快照执行 `python3 tools/lint_valley_contracts.py --with-godot` 通过 7/7。`node tools/web_shell_check.cjs` 通过，`python3 -m unittest tools/test_web_pages_chunk_cache.py tools/test_benchmark_web.py` 通过 33/33，总控复审后复跑同样通过。Godot 串行检查 `isle_staged_startup_check` 46、`isle_boot_warmup_check` 32、`isle_web_runtime_check` 120、`isle_title_screen_check` 379 项全部通过，无 `SCRIPT ERROR`。总控另行核查 `check.py` 的实际挂载字节、进度、开场点击和截图对比，结果以总控记录为准。
+
 ---
 
 ## 4. 未完成事项与下一步第一条指令
 
-**先从 `7ce18f4c` 的游戏代码建立可重复的内存分阶段基线。** 核对当前 HEAD，读 `slot/results.json`，按实际收益决定后续方向。用户优先追求大幅降低内存、加快加载渲染和降低长挂负载，保留第 5 节的无损约束。
+**先核对当前 HEAD 与总控的 `check.py` 核验结果，再以 `71efb18a` 为基线，定位内核编译瞬间的实际分配峰值。**
 
-1. **内存与长挂**。在隔离副本运行 `python3 tools/build_web_pages.py --official-template-only --godot-bin /Applications/Godot.app/Contents/MacOS/Godot`。用带 Playwright、Pillow 的 Python 执行 `tools/benchmark_web.py --runs 1 --title-only` 和 `tools/benchmark_web.py --runs 1 --profile --minute --seed 20261223 --play-cpu-rate 4`，均加 `--chromium "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`。补充分阶段采样，分开记录下载解压、脚本编译、标题、入档、户外、反复切场和挂机后的 Renderer/GPU 进程 RSS、WASM 堆容量与实际分配、JS 和纹理资源。查清标题约 1080 MiB 和前序户外约 1.2 GiB 的常驻开销，重点检查峰值回落、重复分配和旧场景引用。不能把进程 RSS 减去堆容量当成可回收内存。
-2. **加载与入档**。在 `024319eb` 的 Chrome 全程 4× 模拟下，冷暖启动最长任务为 4204 / 4249 ms，集中于 `leaves_loaded → kernel_loaded`。原生探针在该阶段未观察到额外具名脚本进入缓存。先定位解析、类型分析和编译各自耗时。新版本回车到存档就绪约 0.71–0.74 秒，之后到首帧仍需 764 / 870 ms。基线插桩曾测得场景对象挂载约 268 ms、入住弹窗首次构建约 198 ms。继续分测世界重建、首次绘制和浏览器同步，复查 Windows Edge / Chrome 实机。
-3. **渲染与跨场景**。Chrome 户外仍有 6 次程序重复链接。按绘制阶段区分地形、水面、阴影、角色和后处理，结合第 3.2 节的 CPU 热点测定成本。本轮入档捕获走随机新档，户外对照需另用相同种子、时钟、镜头和居民配置。补测进出建筑、反复开关菜单、自动保存及多居民长挂，检查首次交互、帧耗时分位数、内存曲线和画面等价。
+1. 阅读 `renders/web-perf-handoff-20261231/mem/A2nogc.log` 和对应 JSON，对齐 `leaves_loaded`、各次 `memory.grow`、`kernel_loaded`、标题停稳和入档。先验证分配器结构与块链终点，再分测解析、类型分析、编译期间的在用块、空闲块、最大连续空闲块及 Renderer RSS，区分峰值和碎片。诊断插桩与计时对照分开跑。
+2. 优先消除实际峰值来源。用同一官方 Web 导出复验冷暖标题、入档、首次操作和固定种子户外。保留可见进度及不可点击跳过的开场。若研究自定义模板，单列模板和引擎差异，先查 `oss-research.md` 与第 5 节。
+3. 复测多轮长挂、切档、进出室内与菜单、自动保存及多居民，补齐各阶段 GPU 进程 RSS 和 Windows 集显实机结果。重点判断移镜内存回落能否重复，以及二访和入住阻塞是否稳定变化。
 
 ---
 
@@ -149,6 +186,8 @@
    - Mac Chrome 传 `--use-angle=gl` 会静默回退到 SwiftShader，切勿误当硬件 GL 后端。
 
 4. **31,803 行内核多层继承拆分已证伪**。隔离原型将内核和场景物件脚本分层继承，按依赖分帧加载。Chrome 1× 冷 / 暖最长停顿 1056 / 1045 → 747 / 752 ms，但开场停稳 15878 / 10319 → 20203 / 14803 ms，多等 4325 / 4484 ms。4× 冷 / 暖停稳也从 39591 / 34552 增至 57547 / 56381 ms。原型未合入，不要以缩短单次停顿为由重复该方案。
+
+5. **保留 WASM 流式编译**。同一隔离原型只切换编译方式（`mem/CB.txt` 流式 → `mem/Carray.txt` 整包），Chrome 冷 / 暖标题 Renderer RSS 从 1086.2 / 1041.3 增至 1124.6 / 1069.8 MiB，标题停稳从 15919 / 10486 增至 15939 / 10564 ms。整包方案未合入。去掉未消费的克隆也不会自动恢复 V8 原生代码缓存，壳层和 Godot 仍会构造新的 Response。
 
 ### 5.3 会话交接与多 Agent 硬守则（`pirten/gpt-6.3-astra` 必守）
 

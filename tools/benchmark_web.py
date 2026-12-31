@@ -5,7 +5,8 @@ Build with build_web_pages.py first. Requires Playwright, Chromium and Pillow.
 Cold and warm loads use the same empty selector. By default, check in on the
 warm page. For repeatable routes, --seed 20261223 starts a third page directly
 at check-in with fixed Godot user arguments. All pages use a disposable profile.
---startup-only ends after these loads. --title-only measures the unmodified default launch instead.
+--startup-only ends after these loads. --title-only times the default launch through the
+settled title on both visits and presses Enter on the second visit to verify a real slot opens.
 --profile adds renderer/GPU-process CPU time, renderer RSS and WebGL work counters.
 --check-pan inspects Chrome composited images in a separate run from frame timing.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
@@ -334,6 +335,46 @@ def outdoors(page, direct, minute=False, inspect_pan=False, profile=False, idle_
     return result
 
 
+def title_timing(page, enter):
+    page.wait_for_function("""() => {
+        if (mvBench.contextLost) throw Error('WebGL context lost');
+        return ['preview_ready','title_settled'].every(k => performance.getEntriesByName('mv:' + k).length);
+    }""", timeout=240000)
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
+    memory = ProcessProbe(page)
+    try:
+        pids = memory.snapshot()
+        rss = {"renderer_rss_mib": rss_mib(memory.pid),
+               "gpu_process_rss_mib": sum(rss_mib(p) for p in pids if p != memory.pid)}
+    finally:
+        memory.cdp.detach()
+    if enter:
+        page.evaluate("() => { performance.mark('mv:enter'); }")
+        page.keyboard.press("Enter")
+        page.wait_for_function("performance.getEntriesByName('mv:slot_ready').length > 0", timeout=120000)
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
+    data = page.evaluate("""() => ({
+        marks: Object.fromEntries(performance.getEntriesByType('mark').filter(e => e.name.startsWith('mv:'))
+            .map(e => [e.name.slice(3), Math.round(e.startTime)])), tasks: mvBench.tasks,
+        links: mvBench.linkWait, lost: mvBench.contextLost, wasm: window._mvEngine.rtenv.HEAPU8?.byteLength
+    })""")
+    if data["lost"]:
+        raise RuntimeError("WebGL context lost")
+    marks = data["marks"]
+    end = marks.get("enter", float("inf"))
+    tasks = sorted((t for t in data["tasks"] if t[0] < end), key=lambda t: -t[1])
+    links = [ms for t, ms in data["links"] if t < end]
+    result = {**rss, "marks_ms": marks, "longest_tasks_ms": tasks[:10],
+              "link_status_ms": round(sum(links), 1), "max_link_status_ms": round(max(links, default=0), 1),
+              "max_task_ms": max((dt for _, dt in tasks), default=0)}
+    if data.get("wasm"):
+        result["wasm_capacity_mib"] = data["wasm"] / 1048576
+    if enter:
+        result["enter_to_slot_ms"] = marks["slot_ready"] - marks["enter"]
+        result["enter_max_task_ms"] = max((dt for t, dt in data["tasks"] if t >= end), default=0)
+    return result
+
+
 def sample(context, url, args):
     context.add_init_script(path=PROBE)
     errors = []
@@ -349,6 +390,9 @@ def sample(context, url, args):
         page.on("pageerror", lambda error: report_error(str(error)))
         page.on("console", lambda msg: report_error(msg.text[:300]) if msg.type == "error" else None)
         session = context.new_cdp_session(page)
+        if getattr(args, "cpu_rate", 1) > 1:
+            session.send("Emulation.setCPUThrottlingRate", {"rate": args.cpu_rate})
+            row["cpu_rate"] = args.cpu_rate
         session.send("Network.enable")
         session.send("Network.emulateNetworkConditions", {
             "offline": False, "latency": 40, "downloadThroughput": 6250000, "uploadThroughput": 1250000,
@@ -372,6 +416,7 @@ def sample(context, url, args):
         if title:
             if not page.evaluate("performance.getEntriesByName('mv:title_mounted').length > 0"):
                 raise RuntimeError("Default title did not mount")
+            row[phase + "_title"] = title_timing(page, phase == "warm")
         else:
             check_selector(page)
         if display["dpr"] != args.dpr or (phase == "warm" and display != row["display"]):
@@ -381,7 +426,12 @@ def sample(context, url, args):
         if phase == "cold":
             page.close()
 
-    row[row["entry"] + "_rss_mib"] = renderer_rss(page)
+    if title:
+        page.close()
+        if errors:
+            raise RuntimeError(errors)
+        return row
+    row["selector_rss_mib"] = renderer_rss(page)
     direct = args.seed is not None
     if direct:
         # New-slot clicks generate a fresh seed inside Main. Go directly to
@@ -400,7 +450,7 @@ def sample(context, url, args):
         if args.play_cpu_rate > 1:
             throttle = context.new_cdp_session(page)
             throttle.send("Emulation.setCPUThrottlingRate", {"rate": args.play_cpu_rate})
-        row["play_cpu_rate"] = args.play_cpu_rate
+        row["play_cpu_rate"] = max(args.play_cpu_rate, getattr(args, "cpu_rate", 1))
         row.update(outdoors(page, direct, args.minute, args.check_pan,
                             getattr(args, "profile", False), getattr(args, "idle_seconds", 3)))
         row["outdoor_rss_mib"] = renderer_rss(page)
@@ -414,6 +464,7 @@ def main():
     from playwright.sync_api import sync_playwright
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", action="store_true", help="Sample outdoor process and rendering counters")
+    parser.add_argument("--cpu-rate", type=int, default=1, help="Chromium CPU slowdown from navigation onward")
     parser.add_argument("--idle-seconds", type=int, default=3, help="Length of initial outdoor idle sample")
     parser.add_argument("--play-cpu-rate", type=int, default=1,
                         help="Chromium CPU slowdown factor after load, from check-in through outdoor play")
@@ -430,6 +481,8 @@ def main():
     mode.add_argument("--minute", action="store_true", help="Continue the outdoor camera route for 60 seconds")
     mode.add_argument("--check-pan", action="store_true", help="Check composited scenery for reverse motion")
     args = parser.parse_args()
+    if args.cpu_rate < 1 or (args.cpu_rate != 1 and args.play_cpu_rate != 1):
+        parser.error("Use one positive CPU slowdown factor at a time")
     if args.title_only:
         if args.seed is not None:
             parser.error("--title-only uses the default launch without --seed")

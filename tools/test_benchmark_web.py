@@ -71,11 +71,28 @@ class BenchmarkTests(unittest.TestCase):
         context = Mock()
         args = SimpleNamespace(dpr=1, seed=None, startup_only=True, title_only=True)
         with patch.object(bench, "load", return_value=({"ms": 10}, {"dpr": 1})), \
-                patch.object(bench, "check_selector") as check, patch.object(bench, "renderer_rss", return_value=30):
+                patch.object(bench, "check_selector") as check, \
+                patch.object(bench, "title_timing", return_value={"renderer_rss_mib": 30}) as timing:
             row = bench.sample(context, "local", args)
-        self.assertEqual(row["title_rss_mib"], 30)
+        self.assertEqual(row["cold_title"]["renderer_rss_mib"], 30)
+        self.assertEqual([call.args[1] for call in timing.call_args_list], [False, True])
         context.new_page.return_value.add_init_script.assert_not_called()
         check.assert_not_called()
+
+    def test_title_includes_post_mount_block_and_separates_slot_opening(self):
+        page = Mock()
+        page.evaluate.side_effect = [None, None, None, {
+            "marks": {"title_mounted": 500, "preview_ready": 8000, "title_settled": 9300,
+                      "enter": 9350, "slot_ready": 11500},
+            "links": [[1800, 50], [9500, 700]], "lost": False,
+            "tasks": [[0, 120], [3000, 1800], [9400, 2100]]}]
+        with patch.object(bench, "ProcessProbe") as probe, patch.object(bench, "rss_mib", return_value=20):
+            probe.return_value.pid = 2
+            probe.return_value.snapshot.return_value = {2: 0, 3: 0}
+            row = bench.title_timing(page, True)
+        page.keyboard.press.assert_called_once_with("Enter")
+        self.assertEqual((row["max_task_ms"], row["link_status_ms"]), (1800, 50))
+        self.assertEqual((row["enter_to_slot_ms"], row["enter_max_task_ms"]), (2150, 2100))
 
     def test_both_startups_precede_checkin(self):
         events = []

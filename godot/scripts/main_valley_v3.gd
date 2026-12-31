@@ -212,6 +212,10 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		if not _startup_ui.is_title_screen_open() or not _startup_ui.is_processing_input():
 			_report_boot_failure({"reason": "title_input_unavailable"})
 			return
+		if _startup_ui.title_screen.stage == _startup_ui.title_screen.STAGE_SETTLED:
+			_mark_boot_stage("title_settled")
+		else:
+			_startup_ui.title_screen.boot_settled.connect(_mark_boot_stage.bind("title_settled"), CONNECT_ONE_SHOT)
 	else:
 		_startup_ui.open_save_manager_startup(store, focus_slot)
 		_startup_ui.hud.hide()

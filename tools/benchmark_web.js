@@ -1,9 +1,25 @@
 // Installed by benchmark_web.py in the temporary browser profile only.
 (() => {
-    const bench = window.mvBench = {startup: {}, stalls: []};
+    const bench = window.mvBench = {startup: {}, stalls: [], tasks: [], linkWait: [], contextLost: false};
     new PerformanceObserver(list => {
-        for (const task of list.getEntries()) bench.stalls.push(task.duration);
+        for (const task of list.getEntries()) {
+            bench.stalls.push(task.duration);
+            bench.tasks.push([Math.round(task.startTime), Math.round(task.duration)]);
+        }
     }).observe({entryTypes: ['longtask']});
+    document.addEventListener('webglcontextlost', () => { bench.contextLost = true; }, true);
+    if (typeof WebGL2RenderingContext !== 'undefined') {
+        // Measure the synchronous LINK_STATUS query, never force an extra flush or query.
+        const proto = WebGL2RenderingContext.prototype;
+        const get = proto.getProgramParameter;
+        proto.getProgramParameter = function(program, kind) {
+            if (kind !== this.LINK_STATUS) return get.call(this, program, kind);
+            const t = performance.now();
+            const result = get.call(this, program, kind);
+            bench.linkWait.push([Math.round(t), performance.now() - t]);
+            return result;
+        };
+    }
 
     // Keep browser callback timestamps and main-canvas submissions on separate timelines.
     // A draw timestamp is the return of the last draw/blit to the default framebuffer

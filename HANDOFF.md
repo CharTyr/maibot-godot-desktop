@@ -2,7 +2,8 @@
 
 > 上一会话：[网页端全链路性能优化](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0854e8cd-25db-4f38-b66a-e0aa9701f706)（已并入原启动线 [Windows 网页端千禧终端卡死](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/9c776494-4bcc-4925-ba5c-724e806fe9e7)）  
 > 总控线程：[MaiValley 总控](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0b6a5036-e449-45c9-833b-809f311e4beb)（`0b6a5036-e449-45c9-833b-809f311e4beb`）  
-> 分支与基线：`main`，最新代码提交至 `8c24f35c`（已通过总控复审与真实 Web 导出验收，并与 `origin` / `upstream` 同步，工作区干净）
+> 本轮会话：[网页端全链路性能优化（续 3）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:6d6d46354885022ac0169d4b857028299b45a82008b6eda832ec3e2ea21a0c9e)
+> 本轮从 `024319eb` 开始，`main` 最新代码 `7ce18f4c` 已通过总控复审和官方 Web 导出对照，已本地提交，未推送。
 
 ---
 
@@ -52,7 +53,15 @@
    - `godot/scripts/isle/core/isle_kernel.gd`：`_prop_mesh_hit()` 补齐 `MultiMeshInstance3D` 射线-AABB 精确拾取，与 `isle_agent_vision.gd` 对齐。
    - `godot/scripts/isle/world/isle_world_props.gd`：清理地平线构建中被拦截的死调用与重复判空。
 
+9. **`7ce18f4c`** — 复用码头与入档间的水面、旗帜和地标着色程序，分测首帧链接开销
+   - `godot/scripts/isle/world/isle_terrain_chunks.gd` 预载 `WaterShader` 和 `MistShader`。`setup()` 仍为每个世界创建独立材质、水纹状态和地图贴图。
+   - `godot/scripts/isle/world/isle_world_props.gd` 跨场景复用 `_island_flag_shader` 和 `_shared_merged_std_mats` 的受光、无光照两种只读材质。旗帜纹理由各自材质绑定，地标颜色保存在顶点上。
+   - `godot/tools/isle_staged_startup_check.gd` 用实例 ID 检查真实切档后的程序复用与地形材质隔离，避免测试持有旧资源干扰释放。
+   - `tools/benchmark_web.py` 的 `title_timing()` 和 `tools/test_benchmark_web.py` 分测标题及回车至首帧的 `LINK_STATUS` 查询次数、累计等待和单次最长等待。
+
 ### 2.2 证据与复现脚本归档
+
+- 本轮本机归档 `renders/web-perf-handoff-20261231/slot/` 由 Git 忽略。先看 `results.json`。Chrome 对照为 `cap.txt` 与 `cap-reuse2.txt`，Edge 为 `EdgeA.txt` 与 `EdgeB.txt`。Chrome 捕获在 `base/gl.json.gz` 和 `reuse2/gl.json.gz`，复核时按原目录解压到临时目录，令环境变量 `D` 指向临时目录，运行 `python3 diff.py base reuse2`。`A.txt`、`A4.txt` 是拆分实验基线，`B.txt`、`B4.txt` 是已放弃的原型。验证见 `contracts.log`、`run.log` 和 `unit.log`。
 
 - `renders/web-perf-handoff-20261231/chain/`：保存本轮全部实测 JSON/日志（`smoke.txt`、`profile.txt`、`profile2.txt`、`move1.txt`、`move2.txt`、`bootC.txt`、`bootE.txt`、`bootC4.txt`、`orderC.txt`、`budgetC.txt`、`traceA.log`、`traceAudio.log`、`pcm.log`、`ab.log`、`contracts.log`、`rail-isle_resident_rail_check.log`、`rail-midi_sequencer_check.log`、`rail-isle_staged_startup_check.log`）、辅助脚本（`report.py`、`startup.py`、`checkpcm.py`、`instrument.py`、`ab.gd`、`audio_ab`、`build`、`title`、`go`、`trace`、`check`）及 `pending.patch`。
 - `renders/web-perf-handoff-20261231/startup/`：已并入本线的 Windows 启动线交接单 `README.md`、旧探针 `probes/` 及已证伪的 `loader-order-250ms.patch`。
@@ -70,7 +79,7 @@
 - **角色图集合批真实渲染逐像素对比**（`gl_compatibility`）：默认麦麦、全裙配饰、换装刷新 3 组画面 **99.988% 逐像素一致**（16,384 像素中仅 2 个边角绘制序差异），树后剪影正常。
 - 移动等价与微基准（`chain/ab.log`）：`EQUAL cells=33516 moves=15000`（含 808 次脱困纠偏完全一致），原生耗时 ~2.2× 提速，Web 4× 整局无稳定 FPS 收益。
 
-### 3.2 Web 端真实导出实测对比（均在 M4 Mac、ANGLE Metal、Chrome 159、1320×828 DPR 1、50 Mbps / 40 ms 下测得；未接 Windows 实机）
+### 3.2 前序 Web 导出实测对比（M4 Mac、ANGLE Metal、Chrome / Edge 159、1320×828 DPR 1、50 Mbps / 40 ms 下测得；未接 Windows 实机）
 
 1. **户外 4× CPU 限速运行期对比（旧基线 `a36525cc` -> 最新 `6a7ab480`）**：
    - **每帧 WebGL draw calls**：`idle` `645 -> 516`（**-20.0%**）；`pan` `631 -> 513`（**-18.6%**）；`replay` `637 -> 520`（**-18.4%**）；`zoom` `504 -> 427`（**-15.3%**）。
@@ -87,23 +96,34 @@
    - 音色逐字节校验（`pcm.log`）：`35/35` 组全部 `equal=true`（总计 `2,676,132` 字节），总耗时从 `2,292.6 ms` 降至 `194.4 ms`（约 **11.8×** 提速）。
    - 其余已定位运行时热点（`traceAudio.log`）：`isle_kernel._process`（1,182 次共 `4,454.8 ms`，max `324.8 ms`）、`isle_session.commit_op`（7 次共 `660.4 ms`，max `415.5 ms`）、`isle_kernel._sync_main_island_npcs`（2 次共 `341.3 ms`，max `289.2 ms`）、`isle_onboarding_ui._draw`（5 次共 `265.3 ms`，max `252.7 ms`）、`valley_character_registry.register_runtime_recipe`（8 次共 `204.1 ms`）、`isle_closet.bake_live_player_record`（7 次共 `169.0 ms`）、`isle_personal_life.tick`（13 次共 `146.8 ms`，max `94.8 ms`）。
 
-### 3.3 当前仍存在的待验证项与缺口
+### 3.3 入档首帧验收（`024319eb` → `7ce18f4c`）
 
-1. 尚无 Windows 实机（Edge / Chrome 低配集显）实测数据。
-2. 尚未复测优化后在 Mac Edge 1× 与 Chrome 全程 4× 限速下的冷/暖启动及 `--minute` 60 秒长挂内存与帧率趋势。
+官方 Godot 4.7.2 release Web，M4 Mac、ANGLE Metal、1320×828、DPR 1、50 Mbps / 40 ms、CPU 1×。Chrome 159 和 Edge 159 各一组前后对照，默认千禧终端冷启动、同一临时配置二访，标题停稳后按回车新建家园。耗时单位为毫秒。
+
+| 指标 | Chrome 前 → 后 | Edge 前 → 后 |
+| --- | ---: | ---: |
+| 冷启动 / 二访标题停稳 | 15886 / 10538 → 16061 / 10696 | 16406 / 10807 → 16262 / 11041 |
+| 冷启动链接累计等待 | 248.7 → 248.9 | 337.3 → 264.5 |
+| 回车到存档就绪 | 710 → 711 | 725 → 735 |
+| 回车到首帧绘制完成 | 1694 → 1475 | 1826 → 1605 |
+| 入档最长主线程任务 | 1674 → 1457 | 1805 → 1583 |
+| 入档链接状态查询次数 | 87 → 70 | 87 → 70 |
+| 入档链接累计等待 | 217.6 → 203.8 | 231.8 → 222.5 |
+| 二访标题 Renderer / GPU 进程 RSS（MiB） | 1087.0 / 220.5 → 1078.9 / 220.0 | 1081.3 / 208.6 → 1081.2 / 205.8 |
+
+- 回车到首帧分别缩短 219 / 221 ms。两端 WASM 堆容量均为 494.75 MiB，未观察到稳定的开场提速或显著内存下降。GPU 进程 RSS 与显存分开统计。此次 Mac Edge 未复现历史冷启动约 7 秒的链接等待，仍缺 Windows 集显实机数据。
+- Chrome 逐项比较实际链接的顶点、片元 GLSL 源码、属性绑定与变换反馈参数。标题、入档首帧、户外三个阶段的去重集合完全相同，分别为 84、154、182 种。累计链接次数分别为 84 → 84、171 → 154、205 → 188。入档首帧前的 17 次重复链接降至 0。该对照覆盖程序集合，未做逐像素对照。
+- `python3 tools/lint_valley_contracts.py --with-godot` 通过 7/7，`/tmp/mv-chain.ASLebI/py/bin/python -m unittest tools/test_benchmark_web.py` 通过 16/16。隔离用户目录串行执行 Godot 无头检查 `isle_staged_startup_check`（46 项）、`isle_boot_warmup_check`（32 项）、`isle_web_runtime_check`（120 项）、`isle_weather_tide_culinary_check`（85 项）、`isle_lake_horizon_culling_check` 和 `isle_title_screen_check`（379 项），全部通过，零 `SCRIPT ERROR`。
 
 ---
 
-## 4. 未完成事项与下一步主攻方向
+## 4. 未完成事项与下一步第一条指令
 
-1. **启动与进档单次长阻塞（低配机防“网页无响应”头号矛盾）**：
-   - `leaves_loaded -> kernel_loaded` 单次阻塞在 1× 仍占 `1.06 s`（4× 达 `4.6–5.0 s`），`leaf_isle_world_props` 在 4× 达 `1.6–1.7 s`；研究拆解 `isle_kernel.gd` / `isle_world_props.gd` 同步编译依赖链并分帧，而不转嫁到回车首次操作。
-   - 剖析暖启动回车后 `enter_to_frame_ms=1,702 ms` / `enter_max_task_ms=1,672 ms`（Edge 暖启动曾达 `7,500 ms`）以及冷启动 Edge `7.0 s` 着色器链接等待（重点 `warm_03_meadow_grass`、`warm_04_acnh_water`、`warm_05/06_toon_palette`）。
-2. **剩余 ~513–520 draw calls/帧与 4× 下 ~95–100% Renderer CPU**：
-   - 继续剖析剩余 ~515 次/帧 WebGL 绘制调用的构成（地形区块、阴影 pass、水面/建筑/树木/道具/后处理等），推进进一步无损合批、剔除或冗余 pass 消除。
-   - 拆解 `isle_kernel._process`（累计 4.45 s）、`isle_session.commit_op`（415 ms 尖峰）、`_sync_main_island_npcs`（289 ms）与 `isle_onboarding_ui._draw`（253 ms）等 CPU 热点。
-3. **内存大头与长挂稳定性**：
-   - 剖析户外 Renderer RSS `1.18–1.20 GiB` 与 WASM 堆 `494.75 MiB` 的内存构成（贴图/图像缓存、音频缓冲、静态资源、场景切换释放），补测进出建筑、开关高频菜单、自动保存、多居民长挂 `--minute` 曲线与 Windows 低配实机验证。
+**先从 `7ce18f4c` 的游戏代码建立可重复的内存分阶段基线。** 核对当前 HEAD，读 `slot/results.json`，按实际收益决定后续方向。用户优先追求大幅降低内存、加快加载渲染和降低长挂负载，保留第 5 节的无损约束。
+
+1. **内存与长挂**。在隔离副本运行 `python3 tools/build_web_pages.py --official-template-only --godot-bin /Applications/Godot.app/Contents/MacOS/Godot`。用带 Playwright、Pillow 的 Python 执行 `tools/benchmark_web.py --runs 1 --title-only` 和 `tools/benchmark_web.py --runs 1 --profile --minute --seed 20261223 --play-cpu-rate 4`，均加 `--chromium "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`。补充分阶段采样，分开记录下载解压、脚本编译、标题、入档、户外、反复切场和挂机后的 Renderer/GPU 进程 RSS、WASM 堆容量与实际分配、JS 和纹理资源。查清标题约 1080 MiB 和前序户外约 1.2 GiB 的常驻开销，重点检查峰值回落、重复分配和旧场景引用。不能把进程 RSS 减去堆容量当成可回收内存。
+2. **加载与入档**。在 `024319eb` 的 Chrome 全程 4× 模拟下，冷暖启动最长任务为 4204 / 4249 ms，集中于 `leaves_loaded → kernel_loaded`。原生探针在该阶段未观察到额外具名脚本进入缓存。先定位解析、类型分析和编译各自耗时。新版本回车到存档就绪约 0.71–0.74 秒，之后到首帧仍需 764 / 870 ms。基线插桩曾测得场景对象挂载约 268 ms、入住弹窗首次构建约 198 ms。继续分测世界重建、首次绘制和浏览器同步，复查 Windows Edge / Chrome 实机。
+3. **渲染与跨场景**。Chrome 户外仍有 6 次程序重复链接。按绘制阶段区分地形、水面、阴影、角色和后处理，结合第 3.2 节的 CPU 热点测定成本。本轮入档捕获走随机新档，户外对照需另用相同种子、时钟、镜头和居民配置。补测进出建筑、反复开关菜单、自动保存及多居民长挂，检查首次交互、帧耗时分位数、内存曲线和画面等价。
 
 ---
 
@@ -127,6 +147,8 @@
    - `godot/tools/isle_staged_startup_check.gd` 必须**串行 + 独立 `TMP_HOME`**运行，与其它 Godot 检查并行会报伪失败 `invalid_startup_preview`。
    - `tools/test_benchmark_web.py` 需带 Pillow 的 Python 环境（当前可用 `/tmp/mv-chain.ASLebI/py/bin/python`）。
    - Mac Chrome 传 `--use-angle=gl` 会静默回退到 SwiftShader，切勿误当硬件 GL 后端。
+
+4. **31,803 行内核多层继承拆分已证伪**。隔离原型将内核和场景物件脚本分层继承，按依赖分帧加载。Chrome 1× 冷 / 暖最长停顿 1056 / 1045 → 747 / 752 ms，但开场停稳 15878 / 10319 → 20203 / 14803 ms，多等 4325 / 4484 ms。4× 冷 / 暖停稳也从 39591 / 34552 增至 57547 / 56381 ms。原型未合入，不要以缩短单次停顿为由重复该方案。
 
 ### 5.3 会话交接与多 Agent 硬守则（`pirten/gpt-6.3-astra` 必守）
 

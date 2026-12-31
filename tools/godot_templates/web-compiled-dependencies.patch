@@ -1,0 +1,143 @@
+--- a/modules/gdscript/gdscript_cache.cpp
++++ b/modules/gdscript/gdscript_cache.cpp
+@@ -84,7 +84,11 @@
+ 				if (remapped_path.has_extension("gdc")) {
+ 					Vector<uint8_t> tokens = GDScriptCache::get_binary_tokens(remapped_path);
+ 					source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
+-					result = get_parser()->parse_binary(tokens, path);
++					// Only a dependency view of an already compiled, byte-identical script.
++					// GDScript::reload always parses the full program separately.
++					const Ref<GDScript> cached = GDScriptCache::get_cached_script(path);
++					const bool compiled = cached.is_valid() && cached->is_valid() && cached->get_binary_tokens_source() == tokens;
++					result = get_parser()->parse_binary(tokens, path, compiled);
+ 				} else {
+ 					String source = GDScriptCache::get_source_code(remapped_path);
+ 					source_hash = source.hash();
+--- a/modules/gdscript/gdscript_parser.h
++++ b/modules/gdscript/gdscript_parser.h
+@@ -1393,6 +1393,7 @@
+ #endif // DEBUG_ENABLED
+ 
+ 	GDScriptTokenizer *tokenizer = nullptr;
++	bool compiled_dependency = false;
+ 	GDScriptTokenizer::Token previous;
+ 	GDScriptTokenizer::Token current;
+ 
+@@ -1630,7 +1631,7 @@
+ 
+ public:
+ 	Error parse(const String &p_source_code, const String &p_script_path, bool p_for_completion, bool p_parse_body = true);
+-	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path);
++	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false);
+ 	ClassNode *get_tree() const { return head; }
+ 	bool is_tool() const { return _is_tool; }
+ 	Ref<GDScriptParserRef> get_depended_parser_for(const String &p_path);
+--- a/modules/gdscript/gdscript_parser.cpp
++++ b/modules/gdscript/gdscript_parser.cpp
+@@ -527,7 +527,7 @@
+ 	}
+ }
+ 
+-Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path) {
++Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency) {
+ 	GDScriptTokenizerBuffer *buffer_tokenizer = memnew(GDScriptTokenizerBuffer);
+ 	Error err = buffer_tokenizer->set_code_buffer(p_binary);
+ 
+@@ -537,6 +537,7 @@
+ 	}
+ 
+ 	tokenizer = buffer_tokenizer;
++	compiled_dependency = p_compiled_dependency;
+ 
+ 	script_path = p_script_path.simplify_path();
+ 
+@@ -560,6 +561,7 @@
+ 
+ 	memdelete(buffer_tokenizer);
+ 	tokenizer = nullptr;
++	compiled_dependency = false;
+ 
+ 	if (errors.is_empty()) {
+ 		return OK;
+@@ -1822,6 +1824,16 @@
+ 		reset_extents(body, current);
+ 		complete_extents(body);
+ 		function->body = body;
++	} else if (compiled_dependency && current_class == head && function->return_type && check(GDScriptTokenizer::Token::NEWLINE) &&
++			static_cast<GDScriptTokenizerBuffer *>(tokenizer)->skip_compiled_body()) {
++		// Retain the signature, defaults and parameter locals. Only the cached
++		// dependency parser sees this suite. It never supplies bytecode.
++		body->parent_function = function;
++		reset_extents(body, current);
++		advance();
++		complete_extents(body);
++		function->body = body;
++		function->resolved_body = true;
+ 	} else {
+ 		function->body = parse_suite("function declaration", body);
+ 	}
+--- a/modules/gdscript/gdscript_tokenizer_buffer.h
++++ b/modules/gdscript/gdscript_tokenizer_buffer.h
+@@ -68,6 +68,7 @@
+ 
+ public:
+ 	Error set_code_buffer(const Vector<uint8_t> &p_buffer);
++	bool skip_compiled_body();
+ 	static Vector<uint8_t> parse_code_string(const String &p_code, CompressMode p_compress_mode);
+ 
+ 	virtual int get_cursor_line() const override;
+--- a/modules/gdscript/gdscript_tokenizer_buffer.cpp
++++ b/modules/gdscript/gdscript_tokenizer_buffer.cpp
+@@ -411,6 +411,52 @@
+ 	indent_stack_stack.pop_back();
+ }
+ 
++// Called just after the newline following a top-level function signature.
++// Inspect without consuming so coroutines and nested functions use the normal
++// parser. Column 1 inside a multiline expression is not a member boundary.
++bool GDScriptTokenizerBuffer::skip_compiled_body() {
++	if (!last_token_was_newline || pending_indents != 1 || indent_stack.size() != 1 || multiline_mode) {
++		return false;
++	}
++
++	int depth = 0;
++	int end = current;
++	for (; end < tokens.size(); end++) {
++		const int *column = token_columns.getptr(end);
++		if (depth == 0 && column && *column == 1) {
++			break;
++		}
++		switch (tokens[end].type) {
++			case Token::FUNC:
++			case Token::AWAIT:
++				return false;
++			case Token::PARENTHESIS_OPEN:
++			case Token::BRACKET_OPEN:
++			case Token::BRACE_OPEN:
++				depth++;
++				break;
++			case Token::PARENTHESIS_CLOSE:
++			case Token::BRACKET_CLOSE:
++			case Token::BRACE_CLOSE:
++				if (--depth < 0) {
++					return false;
++				}
++				break;
++			default:
++				break;
++		}
++	}
++	if (depth != 0 || end == current) {
++		return false;
++	}
++
++	current = end;
++	current_line = tokens[end - 1].end_line;
++	pending_indents = 0;
++	indent_stack.clear();
++	return true;
++}
++
+ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
+ 	// Add final newline.
+ 	if (current >= tokens.size() && !last_token_was_newline) {

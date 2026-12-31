@@ -30,3 +30,6 @@
 *.ttf binary
 *.otf binary
 *.ttc binary
+
+# Unified diffs prefix blank and tab-indented context lines with one space.
+tools/godot_templates/*.patch whitespace=-blank-at-eol,-space-before-tab

@@ -1,8 +1,10 @@
 # MaiValley 自定义精简 Godot 4.7.2 导出模板
 
-本目录维护 MaiValley 专用的 Godot `4.7.2-stable` 裁剪编译配置 [`custom.py`](./custom.py)，用于显著缩减 Web WASM（对比官方 `37.68 MiB` 未压缩单线程模板）及 macOS / Windows 桌面端可执行文件体积，并完全通过同仓库 **GitHub Releases** 分发与复用（不依赖 Cloudflare R2）。
+Web 单线程模板沿用 Godot `4.7.2-stable` 的默认模块，应用 [依赖解析补丁](./web-compiled-dependencies.patch)。首次编译仍分析完整脚本。再次读取已编译且二进制内容相同的依赖时，解析器保留函数签名和默认参数，跳过有显式返回类型的顶层多行函数体。含协程或匿名函数、需要推断返回类型的函数仍按原流程解析。这样可减少加载大型脚本时同时驻留的语法树。
 
-## 1. 模块审计与裁剪依据
+## 1. 模块裁剪参考
+
+[`custom.py`](./custom.py) 列出可选的模块配置。Godot 4.7.2 通过 SCons 的 `profile=` 参数或源码根目录的 `custom.py` 读取配置，`custom_py=` 不会加载该文件。下表是候选清单。
 
 基于全仓 `godot/` 379 份 `.gd` 脚本与 402 份 `.import` 资源的真实符号扫描：
 
@@ -16,7 +18,7 @@
 | 多人/音视频/导入器 | `jsonrpc`, `enet`, `multiplayer`, `webrtc`, `upnp`, `theora`, `minimp3`, `camera`, `noise`, `gltf`, `zip`, `msdfgen` | 裁剪 | 全仓 0 引用（网关为自研 NDJSON；`.glb` 在导出期已转为 `.scn`；像素字无 MSDF） |
 | 冗余图像/烘焙 | `hdr`, `dds`, `ktx`, `tga`, `bmp`, `tinyexr`, `jpg`, `svg`, `basis_universal`, `bcdec`, `betsy`, `cvtt`, `etcpak`, `vhacd`, `xatlas_unwrap`, `meshoptimizer`, `lightmapper_rd`, `raycast` | 裁剪 | 运行期仅需 PNG/WebP `.ctex` 与内置着色器 |
 
-> `lto` 不在 `custom.py` 中硬编码，而是由 CI 按平台显式传入（Web 与 macOS 开启 `lto=full`，Windows MinGW-w64 交叉编译设为 `lto=none` 以规避跨平台 LTO 链接内存与兼容性问题）。
+> `lto` 不在 `custom.py` 中硬编码，而是由 CI 按平台显式传入（Web 开启 `lto=thin`，macOS 开启 `lto=full`，Windows MinGW-w64 交叉编译设为 `lto=none` 以规避跨平台 LTO 链接内存与兼容性问题）。
 
 ## 2. 通过 GitHub Actions 按需构建与发布
 
@@ -39,20 +41,27 @@
 先检出 `godotengine/godot` 对应 tag（如 `4.7.2-stable`），再执行：
 
 ```bash
-# Web 单线程（需先激活 Emscripten 4.0.0+）
-scons platform=web target=template_release threads=no lto=full \
-  custom_py="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(nproc)"
+# Web 单线程，在 Godot 4.7.2 源码根目录执行，使用 Emscripten 4.0.9
+tools_dir="$(cd ../MaiValley/tools/godot_templates && pwd)"
+git apply "$tools_dir/web-compiled-dependencies.patch"
+scons platform=web target=template_release threads=no lto=thin -j"$(getconf _NPROCESSORS_ONLN)"
+
+# 需要 Python Playwright、Godot 4.7.2 编辑器和 Chromium
+python3 "$tools_dir/check_web_dependencies.py" --godot godot \
+  --template bin/godot.web.template_release.wasm32.nothreads.zip --chromium /path/to/chromium
 
 # macOS arm64 / x86_64
 scons platform=macos target=template_release arch=arm64 lto=full \
-  custom_py="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(sysctl -n hw.ncpu)"
+  profile="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(sysctl -n hw.ncpu)"
 scons platform=macos target=template_release arch=x86_64 lto=full \
-  custom_py="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(sysctl -n hw.ncpu)"
+  profile="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(sysctl -n hw.ncpu)"
 
 # Windows x86_64（Linux MinGW-w64 POSIX 线程交叉编译）
 scons platform=windows target=template_release arch=x86_64 use_mingw=yes lto=none \
-  custom_py="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(nproc)"
+  profile="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(nproc)"
 ```
+
+在 MaiValley 仓库运行 `python3 tools/build_web_pages.py --custom-template-url file:///绝对路径/web_nothreads_release.zip` 可使用本机模板。本机文件每次构建都会重读，远端模板仍按 URL 缓存。确认日志选用了预期模板，官方回退包不含补丁。
 
 ## 4. 桌面端发版与 `.pck` 轻量增量更新复用方式
 

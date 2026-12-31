@@ -61,9 +61,10 @@ class BenchmarkTests(unittest.TestCase):
             {"id": 2, "type": "renderer", "cpuTime": 80},
             {"id": 3, "type": "renderer", "cpuTime": 1.5},
             {"id": 5, "type": "GPU", "cpuTime": 0.2}]}
-        with patch.object(bench, "rss_mib", return_value=100):
+        with patch.object(bench, "rss_mib", side_effect={3: 100, 5: 42.5}.__getitem__):
             self.assertEqual(probe.metrics({3: 1, 5: 0.1}, 2000), {
-                "renderer_cpu_pct": 25, "gpu_process_cpu_pct": 5, "rss_mib": 100})
+                "renderer_cpu_pct": 25, "gpu_process_cpu_pct": 5, "rss_mib": 100,
+                "gpu_process_rss_mib": 42.5})
             with self.assertRaises(RuntimeError):
                 probe.metrics({3: 1, 6: 0.1}, 2000)
 

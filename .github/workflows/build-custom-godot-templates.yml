@@ -67,13 +67,16 @@ jobs:
         run: |
           git clone --depth 1 --branch "${{ inputs.godot_version }}" https://github.com/godotengine/godot.git godot-src
 
-      - name: Compile trimmed Web export template
+      - name: Apply the 4.7.2 Web dependency parser patch
+        if: inputs.godot_version == '4.7.2-stable'
+        working-directory: godot-src
+        run: git apply ../tools/godot_templates/web-compiled-dependencies.patch
+
+      - name: Compile single-threaded Web export template
         working-directory: godot-src
         run: |
           emcc --version
-          scons platform=web target=template_release threads=no lto=full \
-            custom_py="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
-            -j"$(nproc)"
+          scons platform=web target=template_release threads=no lto=thin -j"$(nproc)"
 
       - name: Package web_nothreads_release.zip & compare WASM size
         run: |
@@ -107,6 +110,17 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
               fh.write(summary)
           PY
+
+      - name: Verify cached dependencies in a Web release
+        if: inputs.godot_version == '4.7.2-stable'
+        run: |
+          python3 -m pip install playwright
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/godot.zip" \
+            https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/editor"
+          python3 tools/godot_templates/check_web_dependencies.py \
+            --godot "$RUNNER_TEMP/editor/Godot_v4.7.2-stable_linux.x86_64" \
+            --chromium "$(command -v google-chrome)" --template artifacts/web_nothreads_release.zip
 
       - name: Upload Web template artifact
         uses: actions/upload-artifact@v4
@@ -277,6 +291,8 @@ jobs:
                   "sha256": sha256_file(fp),
               }
               if fp.name == "web_nothreads_release.zip":
+                  if godot_ver == "4.7.2-stable":
+                      meta["dependency_patch_sha256"] = sha256_file(Path("tools/godot_templates/web-compiled-dependencies.patch"))
                   with zipfile.ZipFile(fp) as zf:
                       wasm_names = [n for n in zf.namelist() if n.endswith(".wasm")]
                       if wasm_names:
@@ -314,7 +330,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## MaiValley Trimmed Godot ${GODOT_VERSION} Export Templates
 
-          Built from \`tools/godot_templates/custom.py\` (fallback TextServer, 0-ref modules stripped, \`optimize=size\`).
+          The 4.7.2 Web template retains the default engine modules and optimizes repeated GDScript dependency parsing.
 
           - \`web_nothreads_release.zip\`: Single-threaded WebGL2 release template
           - \`macos_arm64_release.zip\`: macOS Apple Silicon release template

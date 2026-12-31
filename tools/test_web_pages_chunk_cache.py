@@ -1342,6 +1342,16 @@ run().catch((err) => {{
                 elif mode == "supported":
                     self.assertNotIn(None, requests)
 
+    def test_rebuilt_local_web_template_is_read_again_at_the_same_url(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            template = Path(td) / "godot.web.zip"
+            for version in (b"control", b"candidate"):
+                payload = _make_valid_zip_bytes({"godot.wasm": version, "godot.js": b"// engine"})
+                template.write_bytes(payload)
+                installed = bwp.ensure_web_templates(
+                    "4.7.2-stable", Path(td) / "cache", custom_template_url=template.as_uri())
+                self.assertEqual((installed / "web_nothreads_release.zip").read_bytes(), payload)
+
     def test_07_custom_web_template_priority_and_404_fallback_offline(self) -> None:
         """Offline verification of slim custom Web template priority, caching, and safe 404/corrupt fallback to official 4.7.2."""
         # URL resolution precedence & --official-template-only

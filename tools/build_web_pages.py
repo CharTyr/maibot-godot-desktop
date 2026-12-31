@@ -397,7 +397,9 @@ def ensure_web_templates(
             url_tag = hashlib.sha256(custom_url.encode("utf-8")).hexdigest()[:12]
             custom_dir = cache_dir / "custom_templates" / tpl_ver / url_tag
             custom_rel_zip = custom_dir / "web_nothreads_release.zip"
-            custom_ready = _is_valid_zip_file(custom_rel_zip)
+            # SCons replaces a local template at the same path on each rebuild.
+            # A URL-only cache hit would silently benchmark the previous binary.
+            custom_ready = urllib.parse.urlsplit(custom_url).scheme != "file" and _is_valid_zip_file(custom_rel_zip)
             if custom_ready:
                 print(
                     f"  [Template] Using cached custom Web release template "

@@ -7,7 +7,7 @@ warm page. For repeatable routes, --seed 20261223 starts a third page directly
 at check-in with fixed Godot user arguments. All pages use a disposable profile.
 --startup-only ends after these loads. --title-only times the default launch through the
 settled title on both visits and presses Enter on the second visit to verify a real slot opens.
---profile adds renderer/GPU-process CPU time, renderer RSS and WebGL work counters.
+--profile adds renderer/GPU-process CPU time and RSS, plus WebGL work counters.
 --check-pan inspects Chrome composited images in a separate run from frame timing.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
@@ -95,6 +95,7 @@ class ProcessProbe:
         row = {"renderer_cpu_pct": round(cpu.pop(self.pid), 2), "rss_mib": rss_mib(self.pid)}
         if cpu:
             row["gpu_process_cpu_pct"] = round(sum(cpu.values()), 2)
+            row["gpu_process_rss_mib"] = round(sum(rss_mib(pid) for pid in cpu), 1)
         return row
 
 

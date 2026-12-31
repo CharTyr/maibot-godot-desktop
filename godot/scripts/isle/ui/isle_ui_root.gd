@@ -388,6 +388,8 @@ var title_screen: Control:
 		return _ensure_title_screen()
 
 var ui_sub_viewport: SubViewport = null
+var _rs_ui_vp_is_always: bool = true
+var _last_ui_hovered_ctrl: Control = null
 var ui_blit_rect: TextureRect = null
 var ui_pixel_scale: int = 1
 var root_viewport_size: Vector2 = Vector2(1320.0, 828.0)
@@ -695,6 +697,7 @@ func _process(_delta: float) -> void:
 		var vs := get_viewport().get_visible_rect().size
 		if vs != _last_vp_size and vs.x >= 10.0 and vs.y >= 10.0:
 			_sync_viewport_sizes()
+	_sync_ui_sub_viewport_render_budget()
 
 
 func trim_closed_modals_for_pet_mode() -> int:
@@ -765,6 +768,7 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 		world_bubble_overlay.set_process(not suspended)
 	if ui_sub_viewport != null and is_instance_valid(ui_sub_viewport):
 		ui_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if suspended else SubViewport.UPDATE_ALWAYS
+		_rs_ui_vp_is_always = not suspended
 		if suspended:
 			if ui_sub_viewport.size.x >= 16 and ui_sub_viewport.size.y >= 16:
 				_saved_ui_vp_size = ui_sub_viewport.size
@@ -849,6 +853,8 @@ func _input(event: InputEvent) -> void:
 	_forwarding_input = true
 	ui_sub_viewport.push_input(ev_local, true)
 	_forwarding_input = false
+	if not (event is InputEventMouseMotion):
+		mark_ui_viewport_dirty()
 	var handled := ui_sub_viewport.is_input_handled()
 	if event is InputEventPanGesture:
 		if handled:
@@ -860,6 +866,9 @@ func _input(event: InputEvent) -> void:
 			_pan_wheel_accum = 0.0
 	if event is InputEventMouseMotion:
 		var hov := ui_sub_viewport.gui_get_hovered_control()
+		if hov != _last_ui_hovered_ctrl or hov != null:
+			_last_ui_hovered_ctrl = hov
+			mark_ui_viewport_dirty()
 		if hov != null:
 			_was_hovering_ui = true
 			_hovering_blocking_ui = (hov.mouse_filter == Control.MOUSE_FILTER_STOP)
@@ -1110,6 +1119,7 @@ func _ensure_built() -> void:
 	hud.offscreen_indicator_pressed.connect(func() -> void: offscreen_indicator_requested.emit())
 	hud.settings_pressed.connect(func() -> void: open_settings())
 	hud.saves_pressed.connect(func() -> void: save_open_requested.emit())
+	_install_ui_sub_viewport_dirty_hooks()
 
 
 func _reorder_ui_layers() -> void:
@@ -3482,3 +3492,71 @@ func close_tabletop_modal(immediate: bool = false) -> void:
 	if _tabletop_modal != null and is_instance_valid(_tabletop_modal) and _tabletop_modal.has_method("close_modal"):
 		_tabletop_modal.call("close_modal", immediate)
 	_sync_hud_modal_flags()
+
+
+func mark_ui_viewport_dirty() -> void:
+	if _desktop_pet_suspended or ui_sub_viewport == null or not is_instance_valid(ui_sub_viewport):
+		return
+	if not _rs_ui_vp_is_always:
+		RenderingServer.viewport_set_update_mode(ui_sub_viewport.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_ONCE)
+
+
+func _needs_continuous_ui_viewport() -> bool:
+	if startup_mode or _room_wipe_active:
+		return true
+	if room_wipe_rect != null and is_instance_valid(room_wipe_rect) and room_wipe_rect.visible:
+		return true
+	if is_title_screen_open() or is_onboarding_checkin_open() or is_any_modal_open() or is_modal_open("terraforming_bar"):
+		return true
+	if (dialogue != null and dialogue.visible) or (context_menu != null and context_menu.visible):
+		return true
+	if (desktop_confirm_overlay != null and desktop_confirm_overlay.visible) or (pentatonic_bar != null and pentatonic_bar.visible):
+		return true
+	if (_character_studio != null and _character_studio.visible) or is_tabletop_modal_open():
+		return true
+	if harbor_overlay != null and harbor_overlay.visible:
+		return true
+	if hud != null and is_instance_valid(hud) and hud.is_hud_modulate_animating():
+		return true
+	return false
+
+
+func _sync_ui_sub_viewport_render_budget() -> void:
+	if _desktop_pet_suspended or ui_sub_viewport == null or not is_instance_valid(ui_sub_viewport):
+		return
+	var want_always := _needs_continuous_ui_viewport()
+	if want_always:
+		if not _rs_ui_vp_is_always:
+			_rs_ui_vp_is_always = true
+			RenderingServer.viewport_set_update_mode(ui_sub_viewport.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_ALWAYS)
+	else:
+		if _rs_ui_vp_is_always:
+			_rs_ui_vp_is_always = false
+			RenderingServer.viewport_set_update_mode(ui_sub_viewport.get_viewport_rid(), RenderingServer.VIEWPORT_UPDATE_ONCE)
+
+
+func _bind_ui_vp_canvas_item_hooks(ci: CanvasItem) -> void:
+	if ci == null or ci.has_meta(&"_mv_ui_vp_hooked"):
+		return
+	ci.set_meta(&"_mv_ui_vp_hooked", true)
+	ci.draw.connect(mark_ui_viewport_dirty)
+	ci.visibility_changed.connect(mark_ui_viewport_dirty)
+	ci.item_rect_changed.connect(mark_ui_viewport_dirty)
+	ci.tree_exiting.connect(mark_ui_viewport_dirty)
+
+
+func _on_tree_node_added_for_ui_vp(n: Node) -> void:
+	if ui_sub_viewport == null or not is_instance_valid(ui_sub_viewport):
+		return
+	if n is CanvasItem and ui_sub_viewport.is_ancestor_of(n):
+		_bind_ui_vp_canvas_item_hooks(n as CanvasItem)
+
+
+func _install_ui_sub_viewport_dirty_hooks() -> void:
+	if ui_sub_viewport == null:
+		return
+	for ch in ui_sub_viewport.find_children("*", "CanvasItem", true, false):
+		if ch is CanvasItem:
+			_bind_ui_vp_canvas_item_hooks(ch as CanvasItem)
+	if get_tree() != null and not get_tree().node_added.is_connected(_on_tree_node_added_for_ui_vp):
+		get_tree().node_added.connect(_on_tree_node_added_for_ui_vp)

@@ -4,7 +4,11 @@ const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
 # Exact 1/8 m per voxel = 2.000 game px/voxel = 1.000 game px per texture pixel at 16.0 px/m!
 const UNIT_M := 0.125
 
-var st := SurfaceTool.new()
+var verts := PackedVector3Array()
+var norms := PackedVector3Array()
+var colors := PackedColorArray()
+var uvs := PackedVector2Array()
+var indices := PackedInt32Array()
 var faces: Array = []
 var size := Vector2.ONE
 var layer := ""
@@ -13,7 +17,6 @@ var layer := ""
 func _init(key: String) -> void:
 	layer = key
 	size = Vector2(P.SIZES.get(key, Vector2i.ONE))
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 
 func plane(center: Vector3, h: Vector3, v: Vector3, n: Vector3, part: String, side: int, r: Rect2i, tint := Color.WHITE, xf := Transform3D.IDENTITY) -> void:
@@ -26,15 +29,37 @@ func plane(center: Vector3, h: Vector3, v: Vector3, n: Vector3, part: String, si
 	var n_xf := (xf.basis * n).normalized()
 	var tex := (Vector2(r.position) + Vector2(0.005, 0.005)) / size
 	var span := (Vector2(r.size) - Vector2(0.01, 0.01)) / size
-	var order: Array = [0, 1, 3, 0, 3, 2] if v_m.cross(h_m).dot(n_xf) > 0.0 else [0, 3, 1, 0, 2, 3]
-	for j_v in order:
-		var j: int = int(j_v)
-		var x := float(j % 2)
-		var y := float(int(j / 2))
-		st.set_normal(n_xf)
-		st.set_color(tint)
-		st.set_uv(tex + span * Vector2(x, y))
-		st.add_vertex(p + h_m * x + v_m * y)
+	var base := verts.size()
+	verts.append(p)
+	verts.append(p + h_m)
+	verts.append(p + v_m)
+	verts.append(p + h_m + v_m)
+	norms.append(n_xf)
+	norms.append(n_xf)
+	norms.append(n_xf)
+	norms.append(n_xf)
+	colors.append(tint)
+	colors.append(tint)
+	colors.append(tint)
+	colors.append(tint)
+	uvs.append(tex)
+	uvs.append(Vector2(tex.x + span.x, tex.y))
+	uvs.append(Vector2(tex.x, tex.y + span.y))
+	uvs.append(tex + span)
+	if v_m.cross(h_m).dot(n_xf) > 0.0:
+		indices.append(base)
+		indices.append(base + 1)
+		indices.append(base + 3)
+		indices.append(base)
+		indices.append(base + 3)
+		indices.append(base + 2)
+	else:
+		indices.append(base)
+		indices.append(base + 3)
+		indices.append(base + 1)
+		indices.append(base)
+		indices.append(base + 2)
+		indices.append(base + 3)
 	faces.append([p, h_m, v_m, n_xf, part, side, r])
 
 
@@ -58,12 +83,27 @@ func box(c: Vector3, sz: Vector3, part: String, tint := Color.WHITE, patch := Re
 		plane(c + d[s] * 0.5, right[s], down[s], d[s].normalized(), part, 0 if layer == "hair" else s, r, ink, xf)
 
 
+func build_mesh() -> ArrayMesh:
+	if faces.is_empty():
+		return null
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
 func attach(parent: Node3D, mat: Material, title: String) -> MeshInstance3D:
 	if faces.is_empty():
 		return null
 	var node := MeshInstance3D.new()
 	node.name = title
-	node.mesh = st.commit()
+	node.mesh = build_mesh()
 	node.material_override = mat
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	node.set_meta("faces", faces)

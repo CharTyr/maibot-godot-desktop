@@ -124,6 +124,25 @@ const CROWN_CAP_CENTER_Y_U := 8.32
 const CROWN_CAP_HEIGHT_U := 0.36
 const CROWN_CAP_BOTTOM_Y_U := CROWN_CAP_CENTER_Y_U - CROWN_CAP_HEIGHT_U * 0.5
 
+const ATLAS_SIZE := Vector2i(128, 256)
+const ATLAS_SIZE_F := Vector2(128.0, 256.0)
+const ATLAS_OFFSETS := {
+	"skin": Vector2i(0, 0),
+	"top": Vector2i(0, 68),
+	"hair": Vector2i(0, 104),
+	"shoes": Vector2i(0, 132),
+	"hat": Vector2i(64, 0),
+	"back": Vector2i(64, 76),
+	"bottom": Vector2i(64, 116),
+}
+
+var runtime_bone_batch_enabled := false
+var _atlas_mat: ShaderMaterial = null
+var _atlas_occ_mat: ShaderMaterial = null
+var _atlas_tex_open: ImageTexture = null
+var _atlas_tex_closed: ImageTexture = null
+var _runtime_batched_nodes: Array[MeshInstance3D] = []
+
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
 	var joint := Node3D.new()
@@ -184,6 +203,10 @@ func setup(data: Variant) -> void:
 		_skin_tex_closed = bundle["skin_closed"] as ImageTexture
 		maps["skin"] = _skin_tex_open
 		(mats["skin"] as ShaderMaterial).set_shader_parameter("paint", _skin_tex_open)
+		_atlas_tex_open = bundle.get("atlas_open", null) as ImageTexture
+		_atlas_tex_closed = bundle.get("atlas_closed", null) as ImageTexture
+		if runtime_bone_batch_enabled:
+			_ensure_atlas_material()
 	else:
 		_shared_tex_key = ""
 		_owns_textures = true
@@ -263,7 +286,12 @@ func apply_proportions() -> void:
 func refresh(key := "") -> void:
 	if not _initialized or book == null:
 		return
+	if not _runtime_batched_nodes.is_empty():
+		_clear_runtime_bone_batches()
+		key = ""
 	if key in ["", "ratio"]:
+		if not body_meshes.has("头部") or not is_instance_valid(body_meshes["头部"]):
+			body("头部", Vector3(8.0, 8.0, 8.0), Vector3(0.0, 4.0, 0.0))
 		apply_proportions()
 	var want_shared_key := _resolve_shared_tex_key(book) if key.is_empty() else ""
 	if key.is_empty() and not want_shared_key.is_empty():
@@ -280,6 +308,8 @@ func refresh(key := "") -> void:
 		_skin_tex_bare = bundle["skin_bare"] as ImageTexture
 		_skin_tex_open = bundle["skin_open"] as ImageTexture
 		_skin_tex_closed = bundle["skin_closed"] as ImageTexture
+		_atlas_tex_open = bundle.get("atlas_open", null) as ImageTexture
+		_atlas_tex_closed = bundle.get("atlas_closed", null) as ImageTexture
 		_apply_eye_texture()
 	else:
 		if not _owns_textures:
@@ -345,6 +375,10 @@ func refresh(key := "") -> void:
 			compose_face()
 		else:
 			_apply_eye_texture()
+	elif _owns_textures and runtime_bone_batch_enabled:
+		_rebuild_owned_atlas_textures()
+	if runtime_bone_batch_enabled and not painting_mode and isolated.is_empty():
+		_rebuild_runtime_bone_batches()
 	reindex()
 
 
@@ -422,6 +456,9 @@ func show_layers() -> void:
 		if item == null or not is_instance_valid(item) or _is_fx_surface(item):
 			continue
 		var key := String(item.get_meta("sheet", ""))
+		if key == "_atlas" and isolated.is_empty():
+			item.visible = true
+			continue
 		item.visible = (isolated.is_empty() or key == "skin" or key == isolated or (isolated == "hair" and locks_rig.is_ancestor_of(item)))
 		if key == "bottom" and is_full_dress:
 			item.visible = false
@@ -462,6 +499,12 @@ func _apply_eye_texture() -> void:
 		(mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
 		if occ_mats.has("skin"):
 			(occ_mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
+	if _atlas_mat != null:
+		var target_atlas: ImageTexture = _atlas_tex_closed if closed else _atlas_tex_open
+		if target_atlas != null:
+			_atlas_mat.set_shader_parameter("paint", target_atlas)
+			if _atlas_occ_mat != null:
+				_atlas_occ_mat.set_shader_parameter("paint", target_atlas)
 
 
 static func _update_or_create_tex(existing: ImageTexture, img: Image) -> ImageTexture:
@@ -494,11 +537,14 @@ static func _get_or_build_shared_tex_bundle(skey: String, p_book: Variant) -> Di
 	open_img.blend_rect(face_img, P.rect("face", "睁眼"), head_pos)
 	var closed_img: Image = bare_skin.duplicate() as Image
 	closed_img.blend_rect(face_img, P.rect("face", "闭眼"), head_pos)
+	var atlas_pair := _compose_atlas_images(p_book.images, open_img, closed_img)
 	var bundle := {
 		"layers": b_layers,
 		"skin_bare": ImageTexture.create_from_image(bare_skin),
 		"skin_open": ImageTexture.create_from_image(open_img),
 		"skin_closed": ImageTexture.create_from_image(closed_img),
+		"atlas_open": ImageTexture.create_from_image(atlas_pair[0] as Image),
+		"atlas_closed": ImageTexture.create_from_image(atlas_pair[1] as Image),
 	}
 	if _shared_tex_bundles.size() >= MAX_SHARED_TEX_BUNDLES and not _shared_tex_lru.is_empty():
 		var evict_k: String = String(_shared_tex_lru.pop_front())
@@ -525,6 +571,8 @@ func _detach_shared_textures() -> void:
 	_skin_tex_bare = null
 	_skin_tex_open = null
 	_skin_tex_closed = null
+	_atlas_tex_open = null
+	_atlas_tex_closed = null
 
 
 func compose_face() -> void:
@@ -547,6 +595,15 @@ func compose_face() -> void:
 	(mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
 	if occ_mats.has("skin"):
 		(occ_mats["skin"] as ShaderMaterial).set_shader_parameter("paint", target_tex)
+	if runtime_bone_batch_enabled:
+		var atlas_pair_c := _compose_atlas_images(book.images, open_img, closed_img)
+		_atlas_tex_open = _update_or_create_tex(_atlas_tex_open, atlas_pair_c[0] as Image)
+		_atlas_tex_closed = _update_or_create_tex(_atlas_tex_closed, atlas_pair_c[1] as Image)
+		if _atlas_mat != null:
+			var cur_at := _atlas_tex_closed if closed else _atlas_tex_open
+			_atlas_mat.set_shader_parameter("paint", cur_at)
+			if _atlas_occ_mat != null:
+				_atlas_occ_mat.set_shader_parameter("paint", cur_at)
 
 
 func repaint(layer: String, _part: String) -> void:
@@ -556,10 +613,14 @@ func repaint(layer: String, _part: String) -> void:
 		compose_face()
 	elif maps.has(layer):
 		(maps[layer] as ImageTexture).update(book.images[layer])
+		if runtime_bone_batch_enabled:
+			_rebuild_owned_atlas_textures()
 
 
 func _apply_shader_uniforms_to_all() -> void:
 	var all_mats: Array = [solid]
+	if _atlas_mat != null:
+		all_mats.append(_atlas_mat)
 	for k: String in mats:
 		all_mats.append(mats[k])
 	for m_v in all_mats:
@@ -586,7 +647,7 @@ func set_pixel_perfect_mode(enabled: bool, cam_pitch_deg: float = -28.5) -> void
 	if not scale.is_equal_approx(target_scale):
 		scale = target_scale
 	if changed:
-		for m_v in [solid] + mats.values() + ([solid_occ] if solid_occ != null else []) + occ_mats.values():
+		for m_v in [solid] + ([_atlas_mat] if _atlas_mat != null else []) + mats.values() + ([solid_occ] if solid_occ != null else []) + ([_atlas_occ_mat] if _atlas_occ_mat != null else []) + occ_mats.values():
 			var m := m_v as ShaderMaterial
 			if m != null:
 				m.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
@@ -603,15 +664,22 @@ func _sync_pixel_snap_origin(force: bool = false) -> void:
 	_last_snap_origin = orig
 	_last_snap_enabled = _pixel_perfect_enabled
 	solid.set_shader_parameter("rig_world_origin", orig)
-	for k: String in mats:
-		(mats[k] as ShaderMaterial).set_shader_parameter("rig_world_origin", orig)
+	if _atlas_mat != null:
+		_atlas_mat.set_shader_parameter("rig_world_origin", orig)
+	if _runtime_batched_nodes.is_empty():
+		for k: String in mats:
+			(mats[k] as ShaderMaterial).set_shader_parameter("rig_world_origin", orig)
 	if solid_occ != null:
 		solid_occ.set_shader_parameter("rig_world_origin", orig)
 		solid_occ.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
-	for k: String in occ_mats:
-		var om := occ_mats[k] as ShaderMaterial
-		om.set_shader_parameter("rig_world_origin", orig)
-		om.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+	if _atlas_occ_mat != null:
+		_atlas_occ_mat.set_shader_parameter("rig_world_origin", orig)
+		_atlas_occ_mat.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+	if _runtime_batched_nodes.is_empty():
+		for k: String in occ_mats:
+			var om := occ_mats[k] as ShaderMaterial
+			om.set_shader_parameter("rig_world_origin", orig)
+			om.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
 
 
 func set_night_ambient_floor(tint: Color) -> void:
@@ -669,6 +737,11 @@ func _sync_occlusion_xform(force: bool = false) -> void:
 		solid_occ.set_shader_parameter("actor_inv_xform", inv_proj)
 		solid_occ.set_shader_parameter("actor_aabb_min", _local_aabb_min)
 		solid_occ.set_shader_parameter("actor_aabb_max", occ_max)
+	if _atlas_occ_mat != null:
+		_atlas_occ_mat.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
+		_atlas_occ_mat.set_shader_parameter("actor_inv_xform", inv_proj)
+		_atlas_occ_mat.set_shader_parameter("actor_aabb_min", _local_aabb_min)
+		_atlas_occ_mat.set_shader_parameter("actor_aabb_max", occ_max)
 	for k: String in occ_mats:
 		var om := occ_mats[k] as ShaderMaterial
 		om.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
@@ -697,6 +770,14 @@ func _ensure_occlusion_materials() -> bool:
 		solid_occ.render_priority = 2
 		solid_occ.set_shader_parameter("solid", true)
 		solid_occ.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
+		created = true
+	if _atlas_mat != null and _atlas_occ_mat == null:
+		_atlas_occ_mat = ShaderMaterial.new()
+		_atlas_occ_mat.shader = OcclusionShader
+		_atlas_occ_mat.render_priority = 2
+		_atlas_occ_mat.set_shader_parameter("solid", false)
+		_atlas_occ_mat.set_shader_parameter("paint", _atlas_tex_closed if closed else _atlas_tex_open)
+		_atlas_occ_mat.set_shader_parameter("actor_floor_y", _occlusion_floor_y)
 		created = true
 	for layer: String in maps:
 		if not occ_mats.has(layer):
@@ -729,11 +810,14 @@ func _sync_surface_render_flags() -> void:
 		var item := item_v as MeshInstance3D
 		if item == null or not is_instance_valid(item) or _is_fx_surface(item):
 			continue
-		var thin := _is_thin_non_silhouette_shell(String(item.name))
+		var thin := bool(item.get_meta("thin_shell", false)) or _is_thin_non_silhouette_shell(String(item.name))
 		item.cast_shadow = shadow_on if (_cast_shadow_enabled and not thin) else shadow_off
 		if _occlusion_enabled and not thin:
 			var key := String(item.get_meta("sheet", ""))
-			item.material_overlay = solid_occ if key.is_empty() else (occ_mats.get(key, solid_occ) as Material)
+			if key == "_atlas" and _atlas_occ_mat != null:
+				item.material_overlay = _atlas_occ_mat
+			else:
+				item.material_overlay = solid_occ if key.is_empty() else (occ_mats.get(key, solid_occ) as Material)
 		else:
 			item.material_overlay = null
 
@@ -2182,3 +2266,261 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: Str
 	c_batch.attach(clip_socket, solid, "ClipMerged")
 	_active_solid_batch = null
 	_active_solid_parent = null
+
+
+static func _compose_atlas_images(images: Dictionary, skin_open_img: Image, skin_closed_img: Image) -> Array:
+	var atlas_open := Image.create(ATLAS_SIZE.x, ATLAS_SIZE.y, false, Image.FORMAT_RGBA8)
+	atlas_open.fill(Color(0.0, 0.0, 0.0, 0.0))
+	for layer_k: String in ATLAS_OFFSETS:
+		var dst_off: Vector2i = ATLAS_OFFSETS[layer_k]
+		var src_img: Image = skin_open_img if layer_k == "skin" else (images.get(layer_k, null) as Image)
+		if src_img == null:
+			continue
+		if src_img.get_format() != Image.FORMAT_RGBA8:
+			src_img = src_img.duplicate() as Image
+			src_img.convert(Image.FORMAT_RGBA8)
+		atlas_open.blit_rect(src_img, Rect2i(Vector2i.ZERO, src_img.get_size()), dst_off)
+	var atlas_closed := atlas_open.duplicate() as Image
+	var closed_src := skin_closed_img
+	if closed_src != null:
+		if closed_src.get_format() != Image.FORMAT_RGBA8:
+			closed_src = closed_src.duplicate() as Image
+			closed_src.convert(Image.FORMAT_RGBA8)
+		atlas_closed.blit_rect(closed_src, Rect2i(Vector2i.ZERO, closed_src.get_size()), ATLAS_OFFSETS["skin"])
+	return [atlas_open, atlas_closed]
+
+
+func _ensure_atlas_material() -> ShaderMaterial:
+	if _atlas_mat == null:
+		_atlas_mat = ShaderMaterial.new()
+		_atlas_mat.shader = PaintShader
+		_atlas_mat.set_shader_parameter("solid", false)
+		_atlas_mat.set_shader_parameter("night_ambient_floor", _night_ambient_floor)
+		_atlas_mat.set_shader_parameter("swim_waterline_uv", _swim_waterline_uv)
+		_atlas_mat.set_shader_parameter("swim_waterline_world_y", _swim_waterline_world_y)
+		_atlas_mat.set_shader_parameter("swim_submerge_mix", _swim_submerge_mix)
+		_atlas_mat.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+		_atlas_mat.set_shader_parameter("rig_world_origin", _last_snap_origin)
+	var cur_at := _atlas_tex_closed if closed else _atlas_tex_open
+	if cur_at != null:
+		_atlas_mat.set_shader_parameter("paint", cur_at)
+	return _atlas_mat
+
+
+func _rebuild_owned_atlas_textures() -> void:
+	if book == null:
+		return
+	var bare_skin: Image = book.images["skin"] as Image
+	var face_img: Image = book.images["face"] as Image
+	var head_pos: Vector2i = P.rect("skin", "头部").position
+	var open_img: Image = bare_skin.duplicate() as Image
+	open_img.blend_rect(face_img, P.rect("face", "睁眼"), head_pos)
+	var closed_img: Image = bare_skin.duplicate() as Image
+	closed_img.blend_rect(face_img, P.rect("face", "闭眼"), head_pos)
+	var pair := _compose_atlas_images(book.images, open_img, closed_img)
+	_atlas_tex_open = _update_or_create_tex(_atlas_tex_open, pair[0] as Image)
+	_atlas_tex_closed = _update_or_create_tex(_atlas_tex_closed, pair[1] as Image)
+	if _atlas_mat != null:
+		var cur_at := _atlas_tex_closed if closed else _atlas_tex_open
+		_atlas_mat.set_shader_parameter("paint", cur_at)
+		if _atlas_occ_mat != null:
+			_atlas_occ_mat.set_shader_parameter("paint", cur_at)
+
+
+func _clear_runtime_bone_batches() -> void:
+	for bn in _runtime_batched_nodes:
+		if bn != null and is_instance_valid(bn):
+			var p := bn.get_parent()
+			if p != null:
+				p.remove_child(bn)
+			bn.free()
+	_runtime_batched_nodes.clear()
+
+
+func _remap_mesh_uvs_to_atlas(mi: MeshInstance3D, sheet: String) -> void:
+	if mi == null or mi.mesh == null or not ATLAS_OFFSETS.has(sheet):
+		return
+	var arrays := mi.mesh.surface_get_arrays(0)
+	if arrays.is_empty():
+		return
+	var uvs_in: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	if uvs_in.is_empty():
+		return
+	var sheet_sz := Vector2(P.SIZES.get(sheet, Vector2i.ONE))
+	var off := Vector2(ATLAS_OFFSETS[sheet])
+	var uvs_out := PackedVector2Array()
+	uvs_out.resize(uvs_in.size())
+	for i in range(uvs_in.size()):
+		uvs_out[i] = (uvs_in[i] * sheet_sz + off) / ATLAS_SIZE_F
+	arrays[Mesh.ARRAY_TEX_UV] = uvs_out
+	var new_mesh := ArrayMesh.new()
+	new_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mi.mesh = new_mesh
+	mi.material_override = _ensure_atlas_material()
+	mi.set_meta("sheet", "_atlas")
+
+
+func _rebuild_runtime_bone_batches() -> void:
+	_clear_runtime_bone_batches()
+	if root_pelvis == null or book == null:
+		return
+	if _atlas_tex_open == null or _atlas_tex_closed == null:
+		_rebuild_owned_atlas_textures()
+	var amat := _ensure_atlas_material()
+
+	# Apply exact visibility rules (full dress / full crown hat) before merging visible static bone pieces.
+	var hide_crown: bool = int(book.settings.get("hat", 0)) in P.FULL_CROWN_HATS
+	var is_full_dress: bool = int(book.settings.get("top", 0)) in P.FULL_DRESS_TOPS
+
+	var dynamic_set: Dictionary = {}
+	for pair_v in side_locks:
+		if (pair_v as Array).size() > 0 and is_instance_valid((pair_v as Array)[0]):
+			dynamic_set[((pair_v as Array)[0] as Node).get_instance_id()] = true
+	for pair_v in front_locks:
+		if (pair_v as Array).size() > 0 and is_instance_valid((pair_v as Array)[0]):
+			dynamic_set[((pair_v as Array)[0] as Node).get_instance_id()] = true
+	for pair_v in braid_locks:
+		if (pair_v as Array).size() > 0 and is_instance_valid((pair_v as Array)[0]):
+			dynamic_set[((pair_v as Array)[0] as Node).get_instance_id()] = true
+	for tear_mi in _pet_tears:
+		if tear_mi != null and is_instance_valid(tear_mi):
+			dynamic_set[tear_mi.get_instance_id()] = true
+
+	var bone_anchors: Dictionary = {}
+	for b_node in [
+		torso_pivot,
+		head_pivot,
+		joints.get("右臂", null),
+		joints.get("右手", null),
+		joints.get("左臂", null),
+		joints.get("左手", null),
+		joints.get("右腿", null),
+		joints.get("左腿", null),
+	]:
+		if b_node is Node3D and is_instance_valid(b_node):
+			bone_anchors[(b_node as Node3D).get_instance_id()] = b_node
+
+	var buckets: Dictionary = {} # "bone_iid|thin_flag" -> Dictionary
+	var to_free: Array[MeshInstance3D] = []
+
+	for node_v in find_children("*", "MeshInstance3D", true, false):
+		var mi := node_v as MeshInstance3D
+		if mi == null or not is_instance_valid(mi) or mi.mesh == null or _is_fx_surface(mi):
+			continue
+		var sheet := String(mi.get_meta("sheet", ""))
+		if not ATLAS_OFFSETS.has(sheet):
+			continue
+		var nm := String(mi.name)
+		var vis := true
+		if sheet == "bottom" and is_full_dress:
+			vis = false
+		if (nm == "CrownCap" or nm.begins_with("Ahoge") or nm.begins_with("TopBun")) and hide_crown:
+			vis = false
+		if not vis:
+			to_free.append(mi)
+			continue
+		var is_dyn := dynamic_set.has(mi.get_instance_id()) or (locks_rig != null and locks_rig.is_ancestor_of(mi))
+		if is_dyn:
+			_remap_mesh_uvs_to_atlas(mi, sheet)
+			continue
+
+		var cur: Node3D = mi.get_parent() as Node3D
+		var rel_xf := mi.transform
+		var anchor: Node3D = null
+		while cur != null and cur != self:
+			if bone_anchors.has(cur.get_instance_id()):
+				anchor = cur
+				break
+			rel_xf = cur.transform * rel_xf
+			cur = cur.get_parent() as Node3D
+		if anchor == null:
+			_remap_mesh_uvs_to_atlas(mi, sheet)
+			continue
+
+		# Keep Head face-framing thin shells (sh=0) in their own non-shadow mesh so bangs never cast shadow onto eyes;
+		# on limbs & torso, tight 0.008m clothing/shoe shells merge cleanly with their core limb into 1 single draw!
+		var thin_bucket := (anchor == head_pivot) and _is_thin_non_silhouette_shell(nm)
+		var bkey := "%d|%d" % [anchor.get_instance_id(), 1 if thin_bucket else 0]
+		if not buckets.has(bkey):
+			buckets[bkey] = {
+				"anchor": anchor,
+				"thin": thin_bucket,
+				"verts": PackedVector3Array(),
+				"norms": PackedVector3Array(),
+				"colors": PackedColorArray(),
+				"uvs": PackedVector2Array(),
+				"indices": PackedInt32Array(),
+			}
+		var bkt: Dictionary = buckets[bkey]
+		var arrays := mi.mesh.surface_get_arrays(0)
+		var v_in: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var n_in: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var c_in: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		var uv_in: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+		var idx_in: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+		if v_in.is_empty() or uv_in.size() != v_in.size():
+			continue
+		var det := rel_xf.basis.determinant()
+		var n_basis := rel_xf.basis.inverse().transposed() if absf(det) > 1e-8 else Basis.IDENTITY
+		var flip_w := det < 0.0
+		var v_out: PackedVector3Array = bkt["verts"]
+		var n_out: PackedVector3Array = bkt["norms"]
+		var c_out: PackedColorArray = bkt["colors"]
+		var uv_out: PackedVector2Array = bkt["uvs"]
+		var idx_out: PackedInt32Array = bkt["indices"]
+		var base_v := v_out.size()
+		var sheet_sz := Vector2(P.SIZES.get(sheet, Vector2i.ONE))
+		var off := Vector2(ATLAS_OFFSETS[sheet])
+		for vi in range(v_in.size()):
+			v_out.append(rel_xf * v_in[vi])
+			n_out.append((n_basis * n_in[vi]).normalized())
+			c_out.append(c_in[vi] if vi < c_in.size() else Color.WHITE)
+			uv_out.append((uv_in[vi] * sheet_sz + off) / ATLAS_SIZE_F)
+		if not idx_in.is_empty():
+			var ti := 0
+			while ti + 2 < idx_in.size():
+				idx_out.append(base_v + idx_in[ti])
+				idx_out.append(base_v + idx_in[ti + (2 if flip_w else 1)])
+				idx_out.append(base_v + idx_in[ti + (1 if flip_w else 2)])
+				ti += 3
+		else:
+			var ui := 0
+			while ui + 2 < v_in.size():
+				idx_out.append(base_v + ui)
+				idx_out.append(base_v + ui + (2 if flip_w else 1))
+				idx_out.append(base_v + ui + (1 if flip_w else 2))
+				ui += 3
+		to_free.append(mi)
+
+	for old_mi in to_free:
+		if is_instance_valid(old_mi):
+			var p_old := old_mi.get_parent()
+			if p_old != null:
+				p_old.remove_child(old_mi)
+			old_mi.free()
+
+	for bkey in buckets.keys():
+		var bkt: Dictionary = buckets[bkey]
+		var v_arr: PackedVector3Array = bkt["verts"]
+		if v_arr.is_empty():
+			continue
+		var anchor_n: Node3D = bkt["anchor"] as Node3D
+		var is_thin_b: bool = bool(bkt["thin"])
+		var out_arrays := []
+		out_arrays.resize(Mesh.ARRAY_MAX)
+		out_arrays[Mesh.ARRAY_VERTEX] = v_arr
+		out_arrays[Mesh.ARRAY_NORMAL] = bkt["norms"]
+		out_arrays[Mesh.ARRAY_COLOR] = bkt["colors"]
+		out_arrays[Mesh.ARRAY_TEX_UV] = bkt["uvs"]
+		out_arrays[Mesh.ARRAY_INDEX] = bkt["indices"]
+		var merged_mesh := ArrayMesh.new()
+		merged_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out_arrays)
+		var merged_mi := MeshInstance3D.new()
+		merged_mi.name = ("BatchThin_" if is_thin_b else "Batch_") + String(anchor_n.name)
+		merged_mi.mesh = merged_mesh
+		merged_mi.material_override = amat
+		merged_mi.set_meta("sheet", "_atlas")
+		if is_thin_b:
+			merged_mi.set_meta("thin_shell", true)
+		anchor_n.add_child(merged_mi)
+		_runtime_batched_nodes.append(merged_mi)

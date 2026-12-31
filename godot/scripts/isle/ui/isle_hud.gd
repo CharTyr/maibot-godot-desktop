@@ -988,6 +988,15 @@ func is_autosave_visible() -> bool:
 	return _autosave_ttl > 0.0 or _autosave_vis_t > 0.02
 
 
+func is_hud_modulate_animating() -> bool:
+	return (
+		_catch_vis_t > 0.001
+		or _toast_vis_t > 0.001
+		or _autosave_vis_t > 0.001
+		or not is_equal_approx(_chrome_alpha, _last_applied_chrome_alpha)
+	)
+
+
 func _sync_banner_proxies(redraw: bool = true) -> void:
 	if _catch_proxy != null and is_instance_valid(_catch_proxy):
 		var show_catch := (not modal_blocking) and (_catch_vis_t > 0.02) and (not _catch_card.is_empty()) and _last_catch_card_rect.size.y > 0.0
@@ -2004,6 +2013,7 @@ func _process(delta: float) -> void:
 		for nb in _nearby_btns:
 			if nb != null:
 				nb.modulate.a = _chrome_alpha
+		queue_redraw()
 	var want_nearby_vis := (not _nearby_entries.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	var cur_mm_drawn := _should_draw_minimap() and _minimap_rect.has_area()
 	var nearby_vis_changed := (_ctx_btn.visible != want_nearby_vis) or (cur_mm_drawn != _last_minimap_drawn)

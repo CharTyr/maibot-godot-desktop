@@ -405,6 +405,7 @@ func _ensure_scene_nodes_built() -> void:
 	add_child(sprite_mi)
 
 	voxel_rig = VoxelRigScript.new()
+	voxel_rig.runtime_bone_batch_enabled = true
 	voxel_rig.name = "VoxelCharacterRig"
 	add_child(voxel_rig)
 

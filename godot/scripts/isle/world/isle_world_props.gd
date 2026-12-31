@@ -140,6 +140,9 @@ var _visitors_today_cache: Array[String] = []
 var _prop_nodes: Dictionary = {} # placement_id -> Node3D
 var hidden_edit_pid: String = "" # Placement currently hidden while rotating/moving in Outdoor Decor mode
 var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
+var _flora_mm_nodes: Dictionary = {} # "flora_id|variant" -> MultiMeshInstance3D
+var _flora_batches_dirty: bool = false
+var _prop_mm_proto_cache: Dictionary = {} # cache_key -> {mesh: ArrayMesh, cast_shadow: int, child_xf: Transform3D}
 var _cleared_ambient_flora_ref: Dictionary = {}
 var _cleared_flora_by_acre: Dictionary = {}
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
@@ -481,6 +484,9 @@ func _exit_tree() -> void:
 	_m8_fw_design_tex_cache.clear()
 	_design_mat_cache.clear()
 	_design_mm_nodes.clear()
+	_flora_mm_nodes.clear()
+	_flora_batches_dirty = false
+	_prop_mm_proto_cache.clear()
 	_extra_bobbers.clear()
 	IslePlant3D.clear_cache()
 	IsleTree3D.clear_cache()
@@ -1475,6 +1481,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			queue_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "island_black_pine", 0.98, float(((si * 67) % 50) - 25), si % 2, false)
 			queue_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "island_oak" if (si % 2 == 0) else "island_cedar", 0.90, float(((si * 113 + 35) % 50) - 25), (si + 1) % 2, false)
 			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
+		_instance_repeated_static_submeshes(root, "HorizonStatic", {})
 
 	# Commit all horizon tree MultiMeshInstance3D batches (INSTANCE_CUSTOM carries bounce + recede; instance uniform = 0!)
 	# Strictly reuse bound ArrayMesh + materials across spatial zones (zero duplicate mesh/material variants).
@@ -3724,6 +3731,7 @@ func clear_dynamic_props() -> void:
 		if fn != null and is_instance_valid(fn):
 			fn.queue_free()
 	_acre_flora_nodes.clear()
+	_clear_ambient_flora_multimeshes()
 	for bk in _bridge_nodes.keys():
 		var bn: Node3D = _bridge_nodes[bk] as Node3D
 		if bn != null and is_instance_valid(bn):
@@ -4395,6 +4403,8 @@ func _drain_camera_stream(deadline: int) -> void:
 			_stream_pending = false
 		if deadline > 0 and Time.get_ticks_usec() >= deadline:
 			break
+	if _flora_batches_dirty:
+		_flush_ambient_flora_multimeshes()
 
 
 func _remove_prop(pid: String) -> void:
@@ -4979,19 +4989,11 @@ func _sync_flora_holder(key: Vector2i) -> void:
 	var holder := Node3D.new()
 	holder.name = "FloraAcre_%d_%d" % [ax, az]
 	holder.set_meta("flora_sig", flora_rev_sig)
-	_flora_root.add_child(holder)
 	var flora_entries := collect_acre_ambient_flora(tile_map, ax, az, _current_season_id, _cleared_ambient_flora_ref)
-	for f_v in flora_entries.values():
-		var fd := f_v as Dictionary
-		_add_catalog_piece(
-			holder,
-			String(fd["flora_id"]),
-			fd["pos"] as Vector3,
-			float(fd["rot_deg"]),
-			fd["scale"] as Vector3,
-			String(fd["variant"])
-		)
+	holder.set_meta("flora_entries", flora_entries)
+	_flora_root.add_child(holder)
 	_acre_flora_nodes[key] = holder
+	_flora_batches_dirty = true
 
 
 func _prune_flora_holders(center: Vector2i, radius: int) -> void:
@@ -4999,11 +5001,14 @@ func _prune_flora_holders(center: Vector2i, radius: int) -> void:
 	for ak: Vector2i in _acre_flora_nodes:
 		if absi(ak.x - center.x) > radius or absi(ak.y - center.y) > radius:
 			stale.append(ak)
+	if stale.is_empty():
+		return
 	for ak in stale:
 		var fn: Node3D = _acre_flora_nodes[ak] as Node3D
 		if fn != null and is_instance_valid(fn):
 			fn.queue_free()
 		_acre_flora_nodes.erase(ak)
+	_flora_batches_dirty = true
 
 
 func play_tree_shake(pid: String) -> void:
@@ -7453,11 +7458,12 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		_apply_tree_ground_bounce(t_mi_mt if t_mi_mt != null else trunk_mt, _tree_ground_bounce_color(false))
 		root.add_child(trunk_mt)
 		IslePlant3D.build_tree_grounding_embrace(root, IsleTree3D.get_embrace_species(arch_mt), _current_season_id, is_lk_mt, (seed_mt >> 7) % 3, catalog, false)
+		var bag_xfs: Array[Transform3D] = []
 		for off: Vector3 in IsleTree3D.get_fruit_offsets(arch_mt, var_mt):
-			var bag_w := Node3D.new()
-			bag_w.position = off
-			IslePlant3D.build_money_bag(bag_w, catalog)
-			trunk_mt.add_child(bag_w)
+			bag_xfs.append(Transform3D(Basis.IDENTITY, off))
+		_spawn_repeated_visual_as_multimesh(trunk_mt, "MoneyBagMM", "money_bag_hang", bag_xfs, func(tmp: Node3D) -> void:
+			IslePlant3D.build_money_bag(tmp, catalog)
+		)
 		return root
 
 	if kind == "clam_spurt":
@@ -7540,14 +7546,15 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			if fruit_id.is_empty():
 				fruit_id = def_fruit
 			var fr_idx := 0
+			var fr_sc := 0.88 if is_palm else 0.82
+			var fr_xfs: Array[Transform3D] = []
 			for off: Vector3 in IsleTree3D.get_fruit_offsets(arch, var_t):
-				var fr_w := Node3D.new()
-				fr_w.position = off
-				fr_w.scale = Vector3.ONE * (0.88 if is_palm else 0.82)
-				fr_w.rotation_degrees.y = float((seed_h + fr_idx * 97) % 360)
-				IslePlant3D.build_fruit(fr_w, fruit_id, catalog, true)
-				fc.add_child(fr_w)
+				var fr_yaw := deg_to_rad(float((seed_h + fr_idx * 97) % 360))
+				fr_xfs.append(Transform3D(Basis(Vector3.UP, fr_yaw).scaled(Vector3.ONE * fr_sc), off))
 				fr_idx += 1
+			_spawn_repeated_visual_as_multimesh(fc, "FruitClusterMM", "fruit_hang|" + fruit_id, fr_xfs, func(tmp: Node3D) -> void:
+				IslePlant3D.build_fruit(tmp, fruit_id, catalog, true)
+			)
 			trunk_w.add_child(fc)
 		return root
 
@@ -7574,15 +7581,20 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		# M7 3-Stem Asymmetric Mendelian Flower Cluster (toon_palette wind_sway!) + Blue/Gold Shimmer + Watered Dew!
 		var fmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var fh := absi(cx * 919 ^ cz * 4211)
+		var eff_fiid := fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red"))
 		var offsets_f := [Vector3(-0.36, 0.0, -0.22), Vector3(0.38, 0.0, -0.10), Vector3(0.02, 0.0, 0.34)]
 		var scales_f := [1.56, 1.44, 1.50]
+		var stem_xfs: Array[Transform3D] = []
 		for si in range(3):
-			var stem_w := Node3D.new()
-			stem_w.position = offsets_f[si]
-			stem_w.rotation_degrees.y = float(((fh + si * 37) % 50) - 25)
-			stem_w.scale = Vector3.ONE * float(scales_f[si])
-			IsleItemModelForgeScript._build_mendelian_flower(stem_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true, catalog)
-			root.add_child(stem_w)
+			var syaw := deg_to_rad(float(((fh + si * 37) % 50) - 25))
+			stem_xfs.append(Transform3D(Basis(Vector3.UP, syaw).scaled(Vector3.ONE * float(scales_f[si])), offsets_f[si]))
+		if bool(fmd.get("lush", false)) and not bool(fmd.get("wilted", false)):
+			var lyaw := deg_to_rad(float((fh % 70) - 35))
+			stem_xfs.append(Transform3D(Basis(Vector3.UP, lyaw).scaled(Vector3.ONE * 1.38), Vector3(-0.08, 0.0, -0.34)))
+		var fl_key := _mendelian_flower_mm_key(eff_fiid, fmd)
+		_spawn_repeated_visual_as_multimesh(root, "FlowerClusterMM", fl_key, stem_xfs, func(tmp: Node3D) -> void:
+			IsleItemModelForgeScript._build_mendelian_flower(tmp, eff_fiid, fmd, true, catalog)
+		)
 		var f_col := String(fmd.get("color", ""))
 		var f_sp := String(fmd.get("species", ""))
 		if f_sp == "rose" and (f_col == "gold" or f_col == "blue"):
@@ -7595,13 +7607,6 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			root.add_child(rl)
 			var spk := _make_dew_orb(0.048, "window_night" if f_col == "gold" else "sky_water")
 			spk.position = Vector3(0.18, 0.66, 0.12); root.add_child(spk)
-		if bool(fmd.get("lush", false)) and not bool(fmd.get("wilted", false)):
-			var lush_w := Node3D.new()
-			lush_w.position = Vector3(-0.08, 0.0, -0.34)
-			lush_w.rotation_degrees.y = float((fh % 70) - 35)
-			lush_w.scale = Vector3.ONE * 1.38
-			IsleItemModelForgeScript._build_mendelian_flower(lush_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true, catalog)
-			root.add_child(lush_w)
 		if bool(fmd.get("watered_today", false)):
 			for di in range(2):
 				var dr := _make_dew_orb(0.044, "sky_water")
@@ -7711,13 +7716,15 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 					slots_off = [Vector3(-0.34, soil_y, -0.04), Vector3(0.0, soil_y, 0.06), Vector3(0.34, soil_y, -0.02)]
 				else:
 					slots_off = [Vector3(-0.10, soil_y, -0.06), Vector3(0.11, soil_y, -0.03), Vector3(0.0, soil_y, 0.10)]
+				var pl_sc := 1.38 if iid == "furn_garden_planter_box" else 1.28
+				var pl_xfs: Array[Transform3D] = []
 				for so_i in range(slots_off.size()):
-					var pw := Node3D.new()
-					pw.position = slots_off[so_i]
-					pw.rotation_degrees.y = float(so_i * 47 - 30)
-					pw.scale = Vector3.ONE * (1.38 if iid == "furn_garden_planter_box" else 1.28)
-					IsleItemModelForgeScript._build_mendelian_flower(pw, pl_iid, pl_meta, true, catalog)
-					root.add_child(pw)
+					var pyaw := deg_to_rad(float(so_i * 47 - 30))
+					pl_xfs.append(Transform3D(Basis(Vector3.UP, pyaw).scaled(Vector3.ONE * pl_sc), slots_off[so_i]))
+				var pl_key := _mendelian_flower_mm_key(pl_iid, pl_meta)
+				_spawn_repeated_visual_as_multimesh(root, "PlanterFlowersMM", pl_key, pl_xfs, func(tmp: Node3D) -> void:
+					IsleItemModelForgeScript._build_mendelian_flower(tmp, pl_iid, pl_meta, true, catalog)
+				)
 		if not is_pop_hab:
 			if model.has_meta("live_sea_3d"):
 				root.set_meta("live_sea_3d", model.get_meta("live_sea_3d"))
@@ -8562,6 +8569,7 @@ func _merge_static_landmark_meshes(root: Node3D, name_prefix: String = "MergedSt
 			for gch in n3.get_children():
 				queue.append({"node": gch, "xf": sub_xf})
 	if to_remove.size() <= 1:
+		_instance_repeated_static_submeshes(root, name_prefix, excl_set)
 		return
 	for mi_old in to_remove:
 		var p_old := mi_old.get_parent()
@@ -8596,6 +8604,247 @@ func _merge_static_landmark_meshes(root: Node3D, name_prefix: String = "MergedSt
 		mi_s.cast_shadow = int(sb["cast"]) as GeometryInstance3D.ShadowCastingSetting
 		root.add_child(mi_s)
 		idx_out += 1
+	_instance_repeated_static_submeshes(root, name_prefix, excl_set)
+
+
+static func _mendelian_flower_mm_key(item_id: String, fmd: Dictionary) -> String:
+	return "m7flower|%s|%s|%s|%d|%d" % [
+		item_id,
+		String(fmd.get("species", "")),
+		String(fmd.get("color", "")),
+		int(fmd.get("stage", 3)),
+		1 if bool(fmd.get("wilted", false)) else 0,
+	]
+
+
+func _get_or_build_mm_proto(cache_key: String, build_proto_fn: Callable) -> Dictionary:
+	var full_key := "%s|%d" % [cache_key, catalog.get_instance_id() if catalog != null else 0]
+	if _prop_mm_proto_cache.has(full_key):
+		return _prop_mm_proto_cache[full_key] as Dictionary
+	var tmp := Node3D.new()
+	build_proto_fn.call(tmp)
+	var found_mi: MeshInstance3D = null
+	var rel_xf := Transform3D.IDENTITY
+	if tmp.get_child_count() == 1 and tmp.get_child(0) is MeshInstance3D:
+		found_mi = tmp.get_child(0) as MeshInstance3D
+		rel_xf = found_mi.transform
+	else:
+		var all_mis := tmp.find_children("*", "MeshInstance3D", true, false)
+		if all_mis.size() == 1:
+			found_mi = all_mis[0] as MeshInstance3D
+			var cur: Node = found_mi
+			while cur != null and cur != tmp and cur is Node3D:
+				rel_xf = (cur as Node3D).transform * rel_xf
+				cur = cur.get_parent()
+	if found_mi == null or found_mi.mesh == null or found_mi.mesh.get_surface_count() == 0:
+		tmp.free()
+		return {}
+	var base_mesh := found_mi.mesh.duplicate(false) as ArrayMesh
+	if base_mesh == null:
+		tmp.free()
+		return {}
+	for s in range(base_mesh.get_surface_count()):
+		var mat: Material = found_mi.material_override
+		if mat == null:
+			mat = found_mi.get_surface_override_material(s)
+		if mat == null:
+			mat = found_mi.mesh.surface_get_material(s)
+		if mat != null:
+			base_mesh.surface_set_material(s, mat)
+	var proto := {
+		"mesh": base_mesh,
+		"cast_shadow": int(found_mi.cast_shadow),
+		"layers": found_mi.layers,
+		"child_xf": rel_xf,
+	}
+	tmp.free()
+	_prop_mm_proto_cache[full_key] = proto
+	return proto
+
+
+func _spawn_repeated_visual_as_multimesh(
+	parent: Node3D,
+	mm_name: String,
+	cache_key: String,
+	transforms: Array[Transform3D],
+	build_proto_fn: Callable
+) -> void:
+	if parent == null or transforms.is_empty():
+		return
+	var proto := _get_or_build_mm_proto(cache_key, build_proto_fn)
+	if proto.is_empty():
+		for xf in transforms:
+			var fb := Node3D.new()
+			fb.transform = xf
+			build_proto_fn.call(fb)
+			parent.add_child(fb)
+		return
+	var child_xf: Transform3D = proto["child_xf"] as Transform3D
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = proto["mesh"] as Mesh
+	mm.instance_count = transforms.size()
+	for i in range(transforms.size()):
+		mm.set_instance_transform(i, transforms[i] * child_xf)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = mm_name
+	mmi.multimesh = mm
+	mmi.cast_shadow = int(proto["cast_shadow"]) as GeometryInstance3D.ShadowCastingSetting
+	mmi.layers = int(proto["layers"])
+	parent.add_child(mmi)
+
+
+func _clear_ambient_flora_multimeshes() -> void:
+	for fk in _flora_mm_nodes.keys():
+		var mmi: MultiMeshInstance3D = _flora_mm_nodes[fk] as MultiMeshInstance3D
+		if mmi != null and is_instance_valid(mmi):
+			mmi.queue_free()
+	_flora_mm_nodes.clear()
+	_flora_batches_dirty = false
+
+
+func _flush_ambient_flora_multimeshes() -> void:
+	_flora_batches_dirty = false
+	if _flora_root == null or not is_instance_valid(_flora_root):
+		return
+	var grouped: Dictionary = {} # "flora_id|variant" -> {fid, var_s, xfs: Array[Transform3D]}
+	for ak: Vector2i in _acre_flora_nodes:
+		var holder: Node3D = _acre_flora_nodes[ak] as Node3D
+		if holder == null or not is_instance_valid(holder) or not holder.has_meta("flora_entries"):
+			continue
+		var entries: Dictionary = holder.get_meta("flora_entries") as Dictionary
+		for fd_v in entries.values():
+			var fd := fd_v as Dictionary
+			var fid := String(fd.get("flora_id", ""))
+			if fid.is_empty():
+				continue
+			var var_s := String(fd.get("variant", "default"))
+			var gkey := fid + "|" + var_s
+			if not grouped.has(gkey):
+				grouped[gkey] = {"fid": fid, "var_s": var_s, "xfs": [] as Array[Transform3D]}
+			var pos: Vector3 = fd["pos"] as Vector3
+			var yaw := deg_to_rad(float(fd["rot_deg"]))
+			var sc: Vector3 = fd["scale"] as Vector3
+			(grouped[gkey]["xfs"] as Array[Transform3D]).append(Transform3D(Basis(Vector3.UP, yaw).scaled(sc), pos))
+
+	var stale_keys: Array[String] = []
+	for ex_k: String in _flora_mm_nodes.keys():
+		if not grouped.has(ex_k):
+			stale_keys.append(ex_k)
+	for sk in stale_keys:
+		var old_mmi: MultiMeshInstance3D = _flora_mm_nodes[sk] as MultiMeshInstance3D
+		if old_mmi != null and is_instance_valid(old_mmi):
+			old_mmi.queue_free()
+		_flora_mm_nodes.erase(sk)
+
+	for gkey: String in grouped.keys():
+		var g: Dictionary = grouped[gkey] as Dictionary
+		var fid_g := String(g["fid"])
+		var var_g := String(g["var_s"])
+		var xfs_g: Array[Transform3D] = g["xfs"] as Array[Transform3D]
+		var proto := _get_or_build_mm_proto("flora|" + gkey, func(tmp: Node3D) -> void:
+			var inst := _instantiate_catalog_block(fid_g, var_g, false)
+			if inst != null:
+				tmp.add_child(inst)
+		)
+		if proto.is_empty():
+			continue
+		var child_xf: Transform3D = proto["child_xf"] as Transform3D
+		var mmi_f: MultiMeshInstance3D = _flora_mm_nodes.get(gkey, null) as MultiMeshInstance3D
+		if mmi_f == null or not is_instance_valid(mmi_f):
+			mmi_f = MultiMeshInstance3D.new()
+			mmi_f.name = "FloraMM_%s_%s" % [fid_g, var_g]
+			var mm_new := MultiMesh.new()
+			mm_new.transform_format = MultiMesh.TRANSFORM_3D
+			mmi_f.multimesh = mm_new
+			_flora_root.add_child(mmi_f)
+			_flora_mm_nodes[gkey] = mmi_f
+		var mm := mmi_f.multimesh
+		mm.mesh = proto["mesh"] as Mesh
+		mm.instance_count = xfs_g.size()
+		for idx in range(xfs_g.size()):
+			mm.set_instance_transform(idx, xfs_g[idx] * child_xf)
+		mmi_f.cast_shadow = int(proto["cast_shadow"]) as GeometryInstance3D.ShadowCastingSetting
+		mmi_f.layers = int(proto["layers"])
+
+
+func _instance_repeated_static_submeshes(root: Node3D, name_prefix: String, excl_set: Dictionary) -> void:
+	if root == null or name_prefix.contains("Horizon") or name_prefix.contains("Boundary"):
+		return
+	if root == null:
+		return
+	var groups: Dictionary = {} # sig -> {mesh: Mesh, mats: Array, cast: int, layers: int, items: Array}
+	var queue: Array[Dictionary] = []
+	for ch in root.get_children():
+		queue.append({"node": ch, "xf": Transform3D.IDENTITY})
+	while not queue.is_empty():
+		var item: Dictionary = queue.pop_front()
+		var n := item["node"] as Node
+		if excl_set.has(n) or n.name == OutdoorBuildingBuilder.ROOF_GROUP_NAME or n.has_meta("is_building_roof_group") or n.has_meta("_venue_bldg_rec") or n.has_meta("_stall_lamp_rec") or n.name == OutdoorBuildingBuilder.VENUE_LAMP_NODE_NAME or n.name == "StallManagerLamp":
+			continue
+		var parent_xf := item["xf"] as Transform3D
+		if n is MeshInstance3D and not n.has_meta("_mv_prim"):
+			var mi := n as MeshInstance3D
+			if not mi.visible or mi.mesh == null or mi.get_child_count() > 0 or mi.material_overlay != null:
+				continue
+			var sc := mi.mesh.get_surface_count()
+			if sc <= 0 or not (mi.mesh is ArrayMesh):
+				continue
+			var mats: Array[Material] = []
+			var mat_ids := PackedStringArray()
+			for s in range(sc):
+				var m: Material = mi.material_override
+				if m == null:
+					m = mi.get_surface_override_material(s)
+				if m == null:
+					m = mi.mesh.surface_get_material(s)
+				mats.append(m)
+				mat_ids.append(str(m.get_instance_id()) if m != null else "0")
+			var sig := "%d|%s|%d|%d" % [mi.mesh.get_instance_id(), ",".join(mat_ids), int(mi.cast_shadow), mi.layers]
+			if not groups.has(sig):
+				groups[sig] = {"mesh": mi.mesh, "mats": mats, "cast": int(mi.cast_shadow), "layers": mi.layers, "items": []}
+			(groups[sig]["items"] as Array).append({"mi": mi, "xf": parent_xf * mi.transform})
+		elif n is Node3D and not (n is CollisionObject3D) and not (n is OmniLight3D) and not (n is MeshInstance3D) and not (n is MultiMeshInstance3D):
+			var n3 := n as Node3D
+			if not n3.visible:
+				continue
+			var sub_xf := parent_xf * n3.transform
+			for gch in n3.get_children():
+				queue.append({"node": gch, "xf": sub_xf})
+
+	var mm_idx := 0
+	for sig: String in groups.keys():
+		var g: Dictionary = groups[sig] as Dictionary
+		var items: Array = g["items"] as Array
+		if items.size() < 2:
+			continue
+		var base_am := (g["mesh"] as ArrayMesh).duplicate(false) as ArrayMesh
+		if base_am == null:
+			continue
+		var mats_g: Array = g["mats"] as Array
+		for s in range(base_am.get_surface_count()):
+			if s < mats_g.size() and mats_g[s] != null:
+				base_am.surface_set_material(s, mats_g[s] as Material)
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = base_am
+		mm.instance_count = items.size()
+		for i in range(items.size()):
+			var entry: Dictionary = items[i] as Dictionary
+			mm.set_instance_transform(i, entry["xf"] as Transform3D)
+			var old_mi := entry["mi"] as MeshInstance3D
+			if is_instance_valid(old_mi):
+				var p_old := old_mi.get_parent()
+				if p_old != null:
+					p_old.remove_child(old_mi)
+				old_mi.free()
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "%s_CatMM%d" % [name_prefix, mm_idx]
+		mmi.multimesh = mm
+		mmi.cast_shadow = int(g["cast"]) as GeometryInstance3D.ShadowCastingSetting
+		mmi.layers = int(g["layers"])
+		root.add_child(mmi)
+		mm_idx += 1
 
 
 func _make_palette_box(sz: Vector3, ramp_name: String) -> MeshInstance3D:

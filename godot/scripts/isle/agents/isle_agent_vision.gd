@@ -611,6 +611,20 @@ static func _hits_mesh(node: Node, start: Vector3, end: Vector3) -> bool:
 	if node is MeshInstance3D and node.mesh != null:
 		var box: AABB = node.global_transform * node.get_aabb()
 		return box.intersects_segment(start, end) != null
+	if node is MultiMeshInstance3D:
+		var mmi := node as MultiMeshInstance3D
+		var mm := mmi.multimesh
+		if mm != null and mm.mesh != null and mm.instance_count > 0:
+			var outer_box: AABB = mmi.global_transform * mmi.get_aabb()
+			if outer_box.intersects_segment(start, end) == null:
+				return false
+			var mesh_aabb := mm.mesh.get_aabb()
+			var g_xf := mmi.global_transform
+			for idx in range(mm.instance_count):
+				var ibox: AABB = (g_xf * mm.get_instance_transform(idx)) * mesh_aabb
+				if ibox.intersects_segment(start, end) != null:
+					return true
+		return false
 	for child in node.get_children():
 		if _hits_mesh(child, start, end):
 			return true

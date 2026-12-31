@@ -419,8 +419,69 @@ func _check_3_indoor_vignettes_and_hobby_fishing() -> void:
 	var v_rd: Dictionary = k.personal_life.try_indoor_vignette(k, cid3, true)
 	_check(bool(v_rd.get("ok", false)) and String(v_rd.get("kind", "")) == "bookshelf", "阅读 resident selects indoor bookshelf vignette", v_rd)
 
-	# Exit outdoors for real hobby fishing test!
+	# Research Bug #4: Autonomous indoor vignette (force=false) in a 4-item room uses weighted top-3 selection (no A-B-A-B ping-pong!)
+	var seen_v_kinds: Dictionary = {}
+	for _vi in range(20):
+		var v_auto: Dictionary = k.personal_life.try_indoor_vignette(k, cid3, false)
+		if bool(v_auto.get("ok", false)):
+			var vk_a := String(v_auto.get("kind", ""))
+			if not vk_a.is_empty():
+				seen_v_kinds[vk_a] = int(seen_v_kinds.get(vk_a, 0)) + 1
+				var vst_cur := k.personal_life._indoor_vignette_state.get(cid3, {}) as Dictionary
+				vst_cur["last_kind"] = vk_a
+				k.personal_life._indoor_vignette_state[cid3] = vst_cur
+		if k.indoor_world.is_resident_walking_indoors(cid3):
+			var rec_w := k.indoor_world._presence.get(cid3, {}) as Dictionary
+			rec_w["waypoints"] = []
+			rec_w["wp_idx"] = 0
+			rec_w["pending_action"] = {}
+			k.indoor_world._presence[cid3] = rec_w
+	_check(seen_v_kinds.size() >= 3, "Research Bug #4: 20 autonomous indoor vignette picks visit >= 3 distinct kinds (no A-B ping-pong)", seen_v_kinds)
+
+	# Research Bug #1: Strict tag/tool_kind classification (no substring false positives!)
+	_check(k.personal_life._classify_indoor_vignette_item("furn_mermaid_vanity", k.db) == "mirror", "Research Bug #1: furn_mermaid_vanity tagged vanity -> mirror vignette")
+	_check(k.hero_life.classify_vignette_item(k, "furn_piano_bench_velvet") == "", "Research Bug #1: furn_piano_bench_velvet is NOT misclassified as instrument")
+	_check(k.hero_life.classify_vignette_item(k, "furn_piano_upright") == "instrument", "Research Bug #1: furn_piano_upright still classified as instrument")
+	# Ensure autonomy has bound villagers/db context just like live frame 1
+	k.autonomy.tick(0.02, k.villagers, k.world_props, k.tile_map, 10, k.clock.get_current_day_key(), k.session.world_seed, k.tile_nav, k.player_actor, k.db, k.world_props.catalog, true)
+	k.session.commit_op("player", "give_cabinet_no_net", func() -> Dictionary:
+		for si_c in range(pk3.capacity):
+			pk3.edit_slots()[si_c] = {}
+		return pk3.add_item("furn_hutch_china_cabinet", 1)
+	, "", {}, false, PackedStringArray(["residents"]))
+	_check(not k.autonomy._resident_owns_tool_kind(cid3, "net"), "Research Bug #1: furn_hutch_china_cabinet NEVER falsely matches net tool_kind")
+	k.session.commit_op("player", "give_real_net", func() -> Dictionary:
+		return pk3.add_item("tool_flimsy_net", 1)
+	, "", {}, false, PackedStringArray(["residents"]))
+	_check(k.autonomy._resident_owns_tool_kind(cid3, "net"), "Research Bug #1: tool_flimsy_net matches net tool_kind")
+
+	# Research Bug #2: Player takeover immediately releases personal_life duty claims!
+	_check(k.personal_life.claim_duty_target("crop_water:test_claim_bug2", cid3), "claim duty target before takeover")
+	k.autonomy.claim(cid3, "player", "", "claim_release_bug2")
+	_check(k.personal_life.get_duty_target_owner("crop_water:test_claim_bug2").is_empty(), "Research Bug #2: takeover immediately releases all duty claims for resident")
+	k.autonomy.release(cid3, "player", -1, 12, k.clock.get_current_day_key(), k.session.world_seed, k.tile_map, "", "claim_release_bug2")
+
+	# Exit outdoors for hourly seat retention + real hobby fishing test!
 	k.indoor_world.exit_home_for(k, cid3, true)
+
+	# Research Bug #3: Seated outdoor resident stays seated across exact hour rollover (no hourly mass stand-up!)
+	var act3_seat: ValleyResidentActor = k.get_resident_actor(cid3)
+	var plaza_mid: Vector3 = k.tile_map.cell_center_world(k.tile_map.get_plaza_origin().x + 3, k.tile_map.get_plaza_origin().y + 3)
+	var seat_cands: Array[Dictionary] = k.autonomy._collect_outdoor_seat_candidates(cid3, plaza_mid, k.tile_map, k.tile_nav, k.db, k.world_props, 28.0)
+	_check(not seat_cands.is_empty(), "found real outdoor seat for hourly rollover retention check")
+	if not seat_cands.is_empty() and act3_seat != null:
+		var sc0: Dictionary = seat_cands[0]
+		var seated_ok: bool = k.autonomy.seat_resident_at_outdoor_socket(cid3, act3_seat, String(sc0["pid"]), sc0["seat"] as Dictionary, k.world_props, k.tile_map)
+		_check(seated_ok, "seated res3 on real outdoor bench before hour rollover")
+		var p_pre := k.autonomy.plans.get(cid3, {}) as Dictionary
+		p_pre["day_key"] = k.clock.get_current_day_key()
+		p_pre["slot_hour"] = 10
+		p_pre["seat_timer"] = 25.0
+		k.autonomy.plans[cid3] = p_pre
+		k.autonomy.tick(0.05, k.villagers, k.world_props, k.tile_map, 11, k.clock.get_current_day_key(), k.session.world_seed, k.tile_nav, k.player_actor, k.db, k.world_props.catalog, true)
+		var p_after_hr: Dictionary = k.autonomy.plans.get(cid3, {}) as Dictionary
+		_check(String(p_after_hr.get("mode", "")) == "seated" and int(p_after_hr.get("slot_hour", -1)) == 11, "Research Bug #3: seated resident stays seated across hour rollover (10->11)", p_after_hr)
+		k.autonomy.stand_up_resident_if_seated(cid3, act3_seat, k.world_props, k.tile_map)
 	IsleResidentTraitsScript.commit_resident_profile_tags(k.session, st3, ["专注"], ["钓鱼"], "普通", "player")
 	k.session.commit_op("player", "give_res3_rod", func() -> Dictionary:
 		return pk3.add_item("tool_flimsy_rod", 1)

@@ -1371,7 +1371,9 @@ func set_indoor_prop_for(k: Node, cid: String, prop_id: String, face_xz: Vector2
 	if not _presence.has(key):
 		return
 	var rec := _presence[key] as Dictionary
-	rec["prop"] = prop_id.strip_edges()
+	var prev_prop := String(rec.get("prop", ""))
+	var next_prop := prop_id.strip_edges()
+	rec["prop"] = next_prop
 	if face_xz.length_squared() > 0.001:
 		rec["facing_xz"] = face_xz.normalized()
 	_presence[key] = rec
@@ -1381,11 +1383,11 @@ func set_indoor_prop_for(k: Node, cid: String, prop_id: String, face_xz: Vector2
 			var act: ValleyResidentActor = (k.player_actor if key == "clover" else (stg._indoor_npc_actors.get(key, null) as ValleyResidentActor))
 			if act != null and is_instance_valid(act):
 				var cat := _resolve_catalog(k)
-				if rec["prop"].is_empty():
-					if String(act.equipped_prop_id) in ["book", "paintbrush", "tea_cup", "coffee_cup", "croissant"]:
+				if next_prop.is_empty():
+					if not prev_prop.is_empty() and String(rec.get("activity", "")) != "read" and String(act.equipped_prop_id) == prev_prop:
 						act.unequip_handheld_prop(false)
-				elif cat != null and String(act.equipped_prop_id) != String(rec["prop"]):
-					act.equip_handheld_prop(cat, String(rec["prop"]))
+				elif cat != null and String(act.equipped_prop_id) != next_prop:
+					act.equip_handheld_prop(cat, next_prop)
 
 
 func sit_for(

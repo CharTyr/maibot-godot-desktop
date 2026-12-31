@@ -2253,8 +2253,6 @@ func _resident_owns_tool_kind(cid: String, kind: String) -> bool:
 			continue
 		if String((_bound_db.get_item(iid) as Dictionary).get("tool_kind", "")) == kind:
 			return true
-		if kind == "net" and (iid.find("net") >= 0):
-			return true
 	return false
 
 
@@ -2594,6 +2592,11 @@ func tick(
 				else:
 					_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
 					p = plans[cid] as Dictionary
+			elif not p.is_empty() and cur_mode_chk in ["seated", "walk_to_seat", "social"]:
+				# Keep mid-seat / mid-greeting residents naturally finishing their activity across hour rollover.
+				p["day_key"] = day_key
+				p["slot_hour"] = clock_hour
+				plans[cid] = p
 			else:
 				_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
 				p = plans[cid] as Dictionary
@@ -3443,7 +3446,7 @@ func _find_semantic_outdoor_goal(
 		var act_spec: Dictionary = {}
 		if not has_fl and not _last_is_raining and pk in ["flower", "crop"] and can_water(pd, garden):
 			act_spec = {"id": "water_garden", "label": "正在照料庭院花草", "short": "照料花草", "bubble": "flower"}
-		elif not has_ea and not _last_is_raining and pk == "furniture" and (piid == "furn_artist_easel_canvas" or piid.find("easel") >= 0 or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "art")))):
+		elif not has_ea and not _last_is_raining and pk == "furniture" and (piid == "furn_artist_easel_canvas" or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "art")))):
 			act_spec = {"id": "easel", "label": "正在户外画架前写生", "short": "户外写生", "bubble": "star"}
 		elif not has_in and not _last_is_raining and pk == "furniture" and (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "instrument"))):
 			act_spec = {"id": "instrument", "label": "正在弹奏户外乐器", "short": "弹奏乐器", "bubble": "music"}

@@ -2561,14 +2561,13 @@ func _pick_scenic_stroll_destination(k: Node) -> Dictionary:
 static func classify_vignette_item(k: Node, iid: String, uid: String = "") -> String:
 	if k == null or k.db == null or iid.is_empty():
 		return ""
-	var low := iid.to_lower()
 	if bool(k._is_jukebox_item(iid)):
 		return "jukebox"
-	if bool(k.db.item_has_tag(iid, "music")) or low.find("piano") >= 0 or low.find("guitar") >= 0 or low.find("harp") >= 0 or low.find("cello") >= 0 or low.find("violin") >= 0 or low.find("drum") >= 0 or low.find("marimba") >= 0 or low.find("flute") >= 0:
+	if bool(k.db.item_has_tag(iid, "instrument")):
 		return "instrument"
-	if low.find("easel") >= 0 or low.find("canvas") >= 0 or low.find("paint_set") >= 0:
+	if iid == "furn_artist_easel_canvas" or k.db.item_has_tag(iid, "art"):
 		return "easel"
-	if k.db.item_has_tag(iid, "vanity") or k.db.item_has_tag(iid, "mirror") or low.find("vanity") >= 0 or low.find("mirror") >= 0:
+	if k.db.item_has_tag(iid, "vanity") or k.db.item_has_tag(iid, "mirror"):
 		return "mirror"
 	if k.db.item_has_tag(iid, "hearth") or iid == "furn_campfire":
 		var stg_h: Variant = k.get("_interior_stage")

@@ -5913,6 +5913,7 @@ func _on_autonomy_control_changed(cid: String, prev_owner: String, new_owner: St
 	if new_owner != "autonomy":
 		if personal_life != null:
 			personal_life.cancel_hobby_fishing(self, cid)
+			personal_life.release_all_claims_for(cid)
 		if indoor_world != null and indoor_world.has_method("clear_indoor_prop_for"):
 			indoor_world.clear_indoor_prop_for(self, cid)
 	if _resident_gateway != null and is_instance_valid(_resident_gateway) and _resident_gateway.has_method("on_resident_control_changed"):

@@ -105,6 +105,7 @@ var _fish_hobby_cd: Dictionary = {} # cid -> remaining_sec
 var _active_hobby_fishers: Dictionary = {} # cid -> {"started_s": float, "restore_slot": int, "water": Vector2i, "shadow_uid": String, "borrowed_rod": bool}
 var _homebody_cd: Dictionary = {} # cid -> remaining_sec
 var _indoor_vignette_state: Dictionary = {} # cid -> {"cd": float, "kind": String, "uid": String, "item_id": String, "last_kind": String, "focus": Vector3}
+var _vignette_pick_seq: int = 0
 var _next_outing_s: Dictionary = {} # cid -> sim_clock_s quiet breathing window between optional outings
 var _recent_outing_kinds: Dictionary = {} # cid -> Array[String] (last 2 optional outing kinds for variety decay)
 var _controlled_invite_cd: float = 0.0
@@ -137,6 +138,7 @@ func reset_runtime() -> void:
 	_active_hobby_fishers.clear()
 	_homebody_cd.clear()
 	_indoor_vignette_state.clear()
+	_vignette_pick_seq = 0
 	_next_outing_s.clear()
 	_recent_outing_kinds.clear()
 	_controlled_invite_cd = 0.0
@@ -298,6 +300,15 @@ static func _is_hosting_home(k: Node) -> bool:
 	return k != null and k.get("session") != null and bool(k.session.hosting_home)
 
 
+static func _is_partner_on_cabin_duty(k: Node, cid: String) -> bool:
+	if cid != "starter_uchi" or k == null or k.get("villagers") == null or not bool(k.villagers.get("manager_only")):
+		return false
+	if k.get("autonomy") == null or k.get("clock") == null:
+		return false
+	var hr := int((k.clock.get_datetime() as Dictionary).get("hour", 10))
+	return bool(k.autonomy.is_partner_cabin_hours(hr, k.villagers))
+
+
 func _mark_outing_quiet(k: Node, cid: String, st: IsleResidentState, kind: String = "") -> void:
 	var day_key: int = k.clock.get_current_day_key() if (k != null and k.get("clock") != null) else 0
 	var seed_v: int = int(k.session.world_seed) if (k != null and k.get("session") != null) else 101
@@ -342,8 +353,12 @@ func _is_resident_autonomy_free(k: Node, cid: String, require_well_rested: bool 
 		return false
 	if k.fishing != null and k.fishing.is_resident_casting(key):
 		return false
-	if k.player_controller != null and k.player_controller.has_resident_pending_action(key):
-		return false
+	if k.player_controller != null:
+		if k.player_controller.has_resident_pending_action(key):
+			return false
+		var mv_f: Variant = k.player_controller.get_mover(key)
+		if mv_f != null and bool(mv_f.has_active_execution()) and String(mv_f.source) != "autonomy":
+			return false
 	if key == "clover":
 		if k.hero_life != null and (not k.hero_life.plan.is_empty() or k.hero_life.walking or not k.hero_life.activity.is_empty() or k.hero_life.angling):
 			return false
@@ -2434,6 +2449,8 @@ func try_visit_matching_venue(k: Node, cid: String, force: bool = false) -> Dict
 		return {"ok": false, "reason": "world_unavailable"}
 	if not force and not _is_resident_autonomy_free(k, key, false):
 		return {"ok": false, "reason": "not_free"}
+	if not force and _is_partner_on_cabin_duty(k, key):
+		return {"ok": false, "reason": "partner_cabin_duty"}
 	if k._is_resident_indoors(key):
 		return {"ok": false, "reason": "already_indoors"}
 	var st: IsleResidentState = k.residents.get_resident(key)
@@ -2934,6 +2951,8 @@ func try_neighbor_home_visit(k: Node, cid_guest: String, cid_host: String, force
 		return {"ok": false, "reason": "cooldown"}
 	if not force and not _is_resident_autonomy_free(k, guest, true):
 		return {"ok": false, "reason": "guest_not_free"}
+	if not force and _is_partner_on_cabin_duty(k, guest):
+		return {"ok": false, "reason": "partner_cabin_duty"}
 	if k._is_resident_indoors(guest) or not k.indoor_world.is_indoors(host):
 		return {"ok": false, "reason": "location_mismatch"}
 	if not _is_resident_awake(k, host):
@@ -3359,6 +3378,8 @@ func try_seated_meal(k: Node, cid: String, force: bool = false) -> Dictionary:
 		return {"ok": false, "reason": "world_unavailable"}
 	if not force and not _is_resident_autonomy_free(k, key, false):
 		return {"ok": false, "reason": "not_free"}
+	if not force and _is_partner_on_cabin_duty(k, key):
+		return {"ok": false, "reason": "partner_cabin_duty"}
 	if force and (not k.is_playable_resident(key) or k.autonomy == null or k.autonomy.get_owner(key) != "autonomy" or not _is_resident_awake(k, key)):
 		return {"ok": false, "reason": "not_autonomy"}
 	var st: IsleResidentState = k.residents.get_resident(key)
@@ -3613,6 +3634,8 @@ func try_browse_player_stall(k: Node, cid: String, force: bool = false) -> Dicti
 		return {"ok": false, "reason": "world_unavailable"}
 	if not force and not _is_resident_autonomy_free(k, key, true):
 		return {"ok": false, "reason": "not_free"}
+	if not force and _is_partner_on_cabin_duty(k, key):
+		return {"ok": false, "reason": "partner_cabin_duty"}
 	if k._is_resident_indoors(key):
 		return {"ok": false, "reason": "indoors"}
 	var st: IsleResidentState = k.residents.get_resident(key)
@@ -3747,7 +3770,7 @@ func _classify_indoor_vignette_item(iid: String, db: Variant) -> String:
 		return ""
 	if iid == "furn_bookshelf" or db.item_has_tag(iid, "bookshelf"):
 		return "bookshelf"
-	if iid == "furn_artist_easel_canvas" or iid.find("easel") >= 0 or db.item_has_tag(iid, "art"):
+	if iid == "furn_artist_easel_canvas" or db.item_has_tag(iid, "art"):
 		return "easel"
 	if db.item_has_tag(iid, "instrument"):
 		return "instrument"
@@ -3755,11 +3778,11 @@ func _classify_indoor_vignette_item(iid: String, db: Variant) -> String:
 		return "jukebox"
 	if iid.begins_with("ugc_tbox_") or db.item_has_tag(iid, "tabletop"):
 		return "tabletop"
-	if db.item_has_tag(iid, "vanity") or db.item_has_tag(iid, "wardrobe") or iid.find("mirror") >= 0 or iid.find("vanity") >= 0:
+	if db.item_has_tag(iid, "vanity") or db.item_has_tag(iid, "mirror") or db.item_has_tag(iid, "wardrobe"):
 		return "mirror"
 	if iid == "furn_diy_workbench" or db.item_has_tag(iid, "workbench"):
 		return "workbench"
-	if db.item_has_tag(iid, "fireplace") or iid.find("fireplace") >= 0 or iid.find("hearth") >= 0:
+	if db.item_has_tag(iid, "fireplace") or db.item_has_tag(iid, "hearth") or iid == "furn_campfire":
 		return "hearth"
 	if db.item_has_tag(iid, "seat") or db.item_has_tag(iid, "chair"):
 		return "seat"
@@ -3842,6 +3865,20 @@ func try_indoor_vignette(k: Node, cid: String, force: bool = false) -> Dictionar
 		return {"ok": false, "reason": "no_indoor_vignette"}
 	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
 	var chosen := cands[0]
+	if not force and cands.size() > 1:
+		_vignette_pick_seq += 1
+		var top_n := mini(3, cands.size())
+		var tot_w := 0.0
+		for ti in range(top_n):
+			tot_w += maxf(0.1, float(cands[ti]["score"]))
+		var rng_v := Rng.for_stream(int(k.session.world_seed) if k.get("session") != null else 101, "in_vig_%s" % key, _vignette_pick_seq)
+		var roll_w := rng_v.randf() * tot_w
+		var acc_w := 0.0
+		for ti in range(top_n):
+			acc_w += maxf(0.1, float(cands[ti]["score"]))
+			if roll_w <= acc_w:
+				chosen = cands[ti]
+				break
 	var ckind := String(chosen["kind"])
 	var cuid := String(chosen["uid"])
 	var ciid := String(chosen["item_id"])
@@ -4060,6 +4097,8 @@ func try_hobby_fishing(k: Node, cid: String, force: bool = false) -> Dictionary:
 		return {"ok": false, "reason": "already_fishing"}
 	if not force and not _is_resident_autonomy_free(k, key, true):
 		return {"ok": false, "reason": "not_free"}
+	if not force and _is_partner_on_cabin_duty(k, key):
+		return {"ok": false, "reason": "partner_cabin_duty"}
 	if k._is_resident_indoors(key):
 		return {"ok": false, "reason": "indoors"}
 	var pk: IslePockets = k.get_resident_pockets(key)

@@ -119,6 +119,7 @@ func _build_hex_input() -> void:
 	_hex_input.add_theme_color_override("caret_color", M.COL_INK_DEEP)
 	_hex_input.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#F6F1E4"), 4, 2))
 	_hex_input.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF7"), 4, 2))
+	M.apply_read_only_input_style(_hex_input, 4, 2)
 	_hex_input.text_changed.connect(_on_hex_text_changed)
 	_hex_input.text_submitted.connect(_on_hex_submitted)
 	add_child(_hex_input)

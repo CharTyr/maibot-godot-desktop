@@ -1747,6 +1747,7 @@ FORBIDDEN_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("numeric camera zoom multiplier", re.compile(r"\b(?:1\.0x|1\.4x|1\.9x)\b")),
     ("ACNH-exclusive currency term (use G)", re.compile("\\u94c3\\u94b1")),
     ("legacy ACNH mileage currency term (use 印记)", re.compile(r"(?:里数|里程\+|里程兑换)")),
+    ("bare 里 mileage amount (use 印记)", re.compile(r"\d[\d,]*\s*里(?![程数面外头边侧屋子路])")),
 )
 FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("keycap hint suffix (· Esc/Tab/空格/滚轮)", re.compile(r"·\s*(?:Esc|Tab|空格|滚轮)")),
@@ -1754,6 +1755,7 @@ FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("angle degree symbol (°)", re.compile(r"°")),
     ("floor abbreviation (%dF)", re.compile(r"%dF")),
     ("instructional click-here helper copy", re.compile(r"点击此[^\n]{0,16}(?:即可|直接|开启|开始)")),
+    ("instructional tap-here copy (点此…)", re.compile(r"点此")),
     ("instructional directional click-copy", re.compile(r"点击(?:上方|下方|左侧|右侧|此处|按钮|高亮|格位|取出|回正)")),
     ("instructional pick-and-drop tutorial copy", re.compile(r"点选[^\n]{0,24}(?:即可|投入|入锅)")),
     ("parenthetical tutorial hint", re.compile(r"[（(][^）)]*(?:点击|实时预览|保鲜)[^）)]*[）)]")),

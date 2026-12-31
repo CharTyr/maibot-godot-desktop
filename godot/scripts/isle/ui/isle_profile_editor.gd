@@ -60,6 +60,7 @@ func _ready() -> void:
 	editor.add_theme_color_override("selection_color", Color("#86D69D", 0.45))
 	editor.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 10, 8))
 	editor.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 10, 8))
+	M.apply_read_only_input_style(editor, 10, 8)
 	editor.text_changed.connect(_on_text_changed)
 	resized.connect(_layout)
 	_layout()

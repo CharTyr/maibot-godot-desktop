@@ -12,6 +12,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleAgentHandoffScript = preload("res://scripts/isle/agents/isle_agent_handoff.gd")
+const IsleMaiBotClientScript = preload("res://scripts/isle/agents/isle_maibot_client.gd")
 
 signal quality_mode_changed(mode_id: String)
 signal reduced_motion_changed(enabled: bool)
@@ -147,7 +148,7 @@ func _ensure_maibot_inputs() -> void:
 	_host_edit.name = "MaiBotHostEdit"
 	_host_edit.visible = false
 	_host_edit.max_length = 160
-	_host_edit.placeholder_text = "输入 WebUI 地址"
+	_host_edit.placeholder_text = "本机服务（默认）"
 	_host_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	if pf != null:
 		_host_edit.add_theme_font_override("font", pf)
@@ -157,6 +158,7 @@ func _ensure_maibot_inputs() -> void:
 	_host_edit.add_theme_color_override("caret_color", M.COL_INK_DEEP)
 	_host_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 6, 3))
 	_host_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 6, 3))
+	M.apply_read_only_input_style(_host_edit, 6, 3)
 	add_child(_host_edit)
 
 	_pass_edit = LineEdit.new()
@@ -174,6 +176,7 @@ func _ensure_maibot_inputs() -> void:
 	_pass_edit.add_theme_color_override("caret_color", M.COL_INK_DEEP)
 	_pass_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 6, 3))
 	_pass_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 6, 3))
+	M.apply_read_only_input_style(_pass_edit, 6, 3)
 	_pass_edit.text_submitted.connect(func(_t: String) -> void: _trigger_maibot_login())
 	add_child(_pass_edit)
 
@@ -327,7 +330,8 @@ func open_modal(initial_tab: String = "", play_open_sound: bool = true) -> void:
 	visible = true
 	_kstate.reset(self)
 	if _host_edit != null and maibot_companion != null:
-		_host_edit.text = String(maibot_companion.get("host_address"))
+		var h_cur := String(maibot_companion.get("host_address")).strip_edges()
+		_host_edit.text = "" if (h_cur.is_empty() or h_cur == IsleMaiBotClientScript.DEFAULT_HOST_ADDRESS) else h_cur
 	if _pass_edit != null:
 		_pass_edit.clear()
 	_compute_layout()
@@ -346,7 +350,8 @@ func set_active_tab(tab_idx: int) -> void:
 	_active_tab = next_t
 	_feedback_text = ""
 	if _active_tab == 1 and _host_edit != null and maibot_companion != null and _host_edit.text.strip_edges().is_empty():
-		_host_edit.text = String(maibot_companion.get("host_address"))
+		var h_tab := String(maibot_companion.get("host_address")).strip_edges()
+		_host_edit.text = "" if (h_tab.is_empty() or h_tab == IsleMaiBotClientScript.DEFAULT_HOST_ADDRESS) else h_tab
 	_compute_layout()
 	_snap_micro_controls()
 	_sync_maibot_input_visibility()
@@ -915,9 +920,9 @@ func _issue_companion_token_for_bound() -> void:
 			DisplayServer.clipboard_set(tok)
 			copied = is_web or DisplayServer.get_name() != "headless"
 		if copied:
-			_feedback_text = "伴侣令牌已请求复制" if is_web else "伴侣令牌已复制"
+			_feedback_text = "伴随令牌已请求复制" if is_web else "伴随令牌已复制"
 		elif not tok.is_empty() and resident_gateway.has_method("save_local_companion_token_fallback") and bool(resident_gateway.call("save_local_companion_token_fallback", rid, tok)):
-			_feedback_text = "伴侣令牌已存本地目录"
+			_feedback_text = "伴随令牌已存本地目录"
 		elif not tok.is_empty():
 			_feedback_text = "剪贴板受限"
 		else:
@@ -946,7 +951,7 @@ func _revoke_companion_token_for_bound() -> void:
 	if not _resident_has_companion_cred(rid):
 		return
 	resident_gateway.call("revoke_companion_credential", rid, "user_revoked")
-	_feedback_text = "伴侣令牌已吊销"
+	_feedback_text = "伴随令牌已吊销"
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	gateway_token_revoked.emit(rid)
 	queue_redraw()
@@ -987,6 +992,9 @@ func _trigger_maibot_login() -> void:
 			queue_redraw()
 		return
 	var addr := _host_edit.text.strip_edges()
+	if addr.is_empty():
+		var fallback_h := String(maibot_companion.get("host_address")).strip_edges()
+		addr = fallback_h if not fallback_h.is_empty() else IsleMaiBotClientScript.DEFAULT_HOST_ADDRESS
 	var pwd := _pass_edit.text
 	_pass_edit.clear()
 	_feedback_text = "正在登录"
@@ -1189,15 +1197,19 @@ func _compute_layout() -> void:
 	var half_w := floorf((iw - M.SP_8) * 0.5)
 	_quality_rect = Rect2(ix, y_cur, half_w, tier_h)
 	_motion_rect = Rect2(ix + iw - half_w, y_cur, half_w, tier_h)
-	y_cur += tier_h + row_gap
+	var dev_h := M.H_KEY_SM
+	var dev_y := _body_rect.end.y - (10.0 if is_large else 6.0) - dev_h
+	var min_dev_y := y_cur + tier_h + row_gap + 6.0
+	if dev_y < min_dev_y:
+		dev_y = min_dev_y
+	_hl2_y = roundf(dev_y - (8.0 if is_large else 5.0))
 	_quick_wardrobe_rect = Rect2()
 	if _can_show_quick_wardrobe():
-		var qw_w := tier_h + 4.0
-		_wardrobe_rect = Rect2(ix, y_cur, iw - qw_w - M.SP_8, tier_h)
-		_quick_wardrobe_rect = Rect2(ix + iw - qw_w, y_cur, qw_w, tier_h)
+		var qw_w := dev_h + 4.0
+		_wardrobe_rect = Rect2(ix, dev_y, iw - qw_w - M.SP_8, dev_h)
+		_quick_wardrobe_rect = Rect2(ix + iw - qw_w, dev_y, qw_w, dev_h)
 	else:
-		_wardrobe_rect = Rect2(ix, y_cur, iw, tier_h)
-	_hl2_y = 0.0
+		_wardrobe_rect = Rect2(ix, dev_y, iw, dev_h)
 
 	# === Tab 1: MaiBot Host, Bot Binding, Folded Permissions Disclosure & Resident Token Bridge ===
 	_res_prev_rect = Rect2()
@@ -1335,7 +1347,7 @@ func _compute_layout() -> void:
 	if bot_row_y - info_top >= 14.0:
 		_mb_info_rect = Rect2(ix, info_top, iw, bot_row_y - info_top - 2.0)
 
-	# Row 5: [岛内聊天] [进入桌宠] (+ [查看屏幕] when screen read active) [伴侣令牌] (+ [吊销] when cred exists)
+	# Row 5: [岛内聊天] [进入桌宠] (+ [查看屏幕] when screen read active) [伴随令牌] (+ [吊销] when cred exists)
 	var show_rd_scr := ready_l and mc_l != null and bool(mc_l.get("desktop_screen_read"))
 	var show_comp_rev := _resident_has_companion_cred(_bound_companion_resident_id())
 	var rev_tok_w := (52.0 if not is_large else 60.0) if show_comp_rev else 0.0
@@ -1718,7 +1730,9 @@ func _draw() -> void:
 	M.draw_hairline(self, ix, _hl1_y, iw)
 	_draw_preference(f, "quality", _quality_rect, "sparkle", "画质", "精致" if quality_mode == "quality" else "轻快")
 	_draw_preference(f, "motion", _motion_rect, "sliders", "动效", "减弱" if reduced_motion else "标准")
-	_draw_preference(f, "wardrobe", _wardrobe_rect, "shirt", "全服饰", "开启" if dev_free_wardrobe else "关闭")
+	if _hl2_y > 0.0:
+		M.draw_hairline(self, ix, _hl2_y, iw)
+	_draw_preference(f, "wardrobe", _wardrobe_rect, "shirt", "开发 · 全服饰" if _wardrobe_rect.size.x >= 220.0 else "全服饰", "开启" if dev_free_wardrobe else "关闭")
 	if _quick_wardrobe_rect.has_area():
 		M.draw_icon_keycap(self, _quick_wardrobe_rect, "shirt", "", "normal", _kstate.is_pressed("quick_wardrobe"), _kstate.is_hovered("quick_wardrobe"))
 
@@ -1773,21 +1787,27 @@ func _draw_resident_gateway_section(f: Font, ix: float, iw: float) -> void:
 	M.draw_badge_pill(self, mask_r, "key_token", status_s, Color("#EDF6EE") if (not startup_guard and (not _feedback_text.is_empty() or has_cred)) else Color("#F3EFE2"), Color("#A9D2B2") if (not startup_guard and has_cred) else M.COL_RULE, M.COL_ACCENT_TEXT if (not startup_guard and (not _feedback_text.is_empty() or has_cred)) else M.COL_SCREEN_DIM, false)
 
 	var can_issue := (not startup_guard) and resident_gateway != null
-	M.draw_icon_keycap(self, _issue_rect, "copy", "签发令牌", "coral" if can_issue else "locked", can_issue and _kstate.is_pressed("issue"), can_issue and _kstate.is_hovered("issue"))
+	M.draw_icon_keycap(self, _issue_rect, "copy", "签发令牌", "normal" if can_issue else "locked", can_issue and _kstate.is_pressed("issue"), can_issue and _kstate.is_hovered("issue"))
 	if _revoke_rect.has_area():
 		var can_rev := (not startup_guard) and resident_gateway != null and has_cred
 		M.draw_icon_keycap(self, _revoke_rect, "close", "吊销", "normal" if can_rev else "locked", can_rev and _kstate.is_pressed("revoke"), can_rev and _kstate.is_hovered("revoke"))
 
 
 func _draw_preference(f: Font, key: String, rect: Rect2, icon: String, label: String, value: String) -> void:
-	var face := M.draw_keycap(self, rect, "normal", _kstate.is_pressed(key), _kstate.is_hovered(key))
+	var is_switch := key == "wardrobe"
+	var face: Rect2
+	if is_switch:
+		var hov := _kstate.is_hovered(key)
+		M.draw_cozy_card(self, rect, Color("#F6F1E3") if hov else Color("#F3EDE0"), M.COL_HOT if hov else M.COL_RULE, Color(0, 0, 0, 0), 2.5)
+		face = rect.grow(-1.0)
+	else:
+		face = M.draw_keycap(self, rect, "normal", _kstate.is_pressed(key), _kstate.is_hovered(key))
 	var mid := roundf(face.get_center().y)
 	var baseline := M.text_baseline_y(face.position.y, face.size.y, 12)
 	M.draw_icon(self, Vector2(face.position.x + M.SP_8, mid - 6.0), icon, 12)
-	M.draw_text(self, f, Vector2(face.position.x + M.SP_24, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	var is_switch := key == "wardrobe"
+	M.draw_text(self, f, Vector2(face.position.x + M.SP_24, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if (is_switch and not dev_free_wardrobe) else M.COL_INK_DEEP)
 	var end_x := face.end.x - (40.0 if is_switch else 28.0)
-	M.draw_text(self, f, Vector2(end_x - M.measure_text_px(value, 12), baseline), value, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(end_x - M.measure_text_px(value, 12), baseline), value, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if (is_switch and not dev_free_wardrobe) else M.COL_INK_DEEP)
 	if is_switch:
 		var track := Rect2(face.end.x - 32.0, mid - 6.0, 24.0, 12.0)
 		var tgt_t := 1.0 if dev_free_wardrobe else 0.0
@@ -1795,10 +1815,7 @@ func _draw_preference(f: Font, key: String, rect: Rect2, icon: String, label: St
 		if _wardrobe_anim_t < 1.0 and _wardrobe_from_t >= 0.0 and not IsleMotionScript.is_reduced_motion():
 			draw_t = lerpf(_wardrobe_from_t, tgt_t, IsleMotionScript.ease_out_ui(_wardrobe_anim_t))
 		_wardrobe_knob_t = draw_t
-		var track_col := M.COL_SCREEN_DIM.lerp(M.COL_METER, clampf(draw_t, 0.0, 1.0))
-		M._draw_round_box(self, track, track_col, M.COL_LINE, 1, 5)
-		var knob_x := roundf(lerpf(track.position.x + 2.0, track.end.x - 10.0, clampf(draw_t, 0.0, 1.0)))
-		M._draw_round_box(self, Rect2(knob_x, mid - 4.0, 8.0, 8.0), M.COL_SCREEN, M.COL_SCREEN, 0, 3)
+		M.draw_toggle_switch(self, track, draw_t)
 	else:
 		M.draw_icon(self, Vector2(face.end.x - 20.0, mid - 6.0), "cycle", 12)
 
@@ -1869,9 +1886,17 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, _is_large: bool) -> void:
 	var ready := mc != null and bool(mc.call("is_ready"))
 	var can_conn := mc != null and bool(mc.call("can_connect"))
 
+	# Subtle visual section divider between MaiBot WebUI controls and Resident Gateway / Permissions
+	if not _mb_perms_expanded and _sec3_y > _mb_bind_rect.end.y + 1.0:
+		M.draw_hairline(self, ix, roundf((_mb_bind_rect.end.y + _sec3_y) * 0.5), iw)
+	if _mb_open_chat_rect.has_area():
+		var bot_div_y := roundf(_mb_open_chat_rect.position.y - 5.0)
+		if bot_div_y > _mb_bind_rect.end.y + 12.0:
+			M.draw_hairline(self, ix, bot_div_y, iw)
+
 	# Row 1: Login button (+ Status Pill ONLY when logging-in / connecting / ready)
 	var can_login := mc != null and not logging and not active_conn
-	_draw_mb_key("mb_login", _mb_login_rect, "", "登录中" if logging else "登录", ("normal" if can_conn else "coral") if can_login else "locked")
+	_draw_mb_key("mb_login", _mb_login_rect, "", "登录中" if logging else "登录", ("normal" if (signed or can_conn) else "coral") if can_login else "locked")
 	if _mb_status_rect.has_area():
 		var st_lbl := String(mc.call("get_status_label")) if (mc != null and mc.has_method("get_status_label")) else ("在线" if ready else "连接中")
 		M._draw_round_box(self, _mb_status_rect, Color("#EDF6EE") if ready else Color("#F3EFE2"), Color("#A9D2B2") if ready else M.COL_RULE, 1, 8)
@@ -1945,14 +1970,14 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, _is_large: bool) -> void:
 		var ok_fb := ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt or "正在准备" in fb_txt or "正在读取" in fb_txt)
 		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(_mb_info_rect.position.y, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ok_fb else M.COL_DANGER)
 
-	# Row 5: Quick actions
-	_draw_mb_key("mb_open_chat", _mb_open_chat_rect, "chat", "岛内聊天", "locked" if startup_guard else "mint")
+	# Row 5: Quick actions (single primary CTA rule: action keys stay normal, not non-tab mint)
+	_draw_mb_key("mb_open_chat", _mb_open_chat_rect, "chat", "岛内聊天", "locked" if startup_guard else "normal")
 	_draw_mb_key("mb_open_pet", _mb_open_pet_rect, "desktop_pet", "进入桌宠", "locked" if startup_guard else "normal")
 	if _mb_read_screen_rect.has_area():
 		var p_scr_q := mc != null and bool(mc.get("desktop_screen_read"))
 		var can_rd_scr := ready and p_scr_q and mc != null and bool(mc.get("remote_screen_enabled")) and not bool(mc.get("reading_screen"))
 		_draw_mb_key("mb_read_screen", _mb_read_screen_rect, "camera", "查看屏幕", "normal" if can_rd_scr else "locked")
-	_draw_mb_key("mb_token", _mb_token_rect, "copy", "伴侣令牌", "normal" if (not startup_guard and resident_gateway != null) else "locked")
+	_draw_mb_key("mb_token", _mb_token_rect, "copy", "伴随令牌", "normal" if (not startup_guard and resident_gateway != null) else "locked")
 	if _mb_token_revoke_rect.has_area():
 		var can_rev_comp := (not startup_guard) and resident_gateway != null and _resident_has_companion_cred(_bound_companion_resident_id())
 		_draw_mb_key("mb_token_revoke", _mb_token_revoke_rect, "close", "吊销", "normal" if can_rev_comp else "locked")

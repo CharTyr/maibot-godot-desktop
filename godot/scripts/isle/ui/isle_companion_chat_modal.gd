@@ -72,6 +72,7 @@ func _ensure_composer() -> void:
 	_composer.add_theme_color_override("caret_color", M.COL_INK_DEEP)
 	_composer.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 8, 4))
 	_composer.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 8, 4))
+	M.apply_read_only_input_style(_composer, 8, 4)
 	_composer.text_submitted.connect(_on_composer_submitted)
 	_composer.text_changed.connect(func(_t: String) -> void: queue_redraw())
 	add_child(_composer)

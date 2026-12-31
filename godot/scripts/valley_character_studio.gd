@@ -1641,8 +1641,8 @@ func _context_title() -> String:
 		"onboarding": return "角色自定义"
 		"vanity": return "梳妆台"
 		"tailor": return "造型工坊"
-		"hero": return "全服饰造型" if _allow_full_wardrobe else "梳妆造型"
-		"manager": return "搭档造型"
+		"hero": return "全服饰造型" if _allow_full_wardrobe else "外观造型"
+		"manager": return "外观造型"
 		_: return "角色工坊"
 
 

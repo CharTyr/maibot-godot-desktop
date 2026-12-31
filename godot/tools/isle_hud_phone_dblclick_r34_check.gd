@@ -397,7 +397,7 @@ func _test_2_button_truncation_audit(k: Node) -> void:
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "open_pet", sm._mb_open_pet_rect, "desktop_pet", "进入桌宠")
 		if sm._mb_read_screen_rect.has_area():
 			all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "read_screen", sm._mb_read_screen_rect, "camera", "查看屏幕")
-		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "token", sm._mb_token_rect, "copy", "伴侣令牌")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "token", sm._mb_token_rect, "copy", "伴随令牌")
 		sm._mb_perms_expanded = true
 		sm._compute_layout()
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "revoke_desk", sm._mb_revoke_desktop_rect, "close", "撤回桌面")

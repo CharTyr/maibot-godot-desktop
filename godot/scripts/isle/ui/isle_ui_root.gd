@@ -224,6 +224,7 @@ signal villager_recruit_requested(vid: String)
 signal airport_depart_tour_requested()
 signal airport_depart_route_requested(route: Dictionary)
 signal airport_depart_harbor_requested()
+signal airport_redeem_ticket_requested()
 signal event_start_derby_requested(kind: String)
 signal event_redeem_swag_requested(kind: String)
 signal event_empty_box_requested(kind: String, mode: String)
@@ -1393,6 +1394,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				m.depart_route_requested.connect(func(rt: Dictionary) -> void: airport_depart_route_requested.emit(rt))
 			if m.has_signal("depart_harbor_requested"):
 				m.depart_harbor_requested.connect(func() -> void: airport_depart_harbor_requested.emit())
+			if m.has_signal("redeem_ticket_requested"):
+				m.redeem_ticket_requested.connect(func() -> void: airport_redeem_ticket_requested.emit())
 			m.return_home_requested.connect(func() -> void: airport_return_home_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"tailor_modal":
@@ -1648,7 +1651,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.has("mystery_tour"):
 				m.setup(_ctx.get("pockets"), _ctx.get("mystery_tour"), _ctx.get("villagers"), _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 			if m.has_method("set_harbor_context"):
-				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
+				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"), _ctx.get("wallet"))
 		"settings_modal":
 			var k_ref_s: Variant = _ctx_valid_obj("kernel")
 			var in_startup_s: bool = startup_mode or (k_ref_s != null and bool(k_ref_s.get("_startup_select_mode"))) or is_title_screen_open()
@@ -2523,7 +2526,7 @@ func open_airport() -> void:
 	if airport_modal.has_method("set_expedition_context"):
 		airport_modal.call("set_expedition_context", _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 	if airport_modal.has_method("set_harbor_context"):
-		airport_modal.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
+		airport_modal.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"), _ctx.get("wallet"))
 	airport_modal.home_visit = _ctx.kernel.home_visit if _ctx.get("kernel") != null else null
 	airport_modal.open_modal()
 	_animate_modal_open_if_idle(airport_modal, IsleMotionScript.MODAL_OPEN_DUR_S)

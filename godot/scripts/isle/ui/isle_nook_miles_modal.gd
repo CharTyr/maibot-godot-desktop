@@ -124,7 +124,7 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_claim_all_btn = MBtn.new("wax_seal", "顺手全盖", "mint", Vector2(92, 28), false, "顺手全盖")
+	_claim_all_btn = MBtn.new("wax_seal", "顺手全盖", "gold", Vector2(92, 28), false, "顺手全盖")
 	_claim_all_btn.visible = false
 	_claim_all_btn.pressed.connect(func() -> void:
 		_last_click_pos = _claim_all_btn.position + _claim_all_btn.size * 0.5
@@ -1421,14 +1421,14 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 		var start_h := 26.0 if tight_rp else 28.0
 		var start_r := Rect2(fx, foc_r.end.y - start_h - (8.0 if tight_rp else 10.0), fw, start_h)
 		var f_rew := nook_miles.get_focus_reward_for_minutes(pref_m) if nook_miles != null else 300
-		var st_f := M.draw_keycap(self, start_r, "mint", _kstate.is_pressed("foc_start"), _kstate.is_hovered("foc_start"))
-		M.draw_text(self, f, Vector2(st_f.position.x, M.text_baseline_y(st_f.position.y, st_f.size.y, 12)), "开启专注 · +%d 印记" % f_rew, HORIZONTAL_ALIGNMENT_CENTER, st_f.size.x, 12, M.COL_ON_INK)
+		var st_f := M.draw_keycap(self, start_r, "coral", _kstate.is_pressed("foc_start"), _kstate.is_hovered("foc_start"))
+		M.draw_text(self, f, Vector2(st_f.position.x, M.text_baseline_y(st_f.position.y, st_f.size.y, 12)), "开启专注 · +%d 印记" % f_rew, HORIZONTAL_ALIGNMENT_CENTER, st_f.size.x, 12, M.COL_HOT_INK)
 		_right_hit_items.append({"id": "foc_start", "kind": "focus_start", "minutes": pref_m, "rect_global": start_r})
 
-	# 3. Factual Passbook Overview Card (reclaims lower right-page space cleanly with live stats + direct tab jumps)
+	# 3. Factual Passbook Overview Card (non-duplicate summary; top tabs own navigation)
 	var sum_y := roundf(foc_r.end.y + gap_sec)
 	var sum_h := inner.end.y - sum_y
-	if sum_h >= 84.0:
+	if sum_h >= 68.0:
 		var sum_r := Rect2(inner.position.x, sum_y, inner.size.x, sum_h)
 		M.draw_cozy_card(self, sum_r, Color("#FFFDF7"), Color("#C9BEA7"), Color("#DFD5BF"), 2.0)
 		var sx := sum_r.position.x + 10.0
@@ -1440,22 +1440,6 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 		M.draw_text(self, f, Vector2(sx + 16.0, sy + 12.0), "印记一览", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
 		var cur_miles_ov := wallet.miles if wallet != null else 0
-
-		# Gather concrete factual counters
-		var is_arr_ov := nook_miles != null and nook_miles.is_arrival_guide_active()
-		var done_today_n := 0
-		var total_today_n := 0
-		if nook_miles != null:
-			if is_arr_ov:
-				total_today_n = db.arrival_guide_steps.size() if db != null else 6
-				for ag_v in (db.arrival_guide_steps if db != null else []):
-					if nook_miles.claimed_arrival_steps.has(String((ag_v as Dictionary).get("id", ""))):
-						done_today_n += 1
-			else:
-				total_today_n = nook_miles.active_plus_cards.size()
-				for ci_ov in range(total_today_n):
-					if nook_miles.is_plus_card_claimed(ci_ov):
-						done_today_n += 1
 
 		var vis_ms_ov := _cached_visible_milestones if not _cached_visible_milestones.is_empty() else (nook_miles.get_sorted_visible_milestones() if nook_miles != null else [])
 		var total_tiers_ov := 0
@@ -1473,29 +1457,22 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 
 		var rows_ov: Array[Dictionary] = [
 			{
-				"k": "初到清单" if is_arr_ov else "今日随记",
-				"v": ("%d / %d（可盖 %d）" % [done_today_n, total_today_n, _cached_claimable_today]) if _cached_claimable_today > 0 else ("%d / %d 已记" % [done_today_n, total_today_n]),
-				"col": Color("#246E44") if _cached_claimable_today > 0 else M.COL_INK_DEEP,
-			},
-			{
 				"k": "印章收藏",
 				"v": ("%d / %d（可盖 %d）" % [total_stamps, total_tiers_ov, _cached_claimable_stamps]) if _cached_claimable_stamps > 0 else ("%d / %d 枚" % [total_stamps, total_tiers_ov]),
-				"col": Color("#246E44") if _cached_claimable_stamps > 0 else M.COL_INK_DEEP,
+				"col": M.STATUS_OK_FG if _cached_claimable_stamps > 0 else M.COL_INK_DEEP,
 			},
 			{
 				"k": "兑换柜台",
 				"v": ("%d 项可立即兑换" % affordable_cnt) if affordable_cnt > 0 else ("%d 项待解锁" % unredeemed_cnt if unredeemed_cnt > 0 else "已全部解锁"),
-				"col": Color("#C84B3E") if affordable_cnt > 0 else M.COL_SCREEN_DIM,
+				"col": M.STATUS_OK_FG if affordable_cnt > 0 else M.COL_SCREEN_DIM,
 			},
 		]
 
-		var btn_h_ov := 24.0 if tight_rp else 26.0
-		var btn_y_ov := sum_r.end.y - btn_h_ov - (8.0 if tight_rp else 10.0)
 		var list_y0 := sy + (20.0 if tight_rp else 24.0)
-		var list_h := btn_y_ov - 6.0 - list_y0
+		var list_h := sum_r.end.y - (8.0 if tight_rp else 10.0) - list_y0
 		var max_rows_fit := mini(rows_ov.size(), int(floorf(list_h / 20.0)))
 		if max_rows_fit > 0 and list_h >= 24.0:
-			var box_h := minf(list_h, float(max_rows_fit) * (22.0 if not tight_rp else 20.0) + 8.0)
+			var box_h := minf(list_h, float(max_rows_fit) * (24.0 if not tight_rp else 21.0) + 10.0)
 			var box_r := Rect2(sx, list_y0, sw, box_h)
 			M._draw_round_box(self, box_r, Color("#F5EFE0"), Color("#DDD3BE"), 1, 7)
 			var r_step := (box_h - 6.0) / float(max_rows_fit)
@@ -1508,19 +1485,6 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 				M.draw_text(self, f, Vector2(box_r.position.x + 8.0, r_base), k_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 				var v_str := M.fit_text_px(String(rd_ov["v"]), maxf(40.0, sw - k_w - 24.0), 12)
 				M.draw_text(self, f, Vector2(box_r.position.x + 8.0, r_base), v_str, HORIZONTAL_ALIGNMENT_RIGHT, sw - 16.0, 12, rd_ov["col"] as Color)
-
-		var gap_b := 6.0
-		var half_w := floorf((sw - gap_b) * 0.5)
-		var stamps_btn_r := Rect2(sx, btn_y_ov, half_w, btn_h_ov)
-		var redeem_btn_r := Rect2(sx + half_w + gap_b, btn_y_ov, sw - half_w - gap_b, btn_h_ov)
-		var st_tone := "mint" if _cached_claimable_stamps > 0 else "normal"
-		var st_bf := M.draw_keycap(self, stamps_btn_r, st_tone, _kstate.is_pressed("ov_goto_stamps"), _kstate.is_hovered("ov_goto_stamps"))
-		M.draw_text(self, f, Vector2(st_bf.position.x, M.text_baseline_y(st_bf.position.y, st_bf.size.y, 12)), "印章册", HORIZONTAL_ALIGNMENT_CENTER, st_bf.size.x, 12, M.COL_ON_INK if st_tone == "mint" else M.COL_INK_DEEP)
-		_right_hit_items.append({"id": "ov_goto_stamps", "kind": "goto_tab", "tab": "stamps", "rect_global": stamps_btn_r})
-		var rd_tone := "coral" if affordable_cnt > 0 else "normal"
-		var rd_bf := M.draw_keycap(self, redeem_btn_r, rd_tone, _kstate.is_pressed("ov_goto_redeem"), _kstate.is_hovered("ov_goto_redeem"))
-		M.draw_text(self, f, Vector2(rd_bf.position.x, M.text_baseline_y(rd_bf.position.y, rd_bf.size.y, 12)), "前往兑换", HORIZONTAL_ALIGNMENT_CENTER, rd_bf.size.x, 12, M.COL_HOT_INK if rd_tone == "coral" else M.COL_INK_DEEP)
-		_right_hit_items.append({"id": "ov_goto_redeem", "kind": "goto_tab", "tab": "redeem", "rect_global": redeem_btn_r})
 
 
 func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:
@@ -1725,8 +1689,8 @@ func _draw_compact_footer(f: Font) -> void:
 		M.draw_text(self, f, Vector2(tx_f, M.text_baseline_y(cy, ch, 12)), M.fit_text_px(txt, btn_r.position.x - tx_f - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#246E44") if f_act else M.COL_INK_DEEP)
 		if not f_act:
 			_right_hit_items.append({"id": "c_foc_cycle", "kind": "focus_cycle_preset", "rect_global": Rect2(pad_x, cy, btn_r.position.x - pad_x - 4.0, ch)})
-		var bf := M.draw_keycap(self, btn_r, "normal" if f_act else "mint", false, _kstate.is_hovered("c_foc_act"))
-		M.draw_text(self, f, Vector2(bf.position.x, M.text_baseline_y(bf.position.y, bf.size.y, 12)), "结束" if f_act else "开启专注", HORIZONTAL_ALIGNMENT_CENTER, bf.size.x, 12, M.COL_INK_DEEP if f_act else M.COL_ON_INK)
+		var bf := M.draw_keycap(self, btn_r, "normal" if f_act else "coral", false, _kstate.is_hovered("c_foc_act"))
+		M.draw_text(self, f, Vector2(bf.position.x, M.text_baseline_y(bf.position.y, bf.size.y, 12)), "结束" if f_act else "开启专注", HORIZONTAL_ALIGNMENT_CENTER, bf.size.x, 12, M.COL_INK_DEEP if f_act else M.COL_HOT_INK)
 		_right_hit_items.append({"id": "c_foc_act", "kind": "focus_cancel" if f_act else "focus_start", "minutes": pm, "rect_global": btn_r})
 	elif active_tab == "stamps" and db != null and nook_miles != null:
 		var md := db.get_milestone(selected_stamp_id)

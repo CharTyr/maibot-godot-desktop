@@ -361,6 +361,7 @@ func _make_line_edit(ph: String, max_len: int) -> LineEdit:
 	le.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	le.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 6, 2))
 	le.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 6, 2))
+	M.apply_read_only_input_style(le, 6, 2)
 	le.add_theme_color_override("font_color", M.COL_INK_DEEP)
 	le.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
 	le.add_theme_color_override("caret_color", M.COL_HOT)
@@ -3215,8 +3216,13 @@ func _draw_lobby_screen(f: Font) -> void:
 		var face_t := M.draw_keycap(self, tr, "gold", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 		var t_lbl := "热桌：%s (%d人)" % [String(rt.get("title", "桌游")), int(rt.get("player_count", 1))]
 		M.draw_text(self, f, Vector2(face_t.position.x + 6.0, M.text_baseline_y(face_t.position.y, face_t.size.y, 12)), M.fit_text_px(t_lbl, face_t.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	var lobby_empty := _box_list.is_empty() and _room_tables.is_empty()
+	if lobby_empty:
+		var nb_r: Rect2 = _hit_rects.get("new_box", Rect2()) as Rect2
+		var empty_h := maxf(48.0, (nb_r.position.y - M.SP_8) - _lobby_list_rect.position.y) if nb_r.has_area() else _lobby_list_rect.size.y
+		M.draw_empty_state(self, Rect2(_lobby_list_rect.position, Vector2(_lobby_list_rect.size.x, empty_h)), "package", "暂无桌游盒", "")
 	_lobby_list_sb.draw(self, M.COL_RULE, M.COL_LO, M.COL_LINE, M.COL_INK_DEEP)
-	_draw_btn("new_box", "新建桌游盒", "normal", "cube_plus")
+	_draw_btn("new_box", "新建桌游盒", "coral" if lobby_empty else "normal", "cube_plus")
 
 	# Right column: Inspector
 	M.draw_lcd_screen(self, _lobby_detail_rect, false, true)
@@ -3224,7 +3230,7 @@ func _draw_lobby_screen(f: Font) -> void:
 	var dy := _lobby_detail_rect.position.y + M.SP_8
 	var dw := _lobby_detail_rect.size.x - M.SP_16
 	if _selected_box_assembled.is_empty():
-		M.draw_empty_state(self, _lobby_detail_rect, "book", "选择或新建桌游盒", "")
+		M.draw_empty_state(self, _lobby_detail_rect, "book", "新建后可编排棋盘与规则" if lobby_empty else "选择桌游盒查看详情", "")
 		return
 
 	var b_title := String(_selected_box_assembled.get("title", "桌游盒"))

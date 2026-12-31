@@ -9,6 +9,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
 const IsleHarborExcursionScript = preload("res://scripts/isle/facilities/isle_harbor_excursion.gd")
@@ -16,10 +17,12 @@ const IsleHarborExcursionScript = preload("res://scripts/isle/facilities/isle_ha
 signal depart_tour_requested()
 signal depart_route_requested(route: Dictionary)
 signal depart_harbor_requested()
+signal redeem_ticket_requested()
 signal return_home_requested()
 signal closed()
 
 var pockets: IslePocketsScript
+var wallet: Variant = null
 var mystery_tour: IsleMysteryTourScript
 var villagers: IsleVillagersScript
 var nook_stop: Variant = null
@@ -70,7 +73,7 @@ func _ready() -> void:
 	_invite.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_invite.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(_invite)
-	var visit := MBtn.new("plane", "", "mint", Vector2(112, 24), false, "前往他人家园")
+	var visit := MBtn.new("plane", "", "normal", Vector2(112, 24), false, "前往他人家园")
 	visit.pressed.connect(_travel.bind(false))
 	visit.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(visit)
@@ -118,15 +121,27 @@ func setup(
 	_routes_cache_key = ""
 
 
-func set_harbor_context(p_nook_stop: Variant, p_harbor_excursion: Variant = null, p_home: Variant = null) -> void:
+func set_harbor_context(p_nook_stop: Variant, p_harbor_excursion: Variant = null, p_home: Variant = null, p_wallet: Variant = null) -> void:
 	nook_stop = p_nook_stop
 	harbor_excursion = p_harbor_excursion
 	if p_home != null:
 		home_ref = p_home
+	if p_wallet != null:
+		wallet = p_wallet
 	if is_open:
 		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
+
+
+func _ticket_cost_miles() -> int:
+	return 1200
+
+
+func _can_redeem_ticket() -> bool:
+	if wallet == null or pockets == null:
+		return false
+	return int(wallet.get("miles")) >= _ticket_cost_miles() and pockets.can_add("nook_miles_ticket", 1)
 
 
 func is_harbor_unlocked() -> bool:
@@ -390,14 +405,13 @@ func _compute_layout() -> void:
 
 	# Compute Harbor Route Banner + 3 side-by-side daily route cards + bottom summary strip inside LCD
 	var pad_x := 10.0 if _is_compact else (12.0 if not is_large else 16.0)
-	var top_in := 7.0 if not is_large else 9.0
-	var hdr_h := 20.0 if _is_compact else (22.0 if not is_large else 24.0)
-	var gap_y := 5.0 if not is_large else 7.0
+	var top_in := 8.0 if not is_large else 10.0
+	var gap_y := 6.0 if not is_large else 8.0
 	var harbor_h := 36.0 if _is_compact else (38.0 if not is_large else 44.0)
 	var desc_h := 24.0 if _is_compact else (26.0 if not is_large else 30.0)
 	var rw := _lcd_rect.size.x - pad_x * 2.0
 	var px0 := _lcd_rect.position.x + pad_x
-	var harbor_y := _lcd_rect.position.y + top_in + hdr_h + gap_y + 1.0 + gap_y
+	var harbor_y := _lcd_rect.position.y + top_in
 	_harbor_rect = Rect2(roundf(px0), roundf(harbor_y), roundf(rw), roundf(harbor_h))
 	var hb_w := 92.0 if _is_compact else (104.0 if not is_large else 112.0)
 	var hb_h := harbor_h - 10.0
@@ -501,6 +515,9 @@ func _gui_input(event: InputEvent) -> void:
 					ValleyPocketUiTheme.play_sfx("deny", self)
 			elif pockets != null and pockets.count_item("nook_miles_ticket") >= 1:
 				_launch_selected_route()
+			elif _can_redeem_ticket():
+				redeem_ticket_requested.emit()
+				queue_redraw()
 			else:
 				ValleyPocketUiTheme.play_sfx("deny", self)
 			accept_event()
@@ -565,6 +582,9 @@ func _gui_input(event: InputEvent) -> void:
 					ValleyPocketUiTheme.play_sfx("deny", self)
 			elif pockets != null and pockets.count_item("nook_miles_ticket") >= 1:
 				_launch_selected_route()
+			elif _can_redeem_ticket():
+				redeem_ticket_requested.emit()
+				queue_redraw()
 			else:
 				ValleyPocketUiTheme.play_sfx("deny", self)
 			accept_event()
@@ -632,16 +652,6 @@ func _draw_route_card(r: Rect2, route: Dictionary, _idx: int, selected: bool, ho
 	var phen_ic := ic_name if phen_id != "none" else ("sparkle" if route_kind == "opposite_biome" else "question")
 	M.draw_badge_pill(self, Rect2(x0, y_cur, inner_w, chip_h), phen_ic, phen_lbl, phen_bg, phen_bd, M.COL_INK_DEEP, false)
 
-	# Bottom Row: Uniform Ticket Cost Strip (1 张远行券)
-	var foot_y := r.end.y - pad - 16.0
-	if foot_y > y_cur + chip_h + 2.0:
-		M.draw_hairline(self, x0, foot_y - 4.0, inner_w)
-		var tic_ic := M.get_duotone_icon("ticket", 12, false)
-		if tic_ic != null:
-			draw_texture(tic_ic, Vector2(x0, roundf(foot_y + 2.0)))
-		var cost_lbl := "1 张远行券"
-		M.draw_text(self, f, Vector2(x0 + 16.0, M.text_baseline_y(foot_y, 16.0, 12)), M.fit_text_px(cost_lbl, inner_w - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if selected else M.COL_SCREEN_DIM)
-
 
 func _draw() -> void:
 	if not is_open:
@@ -667,18 +677,41 @@ func _draw() -> void:
 	var on_tour: bool = (mystery_tour != null and mystery_tour.is_active)
 	var on_harbor: bool = _is_on_harbor()
 	var is_lake: bool = _resolve_home_is_lake()
-	M.draw_module_header(self, pr, "公共海港" if on_harbor else ("水上航站" if not is_lake else "湖畔航站"), f, not is_large, close_r.position.x - 10.0, true, is_large)
+	var t_cnt: int = pockets.count_item("nook_miles_ticket") if pockets != null else 0
+	var harbor_ok: bool = is_harbor_unlocked()
+	var is_manager_only: bool = (villagers != null and villagers.manager_only)
+	var has_plot: bool = (not is_manager_only) and villagers != null and villagers.has_empty_plot()
+
+	var hdr_right_x := close_r.position.x - 10.0
+	if not on_harbor and not on_tour:
+		var tix_lbl := "远行券 %d 张" % t_cnt
+		var tix_w := maxf(104.0 if _is_compact else 112.0, M.measure_text_px(tix_lbl, 12) + 42.0)
+		var pill_h := close_r.size.y - 2.0
+		var pill_y := close_r.position.y + 1.0
+		var tix_r := Rect2(roundf(close_r.position.x - 8.0 - tix_w), pill_y, tix_w, pill_h)
+		M.draw_badge_pill(
+			self,
+			tix_r,
+			"ticket",
+			tix_lbl,
+			M.STATUS_OK_BG if t_cnt > 0 else M.STATUS_WARN_BG,
+			M.STATUS_OK_BORDER if t_cnt > 0 else M.STATUS_WARN_BORDER,
+			M.STATUS_OK_FG if t_cnt > 0 else M.STATUS_WARN_FG
+		)
+		hdr_right_x = tix_r.position.x - 8.0
+		if has_plot and not _is_compact:
+			var plot_w := 88.0
+			var plot_r := Rect2(roundf(tix_r.position.x - 6.0 - plot_w), pill_y, plot_w, pill_h)
+			M.draw_badge_pill(self, plot_r, "home", "有空宅地", Color("#F7F2E2"), M.COL_RULE, M.COL_ACCENT_TEXT)
+			hdr_right_x = plot_r.position.x - 8.0
+
+	M.draw_module_header(self, pr, "公共海港" if on_harbor else ("水上航站" if not is_lake else "湖畔航站"), f, not is_large, hdr_right_x, true, is_large)
 	M.draw_icon_keycap(self, close_r, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, lcd_r, false, true)
 	var pad_x := 10.0 if _is_compact else (12.0 if not is_large else 16.0)
 	var px0 := lcd_r.position.x + pad_x
 	var rw := lcd_r.size.x - pad_x * 2.0
-
-	var t_cnt: int = pockets.count_item("nook_miles_ticket") if pockets != null else 0
-	var harbor_ok: bool = is_harbor_unlocked()
-	var is_manager_only: bool = (villagers != null and villagers.manager_only)
-	var has_plot: bool = (not is_manager_only) and villagers != null and villagers.has_empty_plot()
 
 	if on_harbor:
 		var med_sz_h := 42.0 if not is_large else 48.0
@@ -711,37 +744,6 @@ func _draw() -> void:
 			M.draw_badge_pill(self, crate_r, "package", "营地箱 %d/12 格 · 返航自动入仓" % crate_n, Color("#EDF6EE"), Color("#9ACBA8"), M.COL_ACCENT_TEXT)
 		M.draw_icon_keycap(self, cta_r, "home", "返航", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 	else:
-		var top_in := 7.0 if not is_large else 9.0
-		var hdr_h := 20.0 if _is_compact else (22.0 if not is_large else 24.0)
-		var gap_y := 5.0 if not is_large else 7.0
-		var sy0 := lcd_r.position.y + top_in
-
-		# Header Row: Title + Ticket Balance Pill (+ Optional Empty Plot Chip)
-		var ic_r := M.get_duotone_icon("map", 12, false)
-		if ic_r != null:
-			draw_texture(ic_r, Vector2(px0, roundf(sy0 + (hdr_h - 12.0) * 0.5)))
-		var hdr_title := "航线一览"
-		M.draw_text(self, bf, Vector2(px0 + 18.0, M.text_baseline_y(sy0, hdr_h, 12)), hdr_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
-
-		var tix_w := 112.0 if _is_compact else 118.0
-		var tix_r := Rect2(lcd_r.end.x - pad_x - tix_w, sy0 + 1.0, tix_w, hdr_h - 2.0)
-		M.draw_badge_pill(
-			self,
-			tix_r,
-			"ticket",
-			"远行券 %d 张" % t_cnt,
-			Color("#EDF6EE") if t_cnt > 0 else Color("#FCECE8"),
-			Color("#9ACBA8") if t_cnt > 0 else Color("#DDA092"),
-			M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_DANGER
-		)
-		if has_plot and not _is_compact:
-			var plot_w := 88.0
-			var plot_r := Rect2(tix_r.position.x - 6.0 - plot_w, sy0 + 1.0, plot_w, hdr_h - 2.0)
-			M.draw_badge_pill(self, plot_r, "home", "有空宅地", Color("#F7F2E2"), M.COL_RULE, M.COL_ACCENT_TEXT)
-
-		var hl_y := sy0 + hdr_h + gap_y
-		M.draw_hairline(self, px0, hl_y, rw)
-
 		# Public Harbor Route Card (permanent free pass when unlocked, clear lock hint when locked)
 		var hb_hov := _kstate.is_hovered("harbor_card") or _kstate.is_hovered("harbor_go")
 		var hb_bg := Color("#FFF9EB") if harbor_selected else (Color("#EDF6FA") if (harbor_ok and hb_hov) else (Color("#F2F7F9") if harbor_ok else Color("#F3EFE4")))
@@ -813,16 +815,41 @@ func _draw() -> void:
 			M.draw_icon_keycap(self, cta_r, "plane", "前往海港", "coral" if harbor_ok else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 		else:
 			var sel_title: String = String(sel_route.get("title_zh", "素材秘境"))
-			var tip_full := ("1 张远行券 · 启程前往%s" % sel_title) if t_cnt > 0 else "需持有 1 张远行券（1,200 印记兑换）"
-			var tip_cands: Array[String] = [tip_full, "1 券 · 启程前往%s" % sel_title, "消耗 1 张远行券启程"]
-			if t_cnt <= 0:
-				tip_cands = [tip_full, "需 1 张远行券（1,200 印记）", "需持有 1 张远行券"]
+			var cost_m := _ticket_cost_miles()
+			var cur_m := int(wallet.get("miles")) if wallet != null else 0
+			var can_red := _can_redeem_ticket()
+			var pocket_full_for_tix := (t_cnt <= 0 and wallet != null and cur_m >= cost_m and not can_red)
+			var tip_full := ""
+			var tip_cands: Array[String] = []
+			if t_cnt > 0:
+				tip_full = "消耗 1 张远行券 · 前往%s" % sel_title
+				tip_cands = [tip_full, "1 张远行券 · 前往%s" % sel_title, "消耗 1 张远行券"]
+			elif can_red:
+				var m_str := IsleWalletScript.format_number(cur_m)
+				tip_full = "可用 1,200 印记换券 · 当前 %s 印记" % m_str
+				tip_cands = [tip_full, "可直换远行券 · %s 印记" % m_str, "印记 %s · 可直换券" % m_str]
+			elif pocket_full_for_tix:
+				tip_full = "口袋已满，腾出空位即可用 1,200 印记换券"
+				tip_cands = [tip_full, "口袋已满，腾位后可换券", "口袋已满"]
+			else:
+				var m_str2 := IsleWalletScript.format_number(cur_m)
+				tip_full = "需 1 张远行券 · 印记 %s / 1,200" % m_str2 if wallet != null else "需持有 1 张远行券（1,200 印记）"
+				tip_cands = [tip_full, "印记 %s / 1,200" % m_str2 if wallet != null else "需 1 张远行券", "需 1 张远行券"]
 			var tip_s := _pick_fit(tip_cands, foot_avail)
 			var foot_hov_r := (_hover_info_id == "foot_pill" and tip_s != tip_full)
-			M.draw_badge_pill(self, foot_pill, "ticket", tip_s, Color("#F3EFE2"), Color("#9A8B74") if foot_hov_r else M.COL_RULE, M.COL_SCREEN_INK if t_cnt > 0 else M.COL_SCREEN_DIM, false)
+			var pill_bg := M.STATUS_WARN_BG if (t_cnt <= 0 and not can_red) else Color("#F3EFE2")
+			var pill_bd := Color("#9A8B74") if foot_hov_r else (M.STATUS_WARN_BORDER if (t_cnt <= 0 and not can_red) else M.COL_RULE)
+			var pill_fg := M.STATUS_WARN_FG if (t_cnt <= 0 and not can_red) else (M.COL_SCREEN_INK if t_cnt > 0 else M.COL_ACCENT_TEXT)
+			M.draw_badge_pill(self, foot_pill, "ticket", tip_s, pill_bg, pill_bd, pill_fg, false)
 			if tip_s != tip_full or M.measure_text_px(tip_s, 12) > foot_avail:
 				_hover_hint_entries["foot_pill"] = {"rect": foot_pill, "text": _fit_hint_label(tip_full)}
-			M.draw_icon_keycap(self, cta_r, "plane", "出发", "coral" if t_cnt > 0 else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+			if t_cnt > 0:
+				M.draw_icon_keycap(self, cta_r, "plane", "出发", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+			elif can_red:
+				var red_lbl := "换远行券" if _is_compact else "1,200 印记换券"
+				M.draw_icon_keycap(self, cta_r, "ticket", red_lbl, "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+			else:
+				M.draw_icon_keycap(self, cta_r, "plane", "出发", "locked", false, false)
 
 		_draw_active_hover_hint()
 

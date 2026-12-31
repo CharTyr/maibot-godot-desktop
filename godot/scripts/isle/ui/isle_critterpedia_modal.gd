@@ -218,6 +218,9 @@ func _process(delta: float) -> void:
 		if not _needs_active_process():
 			set_process(false)
 		return
+	# Cached ids popped this frame bake nothing, but the queue can still hold uncached cells.
+	if not _pending_sprites.is_empty():
+		return
 	if not IsleMotionScript.is_reduced_motion() and critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
 		_idle_redraw_acc += delta
 		if _idle_redraw_acc >= 0.0416:

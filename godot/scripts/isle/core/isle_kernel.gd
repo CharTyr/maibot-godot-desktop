@@ -7367,6 +7367,7 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	ui_root.airport_depart_tour_requested.connect(func() -> void: depart_mystery_tour())
 	ui_root.airport_depart_route_requested.connect(func(rt: Dictionary) -> void: depart_mystery_tour_route(rt))
 	ui_root.airport_depart_harbor_requested.connect(func() -> void: depart_to_harbor(true))
+	ui_root.airport_redeem_ticket_requested.connect(func() -> void: _on_stop_redeem_miles("nook_miles_ticket"))
 	ui_root.airport_return_home_requested.connect(func() -> void:
 		if is_on_harbor():
 			return_from_harbor()
@@ -13491,11 +13492,11 @@ func _open_profiles() -> void:
 	for resident_id in list_resident_ids():
 		if resident_id not in ["clover", IsleVillagersScript.MANAGER_ID]:
 			choices.append({"id": resident_id, "label": get_resident_display_name(resident_id) + "的档案"})
-	choices.append({"id": "hero", "label": "主角 · 梳妆造型"})
+	choices.append({"id": "hero", "label": "主角 · 外观造型"})
 	if is_free_wardrobe_enabled():
 		choices.append({"id": "free_tailor", "label": "主角 · 全服饰换装"})
-	choices.append({"id": "manager", "label": "搭档 · 角色自定义"})
-	ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "角色", "text": "角色档案与外形", "choices": choices}], func(cid: String) -> void:
+	choices.append({"id": "manager", "label": "搭档 · 外观造型"})
+	ui_root.open_dialogue([{"menu_mode": true, "title": "角色档案与造型", "choices": choices}], func(cid: String) -> void:
 		if cid == "free_tailor":
 			open_home_wardrobe()
 		elif cid in ["hero", "manager"]:

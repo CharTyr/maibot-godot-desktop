@@ -2,12 +2,12 @@ shader_type spatial;
 render_mode unshaded, depth_draw_never, depth_test_disabled, cull_back;
 #include "res://shaders/nature.gdshaderinc"
 
-// 3D Voxel Character Occlusion Soft Shadow Silhouette (renders a subtle translucent shadow when behind architecture/trees).
+// 3D Voxel Character Occlusion Pixel-Art Silhouette (crisp zero-overdraw checkerboard behind trees/roofs).
 uniform sampler2D paint : filter_nearest, repeat_disable;
 uniform sampler2D scene_depth : hint_depth_texture, repeat_disable, filter_nearest;
 uniform bool solid = false;
-uniform vec3 shadow_tint : source_color = vec3(0.14, 0.13, 0.19);
-uniform float shadow_alpha : hint_range(0.05, 0.55) = 0.22;
+uniform vec3 shadow_tint : source_color = vec3(0.42, 0.39, 0.48);
+uniform float shadow_alpha : hint_range(0.05, 1.0) = 1.0;
 uniform float actor_floor_y = 0.0;
 uniform mat4 actor_inv_xform = mat4(1.0);
 uniform vec3 actor_aabb_min = vec3(-0.78, -0.22, -0.78);
@@ -65,7 +65,14 @@ void fragment() {
 	if (all(greaterThanEqual(front_local, actor_aabb_min)) && all(lessThanEqual(front_local, actor_aabb_max))) {
 		discard;
 	}
-	vec3 occ_floor = mv_srgb_lit(vec3(0.09, 0.08, 0.11));
-	ALBEDO = max(shadow_tint, occ_floor);
-	ALPHA = shadow_alpha * smoothstep(0.36, 0.90, gap);
+	// Crisp 50% pixel-grid checkerboard with ALPHA=1.0:
+	// - Writes in the transparent pass (after scene_depth is captured)
+	// - Idempotent replace prevents 5-10 overlapping clothing/body meshes from stacking into muddy charcoal blobs
+	// - Identical sRGB brightness across Forward+ and gl_compatibility (WebGL2)
+	ivec2 px = ivec2(floor(FRAGCOORD.xy));
+	if (((px.x + px.y) & 1) != 0) {
+		discard;
+	}
+	ALBEDO = mv_srgb_lit(vec3(0.42, 0.39, 0.48));
+	ALPHA = 1.0;
 }

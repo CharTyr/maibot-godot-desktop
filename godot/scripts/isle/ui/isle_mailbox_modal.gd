@@ -717,7 +717,7 @@ func _compute_layout() -> void:
 	else:
 		_claim_all_rect = Rect2(sheet_end_x - rpad - all_w, btn_y, all_w, cl_h)
 
-	if _active_tab == 1:
+	if _active_tab == 1 and _visit != null:
 		var area_r := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
 		var sp := 6.0 if _is_compact else 10.0
 		var sheet := Rect2(area_r.position.x + sp, area_r.position.y + sp, area_r.size.x - sp * 2.0, area_r.size.y - sp * 2.0)
@@ -1339,24 +1339,19 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 	var wd_s := WEEKDAY_ZH[clampi(int(dt.get("weekday", 1)), 0, 6)]
 	var date_s := "%d月%d日 · 周%s · %s" % [int(dt.get("month", 6)), int(dt.get("day", 15)), wd_s, String(sea_meta["label"])]
 
-	# 1. Newspaper Masthead (leaf icon, title, date string & weather pill on one shared vertical centerline)
+	# 1. Newspaper Masthead (season icon, title & date string on one shared centerline; weather lives once in Card A)
 	var mast_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
 	var sea_ic_px := 12 if _tier == M.TIER_TINY else 24
 	M.draw_icon(self, Vector2(ix, roundf(iy + (mast_h - float(sea_ic_px)) * 0.5)), String(sea_meta["icon"]), sea_ic_px)
 	var tx_m := ix + float(sea_ic_px) + 8.0
-	var wt_lbl := String(wt_meta["label"])
-	var wp_w := maxf(76.0, M.measure_text_px(wt_lbl, 12) + 46.0)
-	var wp_h := 20.0 if _tier != M.TIER_DESKTOP else 22.0
-	var wp_r := Rect2(ix + iw - wp_w, roundf(iy + (mast_h - wp_h) * 0.5), wp_w, wp_h)
-	M.draw_badge_pill(self, wp_r, String(wt_meta["icon"]), wt_lbl, Color("#F4EFE0"), Color("#D6CBB4"), M.COL_INK_DEEP)
-
-	var head_title := M.fit_text_px("%s · 晨报" % iname, maxf(96.0, (wp_r.position.x - tx_m) * 0.52), 12)
+	var mast_right := ix + iw
+	var head_title := M.fit_text_px("%s · 晨报" % iname, maxf(96.0, (mast_right - tx_m) * 0.52), 12)
 	var title_w := M.measure_text_px(head_title, 12)
 	M.draw_text(self, f, Vector2(tx_m, M.text_baseline_y(iy, mast_h, 12)), head_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var date_x := tx_m + title_w + 10.0
-	var date_max_w := wp_r.position.x - date_x - 8.0
+	var date_max_w := mast_right - date_x
 	if date_max_w >= 44.0:
-		M.draw_text(self, f, Vector2(date_x, M.text_baseline_y(iy, mast_h, 12)), M.fit_text_px(date_s, date_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(date_x, M.text_baseline_y(iy, mast_h, 12)), M.fit_text_px(date_s, date_max_w, 12), HORIZONTAL_ALIGNMENT_RIGHT, date_max_w, 12, M.COL_SCREEN_DIM)
 
 	# 2. Stage 8 Dashed Newspaper Tear Rule (10-12px above, 12-14px below)
 	var rule_y := iy + mast_h + (10.0 if _is_compact else 11.0)
@@ -1437,8 +1432,10 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px(ed_txt, c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	# Right Card C: Today's Featured Cabin Item w/ Real Thumbnail
-	var foot_strip_h := 36.0 if _tier != M.TIER_DESKTOP else 40.0
-	var c3_h := col_h - foot_strip_h - card_gap
+	# Top header tabs already carry 收件箱 + live unread/unclaimed counts, so omit duplicate Card D unless visiting.
+	var show_visit_card := (_visit != null)
+	var foot_strip_h := (36.0 if _tier != M.TIER_DESKTOP else 40.0) if show_visit_card else 0.0
+	var c3_h := col_h - foot_strip_h - (card_gap if show_visit_card else 0.0)
 	var c3_r := Rect2(right_x, col_y, right_w, c3_h)
 	M.draw_cozy_card(self, c3_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c3_hdr_y := c3_r.position.y + cp
@@ -1480,16 +1477,15 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 			var hot_nm := db.get_item_name(hot_id) if db != null else hot_id
 			M.draw_badge_pill(self, Rect2(c3_r.position.x + cp, hot_y, c3_r.size.x - cp * 2.0, hot_h), "fire", "高价 · %s" % hot_nm, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE, false)
 
-	# Right Card D: Quick Inbox Summary + Switch Keycap
-	var c4_y := c3_r.end.y + card_gap
-	var c4_r := Rect2(right_x, c4_y, right_w, col_y + col_h - c4_y)
-	M.draw_cozy_card(self, c4_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
-	var sum_txt := "%d 待领 · %d 未读" % [uncl_n, unrd_n] if (uncl_n > 0 and unrd_n > 0) else (("%d 待领" % uncl_n) if uncl_n > 0 else (("%d 未读" % unrd_n) if unrd_n > 0 else "0 未读"))
-	var c4_pad_x := 8.0 if _is_compact else 12.0
-	var go_w := 80.0 if _is_compact else 86.0
-	var go_h := 24.0 if _is_compact else 28.0
-	if _visit != null:
-		sum_txt = "%d 条留言" % _visit.visible_notes().size()
-	var go_draw_r := Rect2(c4_r.end.x - c4_pad_x - go_w, roundf(c4_r.position.y + (c4_r.size.y - go_h) * 0.5), go_w, go_h)
-	M.draw_text(self, f, Vector2(c4_r.position.x + c4_pad_x, M.text_baseline_y(c4_r.position.y, c4_r.size.y, 12)), M.fit_text_px(sum_txt, go_draw_r.position.x - c4_r.position.x - c4_pad_x - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	M.draw_icon_keycap(self, go_draw_r, "book" if _visit != null else "mail", "家园留言" if _visit != null else "收件箱", "mint" if (uncl_n > 0 or unrd_n > 0) else "normal", _kstate.is_pressed("goto_inbox"), _kstate.is_hovered("goto_inbox"))
+	# Right Card D: Visiting Guestbook shortcut only (home inbox tab & live badges live in top header)
+	if show_visit_card:
+		var c4_y := c3_r.end.y + card_gap
+		var c4_r := Rect2(right_x, c4_y, right_w, col_y + col_h - c4_y)
+		M.draw_cozy_card(self, c4_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
+		var sum_txt := "%d 条留言" % _visit.visible_notes().size()
+		var c4_pad_x := 8.0 if _is_compact else 12.0
+		var go_w := 80.0 if _is_compact else 86.0
+		var go_h := 24.0 if _is_compact else 28.0
+		var go_draw_r := Rect2(c4_r.end.x - c4_pad_x - go_w, roundf(c4_r.position.y + (c4_r.size.y - go_h) * 0.5), go_w, go_h)
+		M.draw_text(self, f, Vector2(c4_r.position.x + c4_pad_x, M.text_baseline_y(c4_r.position.y, c4_r.size.y, 12)), M.fit_text_px(sum_txt, go_draw_r.position.x - c4_r.position.x - c4_pad_x - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		M.draw_icon_keycap(self, go_draw_r, "book", "家园留言", "normal", _kstate.is_pressed("goto_inbox"), _kstate.is_hovered("goto_inbox"))

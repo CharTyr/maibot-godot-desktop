@@ -342,7 +342,7 @@ func _test_multi_res_layouts(kernel: Node) -> void:
 					has_ov_redeem = true
 				elif rid == "ov_goto_stamps":
 					has_ov_stamps = true
-			_assert(has_ov_redeem and has_ov_stamps and not has_dead_pin, "miles_today_right_page_overview_reclaims_space_without_pin_%s" % rtag, mm._right_hit_items)
+			_assert(not has_ov_redeem and not has_ov_stamps and not has_dead_pin, "miles_today_right_page_overview_omits_duplicate_tab_jumps_and_pin_%s" % rtag, mm._right_hit_items)
 		mm.close_modal()
 
 		_set_res(pm, res)

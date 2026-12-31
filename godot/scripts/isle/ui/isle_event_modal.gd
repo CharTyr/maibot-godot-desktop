@@ -10,6 +10,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const Views = preload("res://scripts/isle/ui/isle_event_modal_views.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 
 signal closed()
 signal start_derby_requested(kind: String)
@@ -950,7 +951,7 @@ func _draw() -> void:
 
 	var title_max_x := _close_rect.position.x - 10.0
 	if wallet != null:
-		var b_str := "%d G" % int(wallet.get("pocket_bells"))
+		var b_str := "%s G" % IsleWalletScript.format_number(int(wallet.get("pocket_bells")))
 		var bw := maxf(96.0, M.measure_text_px(b_str, 12) + 46.0)
 		var b_rect := Rect2(_close_rect.position.x - bw - 8.0, hy + 1.0, bw, _close_rect.size.y - 2.0)
 		title_max_x = b_rect.position.x - 10.0
@@ -958,9 +959,8 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(hx + 24.0, M.text_baseline_y(hy, _close_rect.size.y, 12)), M.fit_text_px(String(em["title"]), maxf(40.0, title_max_x - (hx + 24.0)), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	var dark_left := (active_event_id == "nye_countdown")
-	if dark_left:
-		M.draw_cozy_card(self, _left_lcd_r, Color("#262840"), Color("#4D5378"), Color("#D2C9B7"), 4.0)
+	if active_event_id == "nye_countdown":
+		M.draw_cozy_card(self, _left_lcd_r, Color("#FCF7EA"), Color("#DFC37E"), Color("#E6D9B8"), 4.0)
 	else:
 		M.draw_cozy_card(self, _left_lcd_r, Color("#FAF6EB"), Color("#D6CCB7"), Color("#DFD6C4"), 4.0)
 	M.draw_cozy_card(self, _right_lcd_r, Color("#FAF6EB"), Color("#D6CCB7"), Color("#DFD6C4"), 4.0)

@@ -253,6 +253,7 @@ func _style_name_edit() -> void:
 	_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FAF6EB"), 7, 2))
 	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF7"), 7, 2))
+	M.apply_read_only_input_style(_name_edit, 7, 2)
 
 
 func _on_resized() -> void:

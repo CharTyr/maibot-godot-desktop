@@ -247,6 +247,7 @@ func _build_name_edit() -> void:
 	_name_edit.add_theme_color_override("caret_color", M.COL_HOT)
 	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FAF6EB"), 5, 2))
 	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF6"), 5, 2))
+	M.apply_read_only_input_style(_name_edit, 5, 2)
 	_name_edit.text = _custom_name_text
 	_name_edit.text_changed.connect(func(new_t: String) -> void:
 		if _syncing_name_edit:

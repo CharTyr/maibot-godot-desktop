@@ -5,9 +5,10 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const LANDMARKS := {"furn_plaza_stone_fountain": "石砌涌泉", "furn_south_wood_gazebo": "木敞亭", "furn_wisteria_pergola": "紫藤花廊", "furn_moss_stone_well": "古井", "furn_bamboo_water_spout": "竹筒石钵"}
 
 
-static func _build_palette_lut(is_lk: bool) -> PackedByteArray:
+static func _build_palette_lut(is_lk: bool, season_id: String = "") -> PackedByteArray:
 	## Packed 12-entry RGBA8 LUT indexed by tile visual class (0..11) — zero per-cell Color/r8 conversions.
 	## 0=sea, 1=river/pond/fall, 2=beach, 3=rock, 4=l1, 5=l2, 6=l3, 7=plaza, 8=dock, 9=path, 10=ridge3, 11=ridge2
+	## Seasonal ground tints mirror the HUD minimap (`IsleHud.rebuild_minimap_texture`) so both maps agree.
 	var cols: Array[Color] = [
 		Color("#54968E") if is_lk else Color("#6CA8C8"),
 		Color("#6CB4A8") if is_lk else Color("#7BBFD6"),
@@ -22,6 +23,22 @@ static func _build_palette_lut(is_lk: bool) -> PackedByteArray:
 		Color("#567465"),
 		Color("#6B8976"),
 	]
+	if season_id == "winter":
+		cols[0] = Color("#588A9E") if is_lk else Color("#6B9BB2")
+		cols[1] = Color("#669EB0") if is_lk else Color("#6FA4BA")
+		cols[2] = Color("#CFCBC0") if is_lk else Color("#DFD8C6")
+		cols[4] = Color("#D6E0EC") if is_lk else Color("#E2E9F2")
+		cols[5] = Color("#C2D0E0") if is_lk else Color("#CEDAE8")
+		cols[6] = Color("#ABBCCF") if is_lk else Color("#B8C8DC")
+		cols[9] = Color("#CDBFA4")
+	elif season_id == "autumn":
+		cols[4] = Color("#C5A46A") if is_lk else Color("#D8B87A")
+		cols[5] = Color("#B08C52") if is_lk else Color("#C49D5E")
+		cols[6] = Color("#987440") if is_lk else Color("#AD8246")
+	elif season_id == "spring":
+		cols[4] = Color("#86BC7C") if is_lk else Color("#C4DE9F")
+		cols[5] = Color("#6FA36B") if is_lk else Color("#AACA84")
+		cols[6] = Color("#598A5B") if is_lk else Color("#8FB46A")
 	var lut := PackedByteArray()
 	lut.resize(cols.size() * 4)
 	for i in range(cols.size()):
@@ -171,14 +188,14 @@ static func _paint_overlays(tm: IsleTileMapScript, buf: PackedByteArray, is_lk: 
 			_pixel(buf, rcx, rcz, Color("#FFE3A3") if (rcx + rcz) % 2 == 0 else Color("#C59765"))
 
 
-static func paint_tiles(tm: IsleTileMapScript, buf: PackedByteArray, budget: Budget) -> void:
+static func paint_tiles(tm: IsleTileMapScript, buf: PackedByteArray, budget: Budget, season_id: String = "") -> void:
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
 	var want_len := w * h * 4
 	if buf.size() != want_len:
 		buf.resize(want_len)
 	var is_lk := tm.is_lake()
-	var lut := _build_palette_lut(is_lk)
+	var lut := _build_palette_lut(is_lk, season_id)
 	if budget == null:
 		_paint_base_region(tm, buf, 0, 0, w, h, is_lk, lut)
 	else:
@@ -191,7 +208,7 @@ static func paint_tiles(tm: IsleTileMapScript, buf: PackedByteArray, budget: Bud
 	_paint_overlays(tm, buf, is_lk, false, 0, 0, w, h)
 
 
-static func patch_rect(tm: IsleTileMapScript, buf: PackedByteArray, dirty_rect: Rect2i) -> bool:
+static func patch_rect(tm: IsleTileMapScript, buf: PackedByteArray, dirty_rect: Rect2i, season_id: String = "") -> bool:
 	## Incremental dirty-rect minimap/map repaint (~40x faster than full paint_tiles on single-acre terraform edits).
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
@@ -204,7 +221,7 @@ static func patch_rect(tm: IsleTileMapScript, buf: PackedByteArray, dirty_rect: 
 	if x1 <= x0 or z1 <= z0:
 		return true
 	var is_lk := tm.is_lake()
-	var lut := _build_palette_lut(is_lk)
+	var lut := _build_palette_lut(is_lk, season_id)
 	_paint_base_region(tm, buf, x0, z0, x1, z1, is_lk, lut)
 	_paint_overlays(tm, buf, is_lk, true, x0, z0, x1, z1)
 	return true

@@ -23,6 +23,8 @@ var is_active_pressed: bool = false
 var show_led: bool = false
 var led_active: bool = false
 var show_more_dots: bool = false
+var show_toggle_switch: bool = false
+var toggle_on: bool = false
 
 const HINT_COLD_DELAY_S: float = 0.200
 const HINT_WARM_WINDOW_MS: int = 150
@@ -231,6 +233,11 @@ func get_fitted_label() -> String:
 	if icon_only or display_label.is_empty():
 		return ""
 	var face_w := maxf(6.0, roundf(size.x) - 2.0)
+	if show_toggle_switch:
+		var sw_space := 32.0
+		var gap_sw := 16.0 if not icon_name.is_empty() else 0.0
+		var max_sw_w := maxf(8.0, face_w - gap_sw - sw_space - 10.0)
+		return M.fit_text_px(display_label, max_sw_w, 12)
 	var led_space := 9.0 if show_led else 0.0
 	var dots_space := 11.0 if show_more_dots else 0.0
 	var gap := 16.0 if not icon_name.is_empty() else 0.0
@@ -280,7 +287,22 @@ func _draw() -> void:
 	var led_space := 9.0 if show_led else 0.0
 	var dots_space := 11.0 if (show_more_dots and show_txt) else 0.0
 	var use_custom_ink := (eff_tone == "coral" or eff_tone == "hot" or eff_tone == "danger")
-	if show_txt and f != null:
+	if show_txt and f != null and show_toggle_switch:
+		var sw_w := 24.0
+		var sw_h := 12.0
+		var track := Rect2(roundf(face_r.end.x - sw_w - 6.0), roundf(face_r.position.y + (face_r.size.y - sw_h) * 0.5), sw_w, sw_h)
+		var sx_sw := roundf(face_r.position.x + 6.0)
+		if not icon_name.is_empty():
+			var ic_sw := M.get_duotone_icon(icon_name, 12, disabled)
+			if ic_sw != null:
+				draw_texture(ic_sw, Vector2(sx_sw, roundf(face_r.position.y + (face_r.size.y - 12.0) * 0.5)))
+				sx_sw += 16.0
+		var avail_sw := maxf(8.0, track.position.x - sx_sw - 4.0)
+		var fit_sw := M.fit_text_px(display_label, avail_sw, 12)
+		var ty_sw := M.text_baseline_y(face_r.position.y, face_r.size.y, 12)
+		M.draw_text(self, f, Vector2(sx_sw, ty_sw), fit_sw, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+		M.draw_toggle_switch(self, track, 1.0 if toggle_on else 0.0)
+	elif show_txt and f != null:
 		var ic_px := 12
 		var ic_tex: Texture2D = null
 		if not icon_name.is_empty():
@@ -313,5 +335,5 @@ func _draw() -> void:
 		var ic_tex: Texture2D = M.get_duotone_icon(icon_name, ic_sz, disabled, ink if use_custom_ink else Color(0, 0, 0, 0), Color("#FFF3DC") if use_custom_ink else Color(0, 0, 0, 0))
 		if ic_tex != null:
 			draw_texture(ic_tex, Vector2(roundf(face_r.position.x + (face_r.size.x - float(ic_sz)) * 0.5), roundf(face_r.position.y + (face_r.size.y - float(ic_sz)) * 0.5)))
-	if show_led and icon_only:
-		M.draw_led(self, Vector2(roundf(size.x - 7.0), 1.0 + float(press_px)), led_active)
+	if show_led and icon_only and led_active:
+		M.draw_led(self, Vector2(roundf(size.x - 7.0), 1.0 + float(press_px)), true)

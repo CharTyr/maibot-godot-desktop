@@ -177,6 +177,7 @@ func _ensure_controls() -> void:
 	_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 10, 4))
 	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 10, 4))
+	M.apply_read_only_input_style(_name_edit, 10, 4)
 	_name_edit.text_changed.connect(func(t: String) -> void:
 		chosen_name = t
 	)
@@ -191,6 +192,7 @@ func _ensure_controls() -> void:
 	_partner_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_partner_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 10, 4))
 	_partner_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 10, 4))
+	M.apply_read_only_input_style(_partner_name_edit, 10, 4)
 	_partner_name_edit.text_changed.connect(func(t: String) -> void:
 		chosen_partner_name = t
 	)
@@ -206,6 +208,7 @@ func _ensure_controls() -> void:
 	_island_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_island_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 10, 4))
 	_island_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 10, 4))
+	M.apply_read_only_input_style(_island_name_edit, 10, 4)
 	_island_name_edit.text_changed.connect(func(t: String) -> void:
 		if _updating_island_name_edit:
 			return

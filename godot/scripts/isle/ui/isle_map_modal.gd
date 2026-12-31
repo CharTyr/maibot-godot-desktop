@@ -67,21 +67,23 @@ func _ready() -> void:
 		minimap_mode_changed.emit(minimap_mode)
 	)
 	add_child(_mode_btn)
-	_yard_btn = MBtn.new("", "显示庭院", "normal", Vector2(76, 24), false, "庭院:关")
-	_acre_btn = MBtn.new("", "区块线", "normal", Vector2(76, 24), false, "区块线:关")
+	_yard_btn = MBtn.new("", "显示庭院", "normal", Vector2(76, 24), false, "庭院")
+	_yard_btn.show_toggle_switch = true
+	_yard_btn.toggle_on = show_yards
+	_acre_btn = MBtn.new("", "区块线", "normal", Vector2(76, 24), false, "区块线")
+	_acre_btn.show_toggle_switch = true
+	_acre_btn.toggle_on = show_acres
 	add_child(_yard_btn)
 	add_child(_acre_btn)
 	_yard_btn.pressed.connect(func():
 		show_yards = not show_yards
-		_yard_btn.display_label = "庭院:开" if show_yards else "庭院:关"
-		_yard_btn.tone = "mint" if show_yards else "normal"
+		_yard_btn.toggle_on = show_yards
 		_yard_btn.queue_redraw()
 		queue_redraw()
 	)
 	_acre_btn.pressed.connect(func():
 		show_acres = not show_acres
-		_acre_btn.display_label = "区块线:开" if show_acres else "区块线:关"
-		_acre_btn.tone = "mint" if show_acres else "normal"
+		_acre_btn.toggle_on = show_acres
 		_acre_btn.queue_redraw()
 		queue_redraw()
 	)
@@ -146,28 +148,44 @@ func close_modal() -> void:
 	)
 
 
-static func _pack_tile_map_rgba(tm: IsleTileMapScript, buf: PackedByteArray) -> PackedByteArray:
-	Raster.paint_tiles(tm, buf, null)
+static func _pack_tile_map_rgba(tm: IsleTileMapScript, buf: PackedByteArray, season_id: String = "") -> PackedByteArray:
+	Raster.paint_tiles(tm, buf, null, season_id)
 	return buf
+
+
+func _current_season_id() -> String:
+	## Same source as the HUD minimap: the Harbor clock while on the Harbor, otherwise the island clock.
+	if kernel_ref == null or not is_instance_valid(kernel_ref):
+		return ""
+	if kernel_ref.has_method("get_display_clock_snapshot"):
+		var snap: Dictionary = kernel_ref.call("get_display_clock_snapshot") as Dictionary
+		if snap.has("season_id"):
+			return String(snap["season_id"])
+	var clk: Variant = kernel_ref.get("clock")
+	if clk != null and clk.has_method("get_season_id"):
+		return String(clk.call("get_season_id"))
+	return ""
 
 
 func rebuild_texture() -> void:
 	if tile_map == null:
 		return
-	var rev_key := "%d|%d|%d|%d|%d|%s" % [
+	var season_id := _current_season_id()
+	var rev_key := "%d|%d|%d|%d|%d|%s|%s" % [
 		tile_map.get_instance_id(),
 		tile_map.terrain_revision,
 		tile_map.nav_revision,
 		tile_map.semantic_revision,
 		tile_map.placements.size(),
 		"B" if tile_map.is_harbor_bay() else ("L" if tile_map.is_lake() else "I"),
+		season_id,
 	]
 	if rev_key == _cached_map_rev and _map_tex != null:
 		return
 	_cached_map_rev = rev_key
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
-	_map_bytes = _pack_tile_map_rgba(tile_map, _map_bytes)
+	_map_bytes = _pack_tile_map_rgba(tile_map, _map_bytes, season_id)
 	if _map_img == null:
 		_map_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _map_bytes)
 	else:
@@ -301,6 +319,124 @@ func _cell_center(c: Vector2i) -> Vector2:
 	return r.position + (Vector2(c) + Vector2(0.5, 0.5)) * r.size / Vector2(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
 
 
+func _describe_area(c: Vector2i) -> String:
+	## Human-readable place name for the bottom scope bar (replaces raw tile coordinates).
+	if tile_map == null:
+		return "家园"
+	var is_hb := tile_map.is_harbor_bay()
+	var is_lk := tile_map.is_lake()
+	var g := tile_map.get_ground(c.x, c.y)
+	if is_hb:
+		if g == IsleTileMapScript.Ground.PLAZA:
+			return "海港广场"
+		if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+			return "双泊位栈桥"
+		if g == IsleTileMapScript.Ground.BEACH:
+			return "潮汐沙滩"
+		if g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND:
+			return "山涧溪潭"
+		if tile_map.get_height(c.x, c.y) >= 2:
+			return "北西松林山"
+		return "海港湾区"
+	if is_tour_map:
+		var dock_t := tile_map.get_airport_tile()
+		if absi(c.x - dock_t.x) + absi(c.y - dock_t.y) <= 6 or g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+			return "返航渡口附近" if is_lk else "停靠码头附近"
+		return feature(c)
+
+	var best_lbl := ""
+	var best_d := 9999
+	for pv in tile_map.placements.values():
+		var pd := pv as Dictionary
+		var kk := String(pd.get("kind", ""))
+		var iid := String(pd.get("item_id", ""))
+		var pc := Vector2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+		var fw := maxi(1, int(pd.get("w", 1)))
+		var fd := maxi(1, int(pd.get("d", 1)))
+		var center := Vector2i(pc.x + fw / 2, pc.y + fd / 2)
+		var dist := absi(c.x - center.x) + absi(c.y - center.y)
+		if kk == "player_house" or kk == "player_tent":
+			if dist <= 7 and dist < best_d:
+				best_d = dist
+				best_lbl = "我的住所附近"
+		elif kk == "shop_t1" or kk == "cabin":
+			if dist <= 7 and dist < best_d:
+				best_d = dist
+				best_lbl = "搭档小屋附近"
+		elif kk == "villager_house":
+			if dist <= 7 and dist < best_d:
+				best_d = dist
+				best_lbl = "伙伴住所附近"
+		elif LANDMARKS.has(iid) and dist <= 4 and dist < best_d:
+			best_d = dist
+			best_lbl = "%s附近" % String(LANDMARKS[iid])
+	if not best_lbl.is_empty():
+		return best_lbl
+
+	if g == IsleTileMapScript.Ground.PLAZA:
+		return "家园广场"
+	var plaza_o := tile_map.get_plaza_origin() + Vector2i(4, 3)
+	if absi(c.x - plaza_o.x) + absi(c.y - plaza_o.y) <= 9:
+		return "家园广场附近"
+	var dock_c := tile_map.get_airport_tile()
+	if g == IsleTileMapScript.Ground.AIRPORT_DOCK or absi(c.x - dock_c.x) + absi(c.y - dock_c.y) <= 7:
+		return "湖畔渡口附近" if is_lk else "海湾码头附近"
+
+	var dir_s := ""
+	if c.y < 32:
+		dir_s = "北侧"
+	elif c.y > 68:
+		dir_s = "南侧"
+	elif c.x < 38:
+		dir_s = "西侧"
+	elif c.x > 74:
+		dir_s = "东侧"
+	var elev: int = tile_map.get_height(c.x, c.y)
+	if elev >= 2:
+		return dir_s + ("林地山脊" if is_lk else "台地高崖")
+	return dir_s + feature(c)
+
+
+func _draw_map_badge(at: Vector2, icon_name: String, bg: Color, rim: Color) -> void:
+	var c := at.round()
+	var br := Rect2(c - Vector2(7.0, 7.0), Vector2(14.0, 14.0))
+	M._draw_round_box(self, br, bg, rim, 1, 4)
+	var ic := M.get_duotone_icon(icon_name, 12, false)
+	if ic != null:
+		draw_texture(ic, (c - Vector2(6.0, 6.0)).round())
+
+
+func _draw_map_landmarks(inner: Rect2, is_hb: bool, is_lk: bool, is_tour: bool) -> void:
+	if tile_map == null:
+		return
+	var limits := inner.grow(-8.0)
+	var plaza_o := tile_map.get_plaza_origin() + Vector2i(4, 3)
+	if not is_tour and tile_map.in_bounds(plaza_o.x, plaza_o.y):
+		var pp := _cell_center(plaza_o).clamp(limits.position, limits.end)
+		_draw_map_badge(pp, "flag", Color("#FBF4E4"), Color("#8C6239"))
+	var dock_c := tile_map.get_airport_tile()
+	if tile_map.in_bounds(dock_c.x, dock_c.y):
+		var dp := _cell_center(dock_c).clamp(limits.position, limits.end)
+		_draw_map_badge(dp, "plane", Color("#EAF4FA"), Color("#4A7898"))
+	if is_hb or is_tour:
+		return
+	for pv in tile_map.placements.values():
+		var pd := pv as Dictionary
+		var kk := String(pd.get("kind", ""))
+		if kk not in ["player_house", "player_tent", "shop_t1", "cabin", "villager_house"]:
+			continue
+		var fw := maxi(1, int(pd.get("w", 1)))
+		var fd := maxi(1, int(pd.get("d", 1)))
+		var center := Vector2i(int(pd.get("cx", 0)) + fw / 2, int(pd.get("cz", 0)) + fd / 2)
+		var bp := _cell_center(center).clamp(limits.position, limits.end)
+		if kk == "player_house" or kk == "player_tent":
+			_draw_map_badge(bp, "home", Color("#FDECE4"), Color("#B85A32"))
+		elif kk == "shop_t1" or kk == "cabin":
+			_draw_map_badge(bp, "shop", Color("#EAF3F8"), Color("#4A768F"))
+		else:
+			_draw_map_badge(bp, "tent", Color("#FBF2E2"), Color("#9A6B3A"))
+
+
 func _draw_player_marker(at: Vector2) -> void:
 	var center := at.round()
 	M._draw_round_box(self, Rect2(center - Vector2(5, 5), Vector2(10, 10)), Color("#FFFDF4"), M.COL_INK_DEEP, 1, 5)
@@ -397,40 +533,45 @@ func _draw() -> void:
 	if _map_tex != null:
 		draw_texture_rect(_map_tex, inner, false)
 		_draw_grid(inner)
+		_draw_map_landmarks(inner, is_hb, is_lk, is_tour_map)
 		_draw_player_marker(_cell_center(clamped_pc))
 		if selection.x >= 0:
 			_draw_target(_cell_center(selection))
 
-	# Bottom oscilloscope coordinate bar
+	# Bottom oscilloscope place-name bar (replaces raw tile coordinates with human-readable area name)
 	var foot_y := inner.end.y + 2.0
 	M.draw_led(self, Vector2(inner.position.x + 2.0, roundf(foot_y + 5.0)), true)
-	var coord_s := "当前 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
-	var coord_ink := Color("#9AE0AE")
+	var area_s := "当前 · %s" % _describe_area(clamped_pc)
+	var area_ink := Color("#9AE0AE")
 	if selection.x >= 0:
-		coord_s = "选中 %02d, %02d" % [selection.x, selection.y]
-		coord_ink = Color("#FFE68C")
-	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), coord_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, coord_ink)
+		area_s = "选中 · %s" % _describe_area(selection)
+		area_ink = Color("#FFE68C")
+	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), M.fit_text_px(area_s, maxf(64.0, inner.size.x - 42.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, area_ink)
 	M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(foot_y, 16.0, 12)), "N ↑", HORIZONTAL_ALIGNMENT_RIGHT, inner.size.x - 2.0, 12, M.COL_SCOPE_INK)
 
 	# Right Recessed Dot-Matrix LCD Legend Panel
 	M.draw_lcd_screen(self, _legend_rect, false, true)
+	var sea_id := _current_season_id()
+	var cliff_col := Color("#567465") if is_lk else (Color("#B8C8DC") if sea_id == "winter" else (Color("#C49D5E") if sea_id == "autumn" else (Color("#AACA84") if sea_id == "spring" else Color("#72A860"))))
+	var beach_col := (Color("#CFCBC0") if is_lk else Color("#DFD8C6")) if sea_id == "winter" else (Color("#B8B8A4") if is_lk else Color("#E8D8A8"))
+	var water_col := (Color("#669EB0") if is_lk else Color("#6FA4BA")) if sea_id == "winter" else (Color("#6CB4A8") if is_lk else Color("#7BBFD6"))
 	var entries: Array[Dictionary] = []
 	if is_hb:
 		entries = [
 			{"c": M.COL_HOT, "t": "当前位置"},
-			{"c": Color("#D8A886"), "t": "海港广场"},
-			{"c": Color("#B89268"), "t": "双泊位栈桥"},
-			{"c": Color("#E8D8A8"), "t": "潮汐沙滩"},
-			{"c": Color("#7BBFD6"), "t": "山涧溪潭"},
+			{"ic": "flag", "bg": Color("#FBF4E4"), "rim": Color("#8C6239"), "t": "海港广场"},
+			{"ic": "plane", "bg": Color("#EAF4FA"), "rim": Color("#4A7898"), "t": "双泊位栈桥"},
+			{"c": beach_col, "t": "潮汐沙滩"},
+			{"c": water_col, "t": "山涧溪潭"},
 			{"c": Color("#567465"), "t": "北西松林山"},
 		]
 	elif is_tour_map:
 		entries = [
 			{"c": M.COL_HOT, "t": "当前位置"},
-			{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "返航渡口" if is_lk else "停靠码头"},
-			{"c": Color("#B8B8A4") if is_lk else Color("#E8D8A8"), "t": "湖岸浅滩" if is_lk else "海湾沙滩"},
-			{"c": Color("#6CB4A8") if is_lk else Color("#7BBFD6"), "t": "河道湖泊"},
-			{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
+			{"ic": "plane", "bg": Color("#EAF4FA"), "rim": Color("#4A7898"), "t": "返航渡口" if is_lk else "停靠码头"},
+			{"c": beach_col, "t": "湖岸浅滩" if is_lk else "海湾沙滩"},
+			{"c": water_col, "t": "河道湖泊"},
+			{"c": cliff_col, "t": "林地山脊" if is_lk else "台地高崖"},
 		]
 	else:
 		var has_cabin := false
@@ -442,11 +583,11 @@ func _draw() -> void:
 					break
 		entries = [
 			{"c": M.COL_HOT, "t": "当前位置"},
-			{"c": Color("#C9A688") if is_lk else Color("#D8A886"), "t": "家园广场"},
-			{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "湖畔渡口" if is_lk else "海湾码头"},
-			{"c": Color("#F08A5D"), "t": "我的住所"},
-			{"c": Color("#5F8EA8") if (has_cabin or is_lk) else Color("#E4A876"), "t": "搭档小屋" if (has_cabin or is_lk) else "伙伴住所"},
-			{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
+			{"ic": "flag", "bg": Color("#FBF4E4"), "rim": Color("#8C6239"), "t": "家园广场"},
+			{"ic": "plane", "bg": Color("#EAF4FA"), "rim": Color("#4A7898"), "t": "湖畔渡口" if is_lk else "海湾码头"},
+			{"ic": "home", "bg": Color("#FDECE4"), "rim": Color("#B85A32"), "t": "我的住所"},
+			{"ic": "shop" if (has_cabin or is_lk) else "tent", "bg": Color("#EAF3F8") if (has_cabin or is_lk) else Color("#FBF2E2"), "rim": Color("#4A768F") if (has_cabin or is_lk) else Color("#9A6B3A"), "t": "搭档小屋" if (has_cabin or is_lk) else "伙伴住所"},
+			{"c": cliff_col, "t": "林地山脊" if is_lk else "台地高崖"},
 		]
 	var lx := _legend_rect.position.x
 	var ly := _legend_rect.position.y
@@ -465,7 +606,9 @@ func _draw() -> void:
 			break
 		var ed: Dictionary = entries[i]
 		if i == 0:
-			_draw_player_marker(Vector2(lx + 15, ey + row_h * 0.5))
+			_draw_player_marker(Vector2(lx + 16.0, ey + row_h * 0.5))
+		elif ed.has("ic"):
+			_draw_map_badge(Vector2(lx + 16.0, ey + row_h * 0.5), String(ed["ic"]), ed["bg"] as Color, ed["rim"] as Color)
 		else:
-			M._draw_round_box(self, Rect2(lx + 10.0, roundf(ey + (row_h - 10.0) * 0.5), 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
-		M.draw_text(self, f, Vector2(lx + 26.0, M.text_baseline_y(ey, row_h, 12)), M.fit_text_px(String(ed["t"]), lw - 34.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			M._draw_round_box(self, Rect2(lx + 11.0, roundf(ey + (row_h - 10.0) * 0.5), 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
+		M.draw_text(self, f, Vector2(lx + 28.0, M.text_baseline_y(ey, row_h, 12)), M.fit_text_px(String(ed["t"]), lw - 36.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)

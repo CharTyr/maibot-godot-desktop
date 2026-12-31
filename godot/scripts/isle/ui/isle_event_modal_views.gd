@@ -182,7 +182,7 @@ static func draw_derby_view(host: Control, f: Font, is_fish: bool, compact: bool
 	var free_hw := int(sev.get("fish_free_entry_hw_dk" if is_fish else "bug_free_entry_hw_dk")) if sev != null else -1
 	var is_event_live := (String(ev_now.get("id", "")) == String(host.get("active_event_id"))) and not bool(ev_now.get("rolled_back", false))
 	var cta_ok: bool = bool(host.call("_is_btn_enabled", "cta"))
-	var cta_lbl := "进行中" if d_act else ("仅兑奖" if is_redeem_only else ("已满 40/40" if box_arr.size() >= 40 else ("非赛会日" if not is_event_live else ("免费开赛" if free_hw < cur_dk else "开赛 · 500"))))
+	var cta_lbl := "进行中" if d_act else ("仅兑奖" if is_redeem_only else ("已满 40/40" if box_arr.size() >= 40 else ("非赛会日" if not is_event_live else ("免费开赛" if free_hw < cur_dk else "开赛 · 500 G"))))
 	M.draw_icon_keycap(host, cta_r, "fish" if is_fish else "butterfly", cta_lbl, "coral" if cta_ok else "locked", cta_ok and kstate.is_pressed("cta"), cta_ok and kstate.is_hovered("cta"))
 
 
@@ -319,7 +319,7 @@ static func draw_fireworks_view(host: Control, f: Font, compact: bool) -> void:
 		var en_s1: bool = bool(host.call("_is_btn_enabled", "sec1"))
 		M.draw_icon_keycap(host, sec1, "close", "清空队列", "normal" if en_s1 else "locked", en_s1 and kstate.is_pressed("sec1"), en_s1 and kstate.is_hovered("sec1"))
 	var en_cta: bool = bool(host.call("_is_btn_enabled", "cta"))
-	M.draw_icon_keycap(host, cta_r, "sparkle", "抽签 · 500" if subtab == 0 else "装填礼花", "coral" if en_cta else "locked", en_cta and kstate.is_pressed("cta"), en_cta and kstate.is_hovered("cta"))
+	M.draw_icon_keycap(host, cta_r, "sparkle", "抽签 · 500 G" if subtab == 0 else "装填礼花", "coral" if en_cta else "locked", en_cta and kstate.is_pressed("cta"), en_cta and kstate.is_hovered("cta"))
 
 
 static func draw_pumpkin_view(host: Control, f: Font, _compact: bool) -> void:
@@ -605,21 +605,29 @@ static func draw_nye_view(host: Control, f: Font, _compact: bool) -> void:
 	var cd_txt := String(ev_n.get("countdown_text", "00:00:12"))
 	var celeb_y := int(ev_n.get("celebration_year", 2027))
 
-	var star_pts := [[0.14, 0.22], [0.84, 0.20], [0.22, 0.72], [0.78, 0.68], [0.50, 0.24], [0.34, 0.34], [0.68, 0.36]]
+	var star_pts := [[0.14, 0.20], [0.85, 0.18], [0.20, 0.78], [0.80, 0.76], [0.50, 0.18], [0.30, 0.30], [0.72, 0.32]]
 	for sp_i in range(star_pts.size()):
 		var sp: Array = star_pts[sp_i]
 		var sx := roundf(left_r.position.x + left_r.size.x * float(sp[0]))
 		var sy := roundf(left_r.position.y + left_r.size.y * float(sp[1]))
-		var sc := Color("#F8D466") if (sp_i % 2 == 0) else Color("#9CCEE8")
+		var sc := Color("#DF9E2C") if (sp_i % 3 == 0) else (Color("#E47852") if (sp_i % 3 == 1) else Color("#5C9CC0"))
 		host.draw_rect(Rect2(sx - 1.0, sy - 3.0, 2.0, 6.0), sc, true)
 		host.draw_rect(Rect2(sx - 3.0, sy - 1.0, 6.0, 2.0), sc, true)
 
-	M.draw_text(host, f, Vector2(lx, ly + 14.0), "倒计时" if not is_celeb else "新年快乐", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9CCEE8"), true)
-	var big_y := roundf(left_r.position.y + left_r.size.y * 0.54)
-	var big_col := Color("#F8D466") if is_celeb else Color("#8FD6A0")
-	M.draw_text(host, f, Vector2(lx, big_y), cd_txt, HORIZONTAL_ALIGNMENT_CENTER, lw, 24, big_col)
 	if is_celeb:
-		M.draw_text(host, f, Vector2(lx, left_r.end.y - r_pad - 6.0), "%d" % celeb_y, HORIZONTAL_ALIGNMENT_CENTER, lw, 12, Color("#FAF4E6"))
+		M.draw_text(host, f, Vector2(lx, ly + 16.0), "新年快乐", HORIZONTAL_ALIGNMENT_CENTER, lw, 12, Color("#A45E14"), true)
+	var clk_h := 56.0 if not short_b else 44.0
+	var clk_w := minf(lw - 8.0, 204.0 if tier >= 1 else 164.0)
+	var clk_r := Rect2(roundf(left_r.position.x + (left_r.size.x - clk_w) * 0.5), roundf(left_r.position.y + (left_r.size.y - clk_h) * 0.5 - (8.0 if not short_b else 4.0)), clk_w, clk_h)
+	M.draw_cozy_card(host, clk_r, Color("#F3EBD6"), Color("#D4BE8A"), Color("#E6D9B8"), 3.0)
+	var big_col := Color("#A45E14") if is_celeb else M.COL_INK_DEEP
+	M.draw_text(host, f, Vector2(clk_r.position.x, M.text_baseline_y(clk_r.position.y, clk_r.size.y, 24)), cd_txt, HORIZONTAL_ALIGNMENT_CENTER, clk_r.size.x, 24, big_col)
+	var yr_lbl := "%d 新年" % celeb_y
+	var yr_w := maxf(84.0, M.measure_text_px(yr_lbl, 12) + 42.0)
+	var yr_y := roundf(clk_r.end.y + (12.0 if not short_b else 8.0))
+	if yr_y + 20.0 <= left_r.end.y - r_pad:
+		var yr_r := Rect2(roundf(left_r.position.x + (left_r.size.x - yr_w) * 0.5), yr_y, yr_w, 20.0)
+		M.draw_badge_pill(host, yr_r, "sparkle", yr_lbl, Color("#FFF2DE"), Color("#E2B678"), Color("#8C4D16"))
 
 	var rx := right_r.position.x + r_pad
 	var ry := right_r.position.y + r_pad
@@ -641,10 +649,10 @@ static func draw_nye_view(host: Control, f: Font, _compact: bool) -> void:
 		var gr := Rect2(rx, guide_y, rw, nye_bot - guide_y)
 		M.draw_cozy_card(host, gr, Color("#F2F4FB"), Color("#C6CEE8"), Color(0, 0, 0, 0), 4.0)
 		M.draw_text(host, f, Vector2(gr.position.x + 10.0, gr.position.y + (20.0 if not short_b else 15.0)), "迎新礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#354070"), true)
-		M.draw_text(host, f, Vector2(gr.position.x + 10.0, gr.position.y + (40.0 if not short_b else 32.0)), M.fit_text_px("金色拱门 · 1,000 里", rw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(host, f, Vector2(gr.position.x + 10.0, gr.position.y + (40.0 if not short_b else 32.0)), M.fit_text_px("金色拱门 · 1,000 印记", rw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 	if sec1.size.x > 0.0:
 		var en_s1: bool = bool(host.call("_is_btn_enabled", "sec1"))
-		M.draw_icon_keycap(host, sec1, "star", "礼帽 · 500", "normal" if en_s1 else "locked", en_s1 and kstate.is_pressed("sec1"), en_s1 and kstate.is_hovered("sec1"))
+		M.draw_icon_keycap(host, sec1, "star", "礼帽 · 500 G", "normal" if en_s1 else "locked", en_s1 and kstate.is_pressed("sec1"), en_s1 and kstate.is_hovered("sec1"))
 	var en_cta: bool = bool(host.call("_is_btn_enabled", "cta"))
 	var cta_n := ("举杯迎新" if en_cta else "已迎 %d" % celeb_y) if is_celeb else ("领应援包" if en_cta else "已领取")
 	M.draw_icon_keycap(host, cta_r, "sparkle", cta_n, "coral" if en_cta else "locked", en_cta and kstate.is_pressed("cta"), en_cta and kstate.is_hovered("cta"))
@@ -705,7 +713,7 @@ static func draw_spring_view(host: Control, f: Font, compact: bool) -> void:
 			var bx_t := br.position.x + b_th + 14.0
 			var bw_t := br.end.x - bx_t - 8.0
 			M.draw_text(host, f, Vector2(bx_t, br.position.y + (20.0 if not short_b else 17.0)), "拜年全园礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A2A24"), true)
-			M.draw_text(host, f, Vector2(bx_t, br.position.y + (40.0 if not short_b else 34.0)), M.fit_text_px("迎福牌楼 · 1,000 里", bw_t, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			M.draw_text(host, f, Vector2(bx_t, br.position.y + (40.0 if not short_b else 34.0)), M.fit_text_px("迎福牌楼 · 1,000 印记", bw_t, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 			cur_y = br.end.y + (8.0 if not short_b else 5.0)
 			rem_h = left_r.end.y - r_pad - cur_y
 
@@ -760,9 +768,9 @@ static func draw_spring_view(host: Control, f: Font, compact: bool) -> void:
 				host.call("_draw_thumb_box", rr, r_items[ri], Color("#FCEFE8"))
 	if sec1.size.x > 0.0:
 		var en_s1: bool = bool(host.call("_is_btn_enabled", "sec1"))
-		M.draw_icon_keycap(host, sec1, "sparkle", "年货抽签 · 500", "gold" if en_s1 else "locked", en_s1 and kstate.is_pressed("sec1"), en_s1 and kstate.is_hovered("sec1"))
+		M.draw_icon_keycap(host, sec1, "sparkle", "年货抽签 · 500 G", "gold" if en_s1 else "locked", en_s1 and kstate.is_pressed("sec1"), en_s1 and kstate.is_hovered("sec1"))
 	var en_cta: bool = bool(host.call("_is_btn_enabled", "cta"))
-	var cta_s := "领红封 · 1688" if en_cta else "已领红封"
+	var cta_s := "领红封 · 1,688 G" if en_cta else "已领红封"
 	M.draw_icon_keycap(host, cta_r, "gift", cta_s, "coral" if en_cta else "locked", en_cta and kstate.is_pressed("cta"), en_cta and kstate.is_hovered("cta"))
 
 

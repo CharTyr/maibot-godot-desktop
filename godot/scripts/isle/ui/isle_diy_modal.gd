@@ -12,6 +12,7 @@ const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const IsleCulinaryStageScript = preload("res://scripts/isle/ui/isle_culinary_stage.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 
 signal craft_requested(recipe_id: String, batch_qty: int)
 signal customize_requested(pocket_slot: int, variant_id: String)
@@ -279,6 +280,7 @@ func _build_name_edit() -> void:
 	_name_edit.add_theme_color_override("caret_color", M.COL_HOT)
 	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FAF6EB"), 5, 2))
 	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF6"), 5, 2))
+	M.apply_read_only_input_style(_name_edit, 5, 2)
 	_name_edit.text_changed.connect(func(new_t: String) -> void:
 		if _syncing_name_edit:
 			return
@@ -1993,7 +1995,7 @@ func _draw() -> void:
 	if _studio_btn_rect.has_area():
 		M.draw_icon_keycap(self, _studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕", "gold", _kstate.is_pressed("open_woodcraft"), _kstate.is_hovered("open_woodcraft"))
 	if _tabletop_btn_rect.has_area():
-		M.draw_icon_keycap(self, _tabletop_btn_rect, "book", "桌游", "mint", _kstate.is_pressed("open_tabletop"), _kstate.is_hovered("open_tabletop"))
+		M.draw_icon_keycap(self, _tabletop_btn_rect, "book", "桌游", "normal", _kstate.is_pressed("open_tabletop"), _kstate.is_hovered("open_tabletop"))
 
 	if not freeform_mode:
 		var cnt_s := "%d/%d" % [diy.learned_recipes.size() + diy.custom_recipes.size(), db.recipes.size() + diy.custom_recipes.size()]
@@ -2063,7 +2065,8 @@ func _draw() -> void:
 			M.draw_pixel_thumb(self, thumb, th_rect)
 		else:
 			_draw_thumb_placeholder(th_rect)
-		M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), can_mk)
+		if can_mk:
+			M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), true)
 		var nm_col := M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM)
 		var card_shortened := false
 		if wrap_two:
@@ -2139,7 +2142,7 @@ func _draw() -> void:
 	else:
 		var sp_v := db.get_sell_price(sout)
 		if sp_v > 0:
-			var sp_s := "%d G" % sp_v
+			var sp_s := "售 %s G" % IsleWalletScript.format_number(sp_v)
 			var sp_w := maxf(70.0, M.measure_text_px(sp_s, 12) + 42.0)
 			if ix0 + qty_w + 5.0 + sp_w <= rx + rw + 2.0:
 				M.draw_badge_pill(self, Rect2(ix0 + qty_w + 5.0, ry + 21.0, sp_w, 19.0), "coin", sp_s)
@@ -2245,7 +2248,7 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 				var l_ic2 := M.get_duotone_icon("lock", 12, false)
 				if l_ic2 != null:
 					draw_texture(l_ic2, Vector2(roundf(cx_i + cw2 - cnt_tw - 13.0), roundf(cy_i + (rh2 - 12.0) * 0.5)))
-			M.draw_text(self, f, Vector2(cx_i + cw2 - cnt_tw, ty_r2), cnt_t, HORIZONTAL_ALIGNMENT_RIGHT, cnt_tw, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
+			M.draw_text(self, f, Vector2(cx_i + cw2 - cnt_tw, ty_r2), cnt_t, HORIZONTAL_ALIGNMENT_RIGHT, cnt_tw, 12, M.COL_ACCENT_TEXT if ok_i else M.STATUS_WARN_FG)
 			M.draw_hairline(self, cx_i, cy_i + rh2, cw2)
 	else:
 		var row_h := clampf(floorf((avail_ing_h - float(maxi(0, n_ing - 1)) * 2.0) / float(n_ing)), 18.0, 28.0)
@@ -2270,7 +2273,7 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 				var l_ic := M.get_duotone_icon("lock", 12, false)
 				if l_ic != null:
 					draw_texture(l_ic, Vector2(roundf(rx + rw - 74.0), roundf(iy + (row_h - 12.0) * 0.5)))
-			M.draw_text(self, f, Vector2(rx + rw - 60.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 60.0, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
+			M.draw_text(self, f, Vector2(rx + rw - 60.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 60.0, 12, M.COL_ACCENT_TEXT if ok_i else M.STATUS_WARN_FG)
 			M.draw_hairline(self, rx, iy + row_h, rw)
 			iy += row_h + 2.0
 

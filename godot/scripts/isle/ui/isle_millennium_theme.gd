@@ -719,11 +719,35 @@ static func style_compact_input(edit: LineEdit) -> void:
 	edit.add_theme_color_override("caret_color", COL_HOT)
 	edit.add_theme_stylebox_override("normal", make_pixel_input_style(false, COL_SCREEN, 6, 2))
 	edit.add_theme_stylebox_override("focus", make_pixel_input_style(true, COL_SCREEN, 6, 2))
+	apply_read_only_input_style(edit, 6, 2)
 
 
-static func make_pixel_input_style(focused: bool = false, bg_col: Color = COL_SCREEN, pad_h: int = 8, pad_v: int = 4) -> StyleBoxTexture:
+const COL_INPUT_READ_ONLY_BG := Color("#EFE9DA")
+const COL_INPUT_READ_ONLY_BORDER := Color("#BFB5A0")
+
+
+static func apply_read_only_input_style(edit: Control, pad_h: int = 6, pad_v: int = 2) -> void:
+	## Without this, `editable = false` falls back to the engine's grey `read_only` box.
+	edit.add_theme_stylebox_override("read_only", make_pixel_input_style(false, COL_INPUT_READ_ONLY_BG, pad_h, pad_v, COL_INPUT_READ_ONLY_BORDER))
+	edit.add_theme_color_override("font_readonly_color" if edit is TextEdit else "font_uneditable_color", COL_SCREEN_DIM)
+
+
+static func draw_toggle_switch(ci: CanvasItem, track: Rect2, on_t: float) -> void:
+	## Shared 24x12 Millennium hardware sliding toggle switch (used across Settings & Map).
+	var t := clampf(on_t, 0.0, 1.0)
+	var track_col := COL_SCREEN_DIM.lerp(COL_METER, t)
+	_draw_round_box(ci, track, track_col, COL_LINE, 1, 5)
+	var knob_sz := maxf(6.0, track.size.y - 4.0)
+	var knob_x := roundf(lerpf(track.position.x + 2.0, track.end.x - knob_sz - 2.0, t))
+	var knob_y := roundf(track.position.y + (track.size.y - knob_sz) * 0.5)
+	_draw_round_box(ci, Rect2(knob_x, knob_y, knob_sz, knob_sz), COL_SCREEN, COL_SCREEN, 0, 3)
+
+
+static func make_pixel_input_style(focused: bool = false, bg_col: Color = COL_SCREEN, pad_h: int = 8, pad_v: int = 4, border_override: Color = Color(0, 0, 0, 0)) -> StyleBoxTexture:
 	## Crisp 9-slice NEAREST pixel-stepped rounded frame for LineEdit / TextEdit (zero smooth StyleBoxFlat AA!).
 	var bd_col := COL_HOT if focused else Color("#8E8371")
+	if border_override.a > 0.0:
+		bd_col = border_override
 	var sh_col := COL_SCREEN_SHADE
 	var key := "%s|%s|%d|%d" % [bg_col.to_html(true), bd_col.to_html(true), pad_h, pad_v]
 	if _input_style_cache.has(key):

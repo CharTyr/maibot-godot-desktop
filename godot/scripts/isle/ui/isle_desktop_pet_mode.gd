@@ -730,6 +730,7 @@ func _ensure_stage_built() -> void:
 	_chat_composer.add_theme_color_override("caret_color", M.COL_INK_DEEP)
 	_chat_composer.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FCF9F1"), 8, 4))
 	_chat_composer.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 8, 4))
+	M.apply_read_only_input_style(_chat_composer, 8, 4)
 	_chat_composer.text_submitted.connect(_on_chat_composer_submitted)
 	_chat_composer.text_changed.connect(func(_t: String) -> void:
 		_queue_overlay_redraw()

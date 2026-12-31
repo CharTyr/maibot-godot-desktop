@@ -17,7 +17,7 @@
 ## 方式 A：作为 MaiBot 1.x 扩展插件安装（推荐）
 
 1. 在游戏中打开 **掌机 → 系统设置**：
-   - 在「麦麦接入 → 伴侣令牌」为选定的绑定居民（支持主角 `clover`、搭档或任意已创建的常驻居民；切换绑定居民自动隔离聊天记录并即时撤销旧居民的桌面读屏/应用授权）签发伴侣专用令牌（`mvc_...`，严格受「麦麦接入」页签的实况/行动授权开关约束，不会覆盖「常规」页签的独立 Agent `mvr_...` 令牌；亦可随时点右侧「吊销」单独撤回）。图形界面会复制令牌，请将它保存到 `~/.config/maivalley/<cid>.companion.token`（默认 `clover.companion.token`，权限建议 `600`）；若无剪贴板，游戏会自动写入 `issued_companion_token_<cid>.txt` 并由插件优先发现。
+   - 在「麦麦接入 → 伴随令牌」为选定的绑定居民（支持主角 `clover`、搭档或任意已创建的常驻居民；切换绑定居民自动隔离聊天记录并即时撤销旧居民的桌面读屏/应用授权）签发伴随专用令牌（`mvc_...`，严格受「麦麦接入」页签的实况/行动授权开关约束，不会覆盖「常规」页签的独立 Agent `mvr_...` 令牌；亦可随时点右侧「吊销」单独撤回）。图形界面会复制令牌，请将它保存到 `~/.config/maivalley/<cid>.companion.token`（默认 `clover.companion.token`，权限建议 `600`）；若无剪贴板，游戏会自动写入 `issued_companion_token_<cid>.txt` 并由插件优先发现。
    - 在「麦麦接入」页签登录 MaiBot WebUI、选择运行中的 Bot 并连接；按需开启「允许 MaiBot 执行岛上行动」。
 2. 将本目录 `maivalley_companion/` 复制到 MaiBot 宿主的 `plugins/maivalley_companion/`。
 3. 复制 `config.example.toml` 为 `plugins/maivalley_companion/config.toml` 并配置 `token_file`（或设置环境变量 `MAIVALLEY_TOKEN_FILE`）。
@@ -57,4 +57,4 @@
 python3 -m unittest discover -s tools/maibot_plugin/maivalley_companion/tests -v
 ```
 
-当前覆盖 7 项契约与隔离单测（只读免租约、行动权限门禁与短租约释放、交接后 `control_gen` 绑定、三路配置合并与伴侣令牌自动发现）。
+当前覆盖 7 项契约与隔离单测（只读免租约、行动权限门禁与短租约释放、交接后 `control_gen` 绑定、三路配置合并与伴随令牌自动发现）。

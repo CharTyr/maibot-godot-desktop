@@ -98,6 +98,7 @@ func _build_amount_edit() -> void:
 	_amount_edit.add_theme_color_override("caret_color", M.COL_INK_DEEP)
 	_amount_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#F6F1E4"), 6, 2))
 	_amount_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF7"), 6, 2))
+	M.apply_read_only_input_style(_amount_edit, 6, 2)
 	_amount_edit.text_changed.connect(_on_amount_text_changed)
 	_amount_edit.text_submitted.connect(func(_t: String) -> void: _submit_transfer())
 	_amount_edit.gui_input.connect(func(ev: InputEvent) -> void:

@@ -350,7 +350,7 @@ func get_hub_display_lines() -> Dictionary:
 		return {"title": db.get_item_name(preview_id), "subtitle": sub, "equipped": is_eq, "has_any_tool": has_any_tool}
 	if not has_any_tool:
 		return {"title": "暂无工具", "subtitle": "工作台制作", "equipped": false, "has_any_tool": false}
-	return {"title": "点此收起" if not eq_id.is_empty() else "工具轮盘", "subtitle": "", "equipped": false, "has_any_tool": true}
+	return {"title": "收起工具" if not eq_id.is_empty() else "工具轮盘", "subtitle": "", "equipped": false, "has_any_tool": true}
 
 
 func _draw() -> void:

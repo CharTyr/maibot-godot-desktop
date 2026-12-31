@@ -155,6 +155,7 @@ func _build_line_edits() -> void:
 	_chat_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_chat_input.add_theme_stylebox_override("normal", sb_norm)
 	_chat_input.add_theme_stylebox_override("focus", sb_focus)
+	M.apply_read_only_input_style(_chat_input, 6, 2)
 	_chat_input.add_theme_color_override("font_color", COL_INK_WARM)
 	_chat_input.add_theme_color_override("font_placeholder_color", COL_INK_MUTED)
 	_chat_input.add_theme_color_override("caret_color", COL_INK_WINE)
@@ -173,6 +174,7 @@ func _build_line_edits() -> void:
 	_passcode_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_passcode_input.add_theme_stylebox_override("normal", sb_norm)
 	_passcode_input.add_theme_stylebox_override("focus", sb_focus)
+	M.apply_read_only_input_style(_passcode_input, 6, 2)
 	_passcode_input.add_theme_color_override("font_color", COL_INK_WARM)
 	_passcode_input.add_theme_color_override("font_placeholder_color", COL_INK_MUTED)
 	_passcode_input.add_theme_color_override("caret_color", COL_INK_WINE)

@@ -339,16 +339,22 @@ func _layout() -> void:
 	close.set_key_size(close_sz)
 	close.position = Vector2(roundf(card.end.x - pad - close_sz.x), roundf(card.position.y + (_header_h - close_sz.y) * 0.5))
 
-	# Footer Group A: Pagination ([◀] 4px [1/2] 4px [▶])
+	# Footer Group A: Pagination ([◀] 4px [1/2] 4px [▶]) — hidden when only 1 page exists
+	var show_pages := pages > 1
 	var nav_w := 28.0 if is_desk else 24.0
 	var mid_w := 56.0 if is_desk else 48.0
-	prev.set_key_size(Vector2(nav_w, footer_h))
-	next.set_key_size(Vector2(nav_w, footer_h))
-	prev.position = Vector2(roundf(card.position.x + pad), footer_y)
-	_page_lcd_rect = Rect2(prev.position.x + nav_w + M.SP_4, footer_y + 1.0, mid_w, footer_h - 2.0)
-	next.position = Vector2(_page_lcd_rect.end.x + M.SP_4, footer_y)
-	prev.disabled = page <= 0
-	next.disabled = (page + 1) * per_page >= records.size()
+	prev.visible = show_pages
+	next.visible = show_pages
+	if show_pages:
+		prev.set_key_size(Vector2(nav_w, footer_h))
+		next.set_key_size(Vector2(nav_w, footer_h))
+		prev.position = Vector2(roundf(card.position.x + pad), footer_y)
+		_page_lcd_rect = Rect2(prev.position.x + nav_w + M.SP_4, footer_y + 1.0, mid_w, footer_h - 2.0)
+		next.position = Vector2(_page_lcd_rect.end.x + M.SP_4, footer_y)
+		prev.disabled = page <= 0
+		next.disabled = (page + 1) * per_page >= records.size()
+	else:
+		_page_lcd_rect = Rect2()
 
 	# Footer Group C: Hero Rest Actions ([休息] 8px [睡觉]) OR Non-Hero Wake Action ([唤醒]) anchored right
 	var cur_mode := String(cached.get("mode", "awake"))
@@ -366,18 +372,18 @@ func _layout() -> void:
 	if show_nh_wake:
 		nap.display_label = "唤醒"
 		nap.icon_name = "sun"
-		nap.tone = "mint"
+		nap.tone = "coral"
 		nap.hover_label = "唤醒%s" % _resident_name_for(sc_now)
 	else:
 		nap.display_label = String({"awake": "休息", "rest": "起身", "sleep": "唤醒"}.get(cur_mode, "休息"))
 		nap.icon_name = "tea" if sleep.visible else "sun"
-		nap.tone = "mint"
+		nap.tone = "normal" if cur_mode == "awake" else "coral"
 		nap.hover_label = nap.display_label
 	nap.queue_redraw()
 	sleep.queue_redraw()
 
 	# Footer Group B: Scope Filter ([主角/搭档/居民/全部]), dynamically sized to fit resident names at >= 12px!
-	var sc_x := roundf(next.position.x + nav_w + (M.SP_16 if is_desk else M.SP_12))
+	var sc_x := roundf(next.position.x + nav_w + (M.SP_16 if is_desk else M.SP_12)) if show_pages else roundf(card.position.x + pad)
 	var sc_right_limit := (nap.position.x - (M.SP_12 if is_desk else M.SP_8)) if nap.visible else (card.end.x - pad)
 	var min_sc_w := 76.0 if is_desk else 68.0
 	var max_sc_w := maxf(min_sc_w, floorf(sc_right_limit - sc_x))
@@ -477,24 +483,27 @@ func _draw() -> void:
 	var is_manager_tab := is_non_hero_tab and _is_manager_scope(sc_draw)
 	var cur_mode := String(cached.get("mode", "awake"))
 	var nh_draw_mode := _resident_body_mode(sc_draw) if is_non_hero_tab else "awake"
-	var meta: Dictionary
+	var meta: Dictionary = {}
+	var show_status_pill := false
 	if is_non_hero_tab:
 		if nh_draw_mode != "awake":
 			meta = MODE_META.get(nh_draw_mode, MODE_META["rest"]) as Dictionary
-		else:
-			var p_on := _resident_ai_online(sc_draw)
+			show_status_pill = true
+		elif _resident_ai_online(sc_draw):
 			meta = {
-				"label": "在线协作" if p_on else "自主生活",
-				"bg": Color("#EDF6EE") if p_on else Color("#FAF3DF"),
-				"bd": Color("#88C499") if p_on else Color("#DFB553"),
-				"fg": Color("#26754B") if p_on else Color("#7A591E"),
-				"led": Color("#4FD07A") if p_on else Color("#E6B84C"),
-				"hi": Color("#D8FFE4") if p_on else Color("#FFF7CC"),
+				"label": "在线协作",
+				"bg": Color("#EDF6EE"),
+				"bd": Color("#88C499"),
+				"fg": Color("#26754B"),
+				"led": Color("#4FD07A"),
+				"hi": Color("#D8FFE4"),
 			}
-	else:
-		meta = MODE_META.get(cur_mode, MODE_META["awake"]) as Dictionary
-	var st_lbl := String(meta["label"])
-	var st_w := roundf(M.measure_text_px(st_lbl, 12) + 28.0)
+			show_status_pill = true
+	elif cur_mode != "awake":
+		meta = MODE_META.get(cur_mode, MODE_META["rest"]) as Dictionary
+		show_status_pill = true
+	var st_lbl := String(meta.get("label", ""))
+	var st_w := roundf(M.measure_text_px(st_lbl, 12) + 28.0) if show_status_pill else 0.0
 	var st_h := 22.0 if is_desk else 20.0
 	var st_r := Rect2(roundf(close.position.x - 8.0 - st_w), roundf(card.position.y + (_header_h - st_h) * 0.5), st_w, st_h)
 
@@ -509,13 +518,15 @@ func _draw() -> void:
 		draw_texture(b_ic, Vector2(hx, roundf(y_mid - 6.0)))
 		hx += 17.0
 	var title := "共同状态" if sc_draw == "all" else ("%s的状态" % _resident_name_for(sc_draw))
-	var title_w := maxf(48.0, st_r.position.x - hx - 8.0)
+	var right_limit := st_r.position.x if show_status_pill else close.position.x
+	var title_w := maxf(48.0, right_limit - hx - 8.0)
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(card.position.y, _header_h, 12)), M.fit_text_px(title, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
-	# Status LED pill right of title
-	M._draw_round_box(self, st_r, meta["bg"] as Color, meta["bd"] as Color, 1, 10)
-	M.draw_colored_led(self, Vector2(st_r.position.x + 7.0, roundf(st_r.position.y + (st_h - 6.0) * 0.5)), true, meta["led"] as Color, meta["hi"] as Color)
-	M.draw_text(self, f, Vector2(st_r.position.x + 17.0, M.text_baseline_y(st_r.position.y, st_h, 12)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, meta["fg"] as Color)
+	# Status LED pill right of title (shown only for non-default rest/sleep/AI-online states)
+	if show_status_pill:
+		M._draw_round_box(self, st_r, meta["bg"] as Color, meta["bd"] as Color, 1, 10)
+		M.draw_colored_led(self, Vector2(st_r.position.x + 7.0, roundf(st_r.position.y + (st_h - 6.0) * 0.5)), true, meta["led"] as Color, meta["hi"] as Color)
+		M.draw_text(self, f, Vector2(st_r.position.x + 17.0, M.text_baseline_y(st_r.position.y, st_h, 12)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, meta["fg"] as Color)
 	M.draw_engraved_groove(self, card.position.x + pad, roundf(card.position.y + _header_h), card.size.x - pad * 2.0)
 
 	# Two Cozy Hardware Vital/Status KPI Cards (Non-hero real status vs Hero vitals!)
@@ -630,7 +641,8 @@ func _draw() -> void:
 					sum_txt = "%s · %s" % [_resident_name_for(String(parts[0])), sum_txt]
 			M.draw_text(self, f, Vector2(sum_x, base_y), M.fit_text_px(sum_txt, sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
-	# Unified Recessed LCD Page Indicator between Prev & Next keycaps
+	# Unified Recessed LCD Page Indicator between Prev & Next keycaps (only when >1 page)
 	var pages := maxi(1, ceili(float(records.size()) / float(maxi(1, per_page))))
-	M.draw_lcd_screen(self, _page_lcd_rect, false, false)
-	M.draw_text(self, f, Vector2(_page_lcd_rect.position.x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), "%d / %d" % [page + 1, pages], HORIZONTAL_ALIGNMENT_CENTER, _page_lcd_rect.size.x, 12, M.COL_SCREEN_INK)
+	if _page_lcd_rect.has_area() and pages > 1:
+		M.draw_lcd_screen(self, _page_lcd_rect, false, false)
+		M.draw_text(self, f, Vector2(_page_lcd_rect.position.x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), "%d / %d" % [page + 1, pages], HORIZONTAL_ALIGNMENT_CENTER, _page_lcd_rect.size.x, 12, M.COL_SCREEN_INK)

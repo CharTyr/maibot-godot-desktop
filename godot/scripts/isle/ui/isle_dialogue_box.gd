@@ -23,6 +23,9 @@ var _text_done: bool = false
 var _choices: Array = [] # [{id, label}]
 var _choice_idx: int = 0
 var _speaker_name: String = ""
+var _menu_mode: bool = false
+var _menu_title: String = ""
+var _menu_close_rect: Rect2 = Rect2()
 var _nameplate_bg: Color = Color("#7D513B")
 var _nameplate_fg: Color = Color("#FAF8F0")
 var _on_complete: Callable = Callable()
@@ -107,8 +110,13 @@ func _load_current_page() -> void:
 		close_dialogue("")
 		return
 	var pg: Dictionary = _pages[_page_idx] as Dictionary
+	_menu_mode = bool(pg.get("menu_mode", false))
+	_menu_title = String(pg.get("title", "")) if _menu_mode else ""
+	_menu_close_rect = Rect2()
 	var sid := String(pg.get("speaker_id", "steward_mai"))
-	if db != null and not db.get_npc(sid).is_empty():
+	if _menu_mode:
+		_speaker_name = ""
+	elif db != null and not db.get_npc(sid).is_empty():
 		var nd := db.get_npc(sid)
 		_speaker_name = String(nd.get("name", sid))
 		_nameplate_bg = Color.html(String(nd.get("nameplate_bg", "#7D513B")))
@@ -117,10 +125,10 @@ func _load_current_page() -> void:
 		_speaker_name = String(pg.get("speaker_name", sid))
 		_nameplate_bg = Color("#7D513B")
 		_nameplate_fg = Color("#FAF8F0")
-	_full_text = String(pg.get("text", ""))
+	_full_text = "" if _menu_mode else String(pg.get("text", ""))
 	_tokens = M.tokenize_rich_text(_full_text)
-	_shown_chars = 0.0
-	_text_done = _tokens.is_empty()
+	_shown_chars = float(_tokens.size()) if _menu_mode else 0.0
+	_text_done = _menu_mode or _tokens.is_empty()
 	_choices = (pg.get("choices", []) as Array).duplicate(true)
 	_choice_idx = 0
 	_choice_scroll = 0
@@ -232,6 +240,43 @@ func compute_choice_layout() -> void:
 	_choices_panel_rect = Rect2()
 	_scroll_up_rect = Rect2()
 	_scroll_dn_rect = Rect2()
+	_menu_close_rect = Rect2()
+	if _menu_mode:
+		_box_rect = Rect2()
+		if _choices.is_empty():
+			return
+		var max_lbl_m := maxf(128.0, M.measure_text_px(_menu_title, 12) + 56.0)
+		for c_m in _choices:
+			max_lbl_m = maxf(max_lbl_m, M.measure_text_px(String((c_m as Dictionary).get("label", "")), 12) + 46.0)
+		var mw := clampf(roundf(max_lbl_m + 24.0), 220.0 if not is_hi_raw else 260.0, minf(vs.x - 24.0, 320.0 if not is_hi_raw else 360.0))
+		var hdr_m := 34.0 if not is_hi_raw else 38.0
+		var pad_m := 10.0 if not is_hi_raw else 12.0
+		var max_avail_m := maxf(96.0, vs.y - 24.0 - hdr_m - pad_m * 2.0)
+		var min_rh_m := float(M.H_KEY_SM) + 4.0
+		var pref_rh_m := 34.0 if is_hi_raw else (30.0 if is_desk else 28.0)
+		var raw_cap_m := maxi(2, int(floorf(max_avail_m / min_rh_m)))
+		var scr_m := _choices.size() > raw_cap_m
+		var bp_m := 14.0 if scr_m else 0.0
+		_choice_vis_cap = clampi(int(floorf((max_avail_m - bp_m * 2.0) / min_rh_m)), 2, _choices.size()) if scr_m else _choices.size()
+		_ensure_choice_idx_visible()
+		var rh_m := clampf(floorf((max_avail_m - bp_m * 2.0) / float(maxi(1, _choice_vis_cap))), min_rh_m, pref_rh_m)
+		var mh := hdr_m + 8.0 + float(_choice_vis_cap) * rh_m + pad_m * 2.0 + bp_m * 2.0
+		var mx := roundf((vs.x - mw) * 0.5)
+		var my := roundf((vs.y - mh) * 0.5)
+		_choices_panel_rect = Rect2(mx, my, mw, mh)
+		var csz_m := 24.0 if not is_hi_raw else 26.0
+		_menu_close_rect = Rect2(roundf(mx + mw - pad_m - csz_m), roundf(my + (hdr_m - csz_m) * 0.5 + 2.0), csz_m, csz_m)
+		var list_y0 := my + hdr_m + 8.0 + pad_m
+		if scr_m:
+			_scroll_up_rect = Rect2(mx + pad_m, list_y0, mw - pad_m * 2.0, bp_m)
+			_scroll_dn_rect = Rect2(mx + pad_m, my + mh - pad_m - bp_m, mw - pad_m * 2.0, bp_m)
+		for vi in range(_choice_vis_cap):
+			var g_i := _choice_scroll + vi
+			if g_i >= _choices.size():
+				break
+			_choice_rects.append(Rect2(mx + pad_m, list_y0 + bp_m + float(vi) * rh_m, mw - pad_m * 2.0, rh_m - 4.0))
+			_choice_vis_indices.append(g_i)
+		return
 	if not _text_done or _choices.is_empty():
 		return
 	var max_lbl_w := 120.0
@@ -292,6 +337,8 @@ func _scroll_choices_by(delta_rows: int) -> bool:
 
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {}
+	if _menu_mode and _menu_close_rect.has_area():
+		hits["menu_close"] = _menu_close_rect
 	if _text_done and not _choices.is_empty():
 		for i in range(_choice_rects.size()):
 			hits["choice_%d" % _choice_vis_indices[i]] = _choice_rects[i]
@@ -328,7 +375,18 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and _scroll_choices_by(1):
 			accept_event()
 			return
+		if mb.button_index == MOUSE_BUTTON_RIGHT and _menu_mode:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_dialogue("")
+			accept_event()
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if _menu_mode:
+				if (_menu_close_rect.has_area() and _menu_close_rect.has_point(mb.position)) or not _choices_panel_rect.has_point(mb.position):
+					ValleyPocketUiTheme.play_sfx("close", self)
+					close_dialogue("")
+					accept_event()
+					return
 			if _text_done and not _choices.is_empty():
 				if _scroll_up_rect.has_area() and _scroll_up_rect.has_point(mb.position):
 					_scroll_choices_by(-1)
@@ -356,6 +414,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var kc: int = (event as InputEventKey).keycode
+		if _menu_mode and kc == KEY_ESCAPE:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_dialogue("")
+			get_viewport().set_input_as_handled()
+			return
 		if _text_done and not _choices.is_empty():
 			if kc == KEY_UP or kc == KEY_W:
 				_choice_idx = posmod(_choice_idx - 1, _choices.size())
@@ -393,6 +456,60 @@ func _draw() -> void:
 	var bw := _box_rect.size.x
 	var bh := _box_rect.size.y
 
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	if _menu_mode:
+		draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
+		if _choices_panel_rect.has_area():
+			M.draw_chassis(self, _choices_panel_rect, true, M.COL_PANEL)
+			var pad_m := 10.0 if not is_hi_raw else 12.0
+			var hdr_m := 34.0 if not is_hi_raw else 38.0
+			var hx_m := roundf(_choices_panel_rect.position.x + pad_m)
+			var hy_m := roundf(_choices_panel_rect.position.y + 2.0)
+			var ew_m := M.draw_rainbow_emblem(self, Vector2(hx_m, roundf(hy_m + (hdr_m - 12.0) * 0.5)), 10.0)
+			var title_max_m := maxf(40.0, _menu_close_rect.position.x - (hx_m + ew_m + 7.0) - 6.0)
+			M.draw_text(self, f, Vector2(hx_m + ew_m + 7.0, M.text_baseline_y(hy_m, hdr_m, 12)), M.fit_text_px(_menu_title, title_max_m, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+			M.draw_icon_keycap(self, _menu_close_rect, "close", "", "normal", _kstate.is_pressed("menu_close"), _kstate.is_hovered("menu_close"))
+			M.draw_engraved_groove(self, _choices_panel_rect.position.x + pad_m, roundf(_choices_panel_rect.position.y + hdr_m + 2.0), _choices_panel_rect.size.x - pad_m * 2.0)
+			if _scroll_up_rect.has_area() and _scroll_dn_rect.has_area():
+				var can_up := _choice_scroll > 0
+				var can_dn := (_choice_scroll + _choice_vis_cap) < _choices.size()
+				var mid_x := roundf(_choices_panel_rect.position.x + _choices_panel_rect.size.x * 0.5)
+				var up_col := M.COL_INK_DEEP if can_up else M.COL_SCREEN_DIM
+				var dn_col := M.COL_INK_DEEP if can_dn else M.COL_SCREEN_DIM
+				var uy := roundf(_scroll_up_rect.position.y + 4.0)
+				draw_rect(Rect2(mid_x - 1.0, uy, 2.0, 2.0), up_col, true)
+				draw_rect(Rect2(mid_x - 3.0, uy + 2.0, 6.0, 2.0), up_col, true)
+				draw_rect(Rect2(mid_x - 5.0, uy + 4.0, 10.0, 2.0), up_col, true)
+				var dy_s := roundf(_scroll_dn_rect.position.y + 3.0)
+				draw_rect(Rect2(mid_x - 5.0, dy_s, 10.0, 2.0), dn_col, true)
+				draw_rect(Rect2(mid_x - 3.0, dy_s + 2.0, 6.0, 2.0), dn_col, true)
+				draw_rect(Rect2(mid_x - 1.0, dy_s + 4.0, 2.0, 2.0), dn_col, true)
+			for vi in range(_choice_rects.size()):
+				var g_i := _choice_vis_indices[vi]
+				if g_i >= _choices.size():
+					break
+				var cd: Dictionary = _choices[g_i] as Dictionary
+				var rr := _choice_rects[vi]
+				var ck := "choice_%d" % g_i
+				var sel := (g_i == _choice_idx)
+				var is_hov := _kstate.is_hovered(ck)
+				var is_prs := _kstate.is_pressed(ck)
+				var face := M.draw_keycap(self, rr, "mint" if sel else "normal", is_prs, is_hov or sel)
+				if sel:
+					var nudge := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(sin(_bob_t * TAU * 3.0) * 1.0)
+					var ax := roundf(face.position.x + 6.0 + nudge)
+					var ay := roundf(face.position.y + (face.size.y - 8.0) * 0.5)
+					draw_rect(Rect2(ax, ay, 2.0, 8.0), M.COL_HOT, true)
+					draw_rect(Rect2(ax + 2.0, ay + 2.0, 2.0, 4.0), M.COL_HOT, true)
+					draw_rect(Rect2(ax + 4.0, ay + 3.0, 2.0, 2.0), M.COL_HOT, true)
+				var lbl := String(cd.get("label", ""))
+				var ly := M.text_baseline_y(face.position.y, face.size.y, 12)
+				M.draw_text(self, f, Vector2(roundf(face.position.x + 18.0), ly), M.fit_text_px(lbl, face.size.x - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+		return
+
 	# Molded Beige Plastic Dialogue Console Chassis
 	M.draw_chassis(self, _box_rect, true, M.COL_PANEL)
 
@@ -406,10 +523,6 @@ func _draw() -> void:
 	var lcd_bot := 12.0 if is_hi_raw else 9.0
 	var lcd_r := Rect2(bx + lcd_pad_x, by + lcd_top, bw - lcd_pad_x * 2.0, bh - lcd_top - lcd_bot)
 	M.draw_lcd_screen(self, lcd_r, false, true)
-
-	var f := M.get_body_font()
-	if f == null:
-		return
 
 	# Overlapping Pixel-Rounded Mechanical Nameplate Pill w/ active green LED
 	if not _speaker_name.is_empty():

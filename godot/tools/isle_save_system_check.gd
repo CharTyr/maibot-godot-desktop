@@ -524,6 +524,7 @@ func _run_all() -> void:
 	root.remove_child(game)
 	game.free()
 	_assert(_check_days_played_summary_contract(), "Summary days_played Day-0/Day-1/Day-2/legacy contract holds")
+	_assert(_check_legacy_user_dir_migration(_tmp_root.path_join("legacy_dir_mig")), "Legacy Mai Valley -> MaiValley copy-migration preserves source and never overwrites")
 	_assert(_check_same_day_bootstrap(_tmp_root.path_join("same_day")), "Same-day migration checks completed")
 	_rm_tree(_tmp_root)
 	_rm_tree(_tmp_import_root)
@@ -629,3 +630,63 @@ func _check_days_played_summary_contract() -> bool:
 
 static func _save_digests(store: IsleSaveScript) -> Array:
 	return [FileAccess.get_sha256(store.primary_path("slot_1")), FileAccess.get_sha256(store.backup_path("slot_1"))]
+
+
+func _check_legacy_user_dir_migration(base_path: String) -> bool:
+	var legacy_root := base_path.path_join("Mai Valley").path_join("isles")
+	var new_root := base_path.path_join("MaiValley").path_join("isles")
+	var legacy_store := IsleSaveScript.new(legacy_root, base_path.path_join("rec_old"))
+	var old_world := {
+		"modules": {
+			"onboarding": {"phase": "active", "player_name": "茶渡", "island_name": "双溪湖"},
+			"clock": {"days_elapsed": 3, "hemisphere": "north"},
+			"residents": {"list": {"clover": {"wallet": {"pocket_bells": 4321}}}},
+			"homes": {},
+			"tile_map": {"island_name": "双溪湖"},
+		}
+	}
+	var save_old := legacy_store.save_slot_atomic("slot_1", old_world, 2, 0)
+	_assert(bool(save_old.get("ok", false)), "Legacy migration: seed legacy Mai Valley/isles slot_1", save_old)
+	legacy_store.set_last_active_slot("slot_1")
+	# Seed a transient .tmp scratch file that must NOT be copied.
+	var scratch_p := legacy_store.slot_dir("slot_1").path_join("stale.tmp")
+	var sf := FileAccess.open(scratch_p, FileAccess.WRITE)
+	if sf != null:
+		sf.store_string("scratch")
+		sf.close()
+	var old_sha_before := FileAccess.get_sha256(legacy_store.primary_path("slot_1"))
+
+	# 1. Empty target dir (even with an empty _save_index.json) migrates cleanly by copy.
+	var new_store := IsleSaveScript.new(new_root, base_path.path_join("rec_new"))
+	new_store.write_index({"last_active_slot": "", "slot_order": []})
+	var mig_res := new_store.migrate_legacy_user_dir_if_needed(legacy_root)
+	_assert(bool(mig_res.get("migrated", false)) and int(mig_res.get("copied", 0)) >= 2, "Legacy migration: empty target copies legacy files", mig_res)
+	var old_sha_after := FileAccess.get_sha256(legacy_store.primary_path("slot_1"))
+	var new_sha := FileAccess.get_sha256(new_store.primary_path("slot_1"))
+	_assert(old_sha_before == old_sha_after and new_sha == old_sha_before, "Legacy migration: source untouched and copied file byte-identical")
+	_assert(not FileAccess.file_exists(new_store.slot_dir("slot_1").path_join("stale.tmp")), "Legacy migration: transient .tmp skipped")
+	_assert(new_store.get_last_active_slot() == "slot_1", "Legacy migration: empty index updated with legacy last_active_slot")
+	var opened := new_store.open_slot("slot_1")
+	_assert(bool(opened.get("ok", false)) and not bool(opened.get("is_new", true)), "Legacy migration: migrated slot_1 opens cleanly", opened)
+	var opened_w := opened.get("world", {}) as Dictionary
+	var bells_v := int((((opened_w.get("modules", {}) as Dictionary).get("residents", {}) as Dictionary).get("list", {}) as Dictionary).get("clover", {}).get("wallet", {}).get("pocket_bells", 0))
+	_assert(bells_v == 4321, "Legacy migration: migrated slot_1 preserves bells == 4321", bells_v)
+
+	# 2. Target with an existing slot MUST NOT be overwritten by legacy saves.
+	var guard_root := base_path.path_join("MaiValley_existing").path_join("isles")
+	var guard_store := IsleSaveScript.new(guard_root, base_path.path_join("rec_guard"))
+	var fresh_world := {
+		"modules": {
+			"onboarding": {"phase": "active", "player_name": "新玩家", "island_name": "新晴原"},
+			"clock": {"days_elapsed": 1, "hemisphere": "north"},
+			"residents": {"list": {"clover": {"wallet": {"pocket_bells": 999}}}},
+			"homes": {},
+			"tile_map": {"island_name": "新晴原"},
+		}
+	}
+	_assert(bool(guard_store.save_slot_atomic("slot_1", fresh_world, 1, 0).get("ok", false)), "Legacy migration: seed existing target slot_1")
+	var guard_sha_before := FileAccess.get_sha256(guard_store.primary_path("slot_1"))
+	var no_overwrite := guard_store.migrate_legacy_user_dir_if_needed(legacy_root)
+	_assert(not bool(no_overwrite.get("migrated", true)) and String(no_overwrite.get("reason", "")) == "target_has_slots", "Legacy migration: refuses to overwrite non-empty target", no_overwrite)
+	_assert(FileAccess.get_sha256(guard_store.primary_path("slot_1")) == guard_sha_before, "Legacy migration: existing target slot_1 untouched")
+	return true

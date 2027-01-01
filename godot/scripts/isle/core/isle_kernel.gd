@@ -5987,19 +5987,38 @@ func _autonomy_cancel_mover(cid: String, reason: String = "replanned") -> void:
 	player_controller.cancel_resident_walk(cid, true, reason)
 
 
+const _HERO_ACTIVITY_LABELS := {
+	"read": "正在读书",
+	"sit": "正在坐下歇脚",
+	"rest": "正在休息",
+	"sleep": "正在睡觉",
+	"vignette": "享受片刻闲暇",
+	"stroll": "在附近散步",
+	"micro_stroll": "在附近散步",
+	"view": "在水边看风景",
+	"shop": "正在逛搭档小屋",
+	"decorate": "正在整理房间",
+	"cook": "正在做饭",
+	"tidy": "正在收拾物品",
+	"take_book": "正在书架挑书",
+	"put_book": "正在放回书本",
+	"walk": "正在走动",
+	"fish": "正在钓鱼",
+	"water": "正在浇花浇地",
+	"water_flower": "正在浇花",
+	"water_crop": "正在给菜地浇水",
+	"harvest": "正在收菜",
+	"craft": "正在做手工",
+}
+
+
 func get_resident_activity_label(cid: String) -> String:
 	## Real, per-resident activity status for the partner panel (never a partner label for the hero).
 	var key := cid.strip_edges().to_lower()
 	if key == "clover":
 		if hero_life != null and not hero_life.activity.is_empty():
-			var act := String(hero_life.activity)
-			if act == "read":
-				return "正在读书"
-			if act == "sit":
-				return "正在坐下歇脚"
-			if act == "vignette":
-				return "享受片刻闲暇"
-			return "正在%s" % act
+			var act := String(hero_life.activity).strip_edges().to_lower()
+			return String(_HERO_ACTIVITY_LABELS.get(act, "在附近散步"))
 		if _is_player_resting():
 			return "正在休息"
 		if indoor_world != null and indoor_world.is_indoors("clover"):

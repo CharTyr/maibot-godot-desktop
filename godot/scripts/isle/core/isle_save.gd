@@ -15,12 +15,15 @@ const CURRENT_VERSION := 9
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
+const LEGACY_APP_DIR_NAME := "Mai Valley"
+const CURRENT_APP_DIR_NAME := "MaiValley"
 const FIXED_SLOT_IDS: Array[String] = ["slot_1", "slot_2", "slot_3"]
 
 var root_dir: String = DEFAULT_ROOT_DIR
 var recovery_dir: String = DEFAULT_RECOVERY_DIR
 var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
 var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: int, raw_sha256: String}
+static var _legacy_user_dir_checked: Dictionary = {} # normalized root_abs -> true
 static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot", "token"}
 static var _web_unconfirmed_token_seq: int = 0
 static var _static_web_persist_ops: Dictionary = {} # op_id: int -> Dictionary (plain data + int IDs + in-flight js_cb)
@@ -957,6 +960,7 @@ func open_slot(slot_name: String) -> Dictionary:
 	##   - Primary corrupt/missing & backup valid -> read-only recovery (NEVER overwrites corrupt primary!)
 	##   - Both corrupt / future version / foreign schema -> refuse load & lock writes
 	##   - Both missing -> ok=true, is_new=true
+	_ensure_legacy_user_dir_migrated()
 	var slot_key := _sanitize_slot(slot_name)
 	var p_path := primary_path(slot_name)
 	var b_path := backup_path(slot_name)
@@ -1341,6 +1345,7 @@ func set_last_active_slot(slot_name: String) -> void:
 
 
 func slot_exists(slot_name: String) -> bool:
+	_ensure_legacy_user_dir_migrated()
 	var clean := slot_name.strip_edges().to_lower()
 	if clean.is_empty() or _sanitize_slot(clean) != clean:
 		return false
@@ -1868,6 +1873,7 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 
 
 func list_slots() -> Array[Dictionary]:
+	_ensure_legacy_user_dir_migrated()
 	var out: Array[Dictionary] = []
 	var root_abs := ProjectSettings.globalize_path(root_dir)
 	var d := DirAccess.open(root_abs)
@@ -1911,6 +1917,7 @@ func list_slots() -> Array[Dictionary]:
 
 func list_fixed_slots() -> Array[Dictionary]:
 	## Returns the stable three-slot selection model, including empty slots.
+	_ensure_legacy_user_dir_migrated()
 	_migrate_legacy_slots()
 	var out: Array[Dictionary] = []
 	var last_active := get_last_active_slot()
@@ -2004,6 +2011,143 @@ func _migrate_legacy_slots() -> void:
 			break
 		if _move_legacy_slot_into(String(ent["id"]), free_slots[fi]):
 			fi += 1
+
+
+static func _dir_has_any_save_slot(abs_dir: String) -> bool:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return false
+	var d := DirAccess.open(abs_dir)
+	if d == null:
+		return false
+	d.include_hidden = false
+	d.include_navigational = false
+	d.list_dir_begin()
+	var fn := d.get_next()
+	var found := false
+	while not fn.is_empty():
+		if d.current_is_dir() and not fn.begins_with(".") and not fn.begins_with("_") and fn.to_lower() != "photos":
+			var sub := "%s/%s" % [abs_dir, fn]
+			if FileAccess.file_exists("%s/isle.json" % sub) or FileAccess.file_exists("%s/isle.json.bak" % sub):
+				found = true
+				break
+		fn = d.get_next()
+	d.list_dir_end()
+	return found
+
+
+static func _is_empty_save_index_file(abs_index_path: String) -> bool:
+	if not FileAccess.file_exists(abs_index_path):
+		return true
+	var raw := FileAccess.get_file_as_string(abs_index_path)
+	var jp := JSON.new()
+	if jp.parse(raw) != OK or not (jp.data is Dictionary):
+		return false
+	var d := jp.data as Dictionary
+	var last_s := String(d.get("last_active_slot", "")).strip_edges()
+	var ord: Variant = d.get("slot_order", [])
+	return last_s.is_empty() and (not (ord is Array) or (ord as Array).is_empty())
+
+
+static func _copy_legacy_tree_verified(
+	src_abs: String,
+	dst_abs: String,
+	copied: Array[String],
+	errors: Array[String],
+	is_root_level: bool = true
+) -> void:
+	if DirAccess.make_dir_recursive_absolute(dst_abs) != OK:
+		errors.append("mkdir_failed:%s" % dst_abs)
+		return
+	var d := DirAccess.open(src_abs)
+	if d == null:
+		errors.append("open_dir_failed:%s" % src_abs)
+		return
+	d.include_hidden = false
+	d.include_navigational = false
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if fn != "." and fn != "..":
+			var src_child := "%s/%s" % [src_abs, fn]
+			var dst_child := "%s/%s" % [dst_abs, fn]
+			if d.current_is_dir():
+				_copy_legacy_tree_verified(src_child, dst_child, copied, errors, false)
+			else:
+				var low := fn.to_lower()
+				if low.ends_with(".tmp") or low.ends_with(".lock") or low.ends_with(".prev"):
+					fn = d.get_next()
+					continue
+				var can_write := not FileAccess.file_exists(dst_child)
+				if not can_write and is_root_level and fn == INDEX_FILENAME and _is_empty_save_index_file(dst_child):
+					can_write = true
+				if can_write:
+					var src_bytes := FileAccess.get_file_as_bytes(src_child)
+					if FileAccess.get_open_error() != OK:
+						errors.append("read_failed:%s" % src_child)
+					else:
+						var tmp_dst := "%s.migrate.tmp" % dst_child
+						var wf := FileAccess.open(tmp_dst, FileAccess.WRITE)
+						if wf == null:
+							errors.append("open_tmp_failed:%s" % dst_child)
+						else:
+							wf.store_buffer(src_bytes)
+							var w_err := wf.get_error()
+							wf.flush()
+							wf.close()
+							if w_err != OK or FileAccess.get_file_as_bytes(tmp_dst) != src_bytes:
+								DirAccess.remove_absolute(tmp_dst)
+								errors.append("verify_tmp_failed:%s" % dst_child)
+							elif _atomic_replace_file(tmp_dst, dst_child) != OK:
+								DirAccess.remove_absolute(tmp_dst)
+								errors.append("rename_failed:%s" % dst_child)
+							elif FileAccess.get_file_as_bytes(dst_child) != src_bytes:
+								errors.append("readback_failed:%s" % dst_child)
+							else:
+								copied.append(dst_child)
+		fn = d.get_next()
+	d.list_dir_end()
+
+
+func _ensure_legacy_user_dir_migrated() -> void:
+	if OS.has_feature("web") or root_dir != DEFAULT_ROOT_DIR:
+		return
+	var root_abs := ProjectSettings.globalize_path(root_dir).replace("\\", "/").trim_suffix("/")
+	if root_abs.is_empty() or _legacy_user_dir_checked.has(root_abs):
+		return
+	_legacy_user_dir_checked[root_abs] = true
+	migrate_legacy_user_dir_if_needed()
+
+
+func migrate_legacy_user_dir_if_needed(override_legacy_root_abs: String = "") -> Dictionary:
+	## One-way, non-destructive copy-migration from pre-rename native `Mai Valley/isles`
+	## into `MaiValley/isles` strictly when the new directory contains 0 save slots.
+	## Never overwrites existing slots and never modifies or deletes legacy source files.
+	var root_abs := ProjectSettings.globalize_path(root_dir).replace("\\", "/").trim_suffix("/")
+	var legacy_abs := override_legacy_root_abs.replace("\\", "/").trim_suffix("/")
+	if legacy_abs.is_empty():
+		if OS.has_feature("web") or root_dir != DEFAULT_ROOT_DIR:
+			return {"migrated": false, "reason": "not_default_native_root", "copied": 0}
+		var cur_user_dir := OS.get_user_data_dir().replace("\\", "/").trim_suffix("/")
+		if cur_user_dir.get_file() != CURRENT_APP_DIR_NAME:
+			return {"migrated": false, "reason": "non_default_app_dir", "copied": 0}
+		legacy_abs = cur_user_dir.get_base_dir().path_join(LEGACY_APP_DIR_NAME).path_join("isles").replace("\\", "/").trim_suffix("/")
+	if legacy_abs.is_empty() or legacy_abs == root_abs or not DirAccess.dir_exists_absolute(legacy_abs):
+		return {"migrated": false, "reason": "no_legacy_dir", "copied": 0}
+	if _dir_has_any_save_slot(root_abs):
+		return {"migrated": false, "reason": "target_has_slots", "copied": 0}
+	if not _dir_has_any_save_slot(legacy_abs):
+		return {"migrated": false, "reason": "legacy_has_no_slots", "copied": 0}
+	var copied: Array[String] = []
+	var errors: Array[String] = []
+	_copy_legacy_tree_verified(legacy_abs, root_abs, copied, errors, true)
+	return {
+		"migrated": not copied.is_empty() and errors.is_empty(),
+		"reason": "ok" if errors.is_empty() else "partial_error",
+		"copied": copied.size(),
+		"errors": errors,
+		"source": legacy_abs,
+		"target": root_abs,
+	}
 
 
 static func _remove_dir_recursive_within(target_abs: String, root_abs: String) -> Error:

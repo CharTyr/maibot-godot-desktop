@@ -1041,6 +1041,27 @@
 	window._mvInputReady = false;
 	window._mvBootError = '';
 	let bootEnded = false;
+	const SLOW_BOOT_STALL_MS = 20000;
+	let slowBootTimer = null;
+	let lastCompileDone = -1;
+
+	function clearSlowBootFallback() {
+		if (slowBootTimer !== null && typeof window.clearTimeout === 'function') {
+			window.clearTimeout(slowBootTimer);
+		}
+		slowBootTimer = null;
+	}
+
+	function armSlowBootFallback() {
+		clearSlowBootFallback();
+		if (bootEnded || window._mvBootError) return;
+		slowBootTimer = window.setTimeout(function () {
+			slowBootTimer = null;
+			if (!bootEnded && !window._mvBootError) {
+				retrySlotEl.classList.add('is-visible');
+			}
+		}, SLOW_BOOT_STALL_MS);
+	}
 
 	const canvas = document.getElementById('canvas');
 	const loaderEl = document.getElementById('mv-loader');
@@ -1273,6 +1294,7 @@
 	function showError(err, fromMain = false) {
 		// Main can still fail while building the island behind the interactive selector.
 		if (window._mvBootError || (bootEnded && !fromMain)) return;
+		clearSlowBootFallback();
 		bootEnded = true;
 		window._mvReady = false;
 		window._mvInputReady = false;
@@ -1317,6 +1339,7 @@
 
 	function finishBootIfReady() {
 		if (bootEnded || !window._mvEngineStarted || !window._mvFirstFrameReady || !window._mvInputReady) return;
+		clearSlowBootFallback();
 		bootEnded = true;
 		window._mvReady = true;
 		if (progressEl) progressEl.value = 100;
@@ -1355,6 +1378,15 @@
 		const pct = Math.max(0, Math.min(100, Math.round(done / total * 100)));
 		setTextIfChanged(statusTextEl, '正在准备游戏脚本 ' + pct + '%');
 		if (progressEl) progressEl.value = pct;
+		if (typeof done === 'number' && Number.isFinite(done) && done > lastCompileDone) {
+			lastCompileDone = done;
+			if (!window._mvBootError) {
+				retrySlotEl.classList.remove('is-visible');
+			}
+			if (window._mvEngineStarted) {
+				armSlowBootFallback();
+			}
+		}
 	};
 		window._mvNotifyFirstFrame = function () {
 		if (bootEnded) return;
@@ -2036,9 +2068,7 @@
 		if (bootEnded) return;
 		statusTextEl.textContent = '正在唤醒海湾与选档台…';
 		if (progressEl && bestTotal > 0) progressEl.value = 100;
-		window.setTimeout(function () {
-			if (!bootEnded) retrySlotEl.classList.add('is-visible');
-		}, 15000);
+		armSlowBootFallback();
 	}
 	// IDBFS mirrors the entire filesystem, including all three slots and the index.
 	// Keep one writer from before the initial read until the document is destroyed.

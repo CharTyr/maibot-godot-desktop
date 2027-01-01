@@ -34,7 +34,9 @@ const ACTIVITY_ZH := {
 	"rest": "小憩休息",
 	"sleep": "正在睡觉",
 	"view": "在水边看风景",
-	"stroll": "出门散步",
+	"stroll": "在附近散步",
+	"micro_stroll": "在附近散步",
+	"vignette": "享受片刻闲暇",
 	"shop": "逛搭档小屋",
 	"decorate": "整理布置房间",
 	"cook": "在厨房做饭",
@@ -43,6 +45,11 @@ const ACTIVITY_ZH := {
 	"put_book": "把书放回书架",
 	"walk": "正在赶路",
 	"fish": "正在钓鱼",
+	"water": "正在浇花浇地",
+	"water_flower": "正在浇花",
+	"water_crop": "正在给菜地浇水",
+	"harvest": "正在收菜",
+	"craft": "正在做手工",
 }
 
 const PROACTIVE_KINDS := [
@@ -247,7 +254,7 @@ static func _describe_activity(k: Node, cid: String) -> String:
 		var prec_a: Dictionary = iw_a.call("get_presence", cid) as Dictionary
 		var act_a := String(prec_a.get("activity", "")).strip_edges().to_lower()
 		if not act_a.is_empty():
-			return String(ACTIVITY_ZH.get(act_a, "正在%s" % act_a))
+			return String(ACTIVITY_ZH.get(act_a, "在家园活动"))
 		var wpath_a: Variant = prec_a.get("walk_path", [])
 		if wpath_a is Array and not (wpath_a as Array).is_empty():
 			return "正在屋里走动"
@@ -274,7 +281,7 @@ static func _describe_activity(k: Node, cid: String) -> String:
 			var act_v: Variant = hl.get("activity")
 			var act_s := String(act_v) if act_v != null else ""
 			if not act_s.is_empty():
-				return String(ACTIVITY_ZH.get(act_s, "正在%s" % act_s))
+				return String(ACTIVITY_ZH.get(act_s, "在家园活动"))
 			var pl_v: Variant = hl.get("plan")
 			var pl: Dictionary = (pl_v as Dictionary) if pl_v is Dictionary else {}
 			if not pl.is_empty():

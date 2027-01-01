@@ -999,4 +999,33 @@ func _check_6_five_approved_ai_upgrades() -> void:
 	_check(k.reservations.get_owner(IsleReservationsScript.PREFIX_DUTY + "slot_probe_1") == "", "Item 5: ActivitySlot finish releases bound reservation cleanly")
 	var rel_ok: bool = bool(k.autonomy.release(cid3, "player", -1, 10, k.clock.get_current_day_key(), k.session.world_seed, k.tile_map, "", "slot_test"))
 	_check(rel_ok and k.autonomy.get_owner(cid3) == "autonomy", "Item 5 (P1-10): player hold cleanly released back to autonomy")
+
+	# --- Dot Playtest Regressions: DailyBook defaults to controlled resident + vitals & no English activity leak ---
+	k.villagers.life.fullness = 75.0
+	k.villagers.life.energy = 90.0
+	var bd3: Variant = k.get_resident_body(cid3)
+	bd3.fullness = 42.0
+	bd3.energy = 58.0
+	var ctl_r: Dictionary = k.take_player_control(cid3)
+	_check(bool(ctl_r.get("ok", false)) and k.get_controlled_cid() == cid3, "DailyBook regression: switch control to cid3", ctl_r)
+	k.ui_root.daily_book.open(k)
+	_check(k.ui_root.daily_book._current_scope() == cid3, "DailyBook opens on currently controlled resident cid3 instead of hero", k.ui_root.daily_book._current_scope())
+	_check(int(k.ui_root.daily_book.cached.get("fullness", -1)) == 42 and int(k.ui_root.daily_book.cached.get("energy", -1)) == 58, "DailyBook shows controlled non-hero resident's real fullness & energy", k.ui_root.daily_book.cached)
+	k.ui_root.daily_book.close_immediate()
+	k.take_player_control("clover")
+	k.ui_root.daily_book.open(k)
+	_check(k.ui_root.daily_book._current_scope() == "clover", "DailyBook opens back on hero when hero is controlled", k.ui_root.daily_book._current_scope())
+	_check(int(k.ui_root.daily_book.cached.get("fullness", -1)) == 75 and int(k.ui_root.daily_book.cached.get("energy", -1)) == 90, "DailyBook shows hero's real fullness & energy", k.ui_root.daily_book.cached)
+	k.ui_root.daily_book.close_immediate()
+
+	var prev_hero_act := String(k.hero_life.activity)
+	k.hero_life.activity = "micro_stroll"
+	var lbl_ms: String = String(k.get_resident_activity_label("clover"))
+	_check(lbl_ms == "在附近散步" and not ("micro_stroll" in lbl_ms), "Hero activity label translates micro_stroll cleanly without English leak", lbl_ms)
+	k.hero_life.activity = "unknown_internal_action"
+	var lbl_unk: String = String(k.get_resident_activity_label("clover"))
+	_check(not ("unknown_internal_action" in lbl_unk) and not lbl_unk.is_empty(), "Hero activity label never leaks unknown raw English IDs", lbl_unk)
+	k.hero_life.activity = prev_hero_act
+	var mb_ctx := preload("res://scripts/isle/agents/isle_maibot_context.gd")
+	_check(String(mb_ctx.ACTIVITY_ZH.get("micro_stroll", "")) == "在附近散步", "MaiBotContext ACTIVITY_ZH includes micro_stroll")
 	await _close_kernel()

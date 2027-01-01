@@ -33,9 +33,9 @@ const BUBBLE_STOP_CANCEL := "好呀，你先自在逛逛，想接着走随时叫
 
 const BUBBLE_TRAIL_START_ARRIVAL := "这边走，我先带你顺着小路逛一圈～"
 const BUBBLE_TRAIL_START_REPLAY := "好呀，跟我顺着小路走一圈透透气～"
-const BUBBLE_TRAIL_ARRIVED := "点 [左键] 跟上来吧，按 [WASD] 或转 [滚轮] 也能挪镜头看风景～"
-const BUBBLE_TRAIL_IDLE := "不着急，四处看看风景，点 [左键] 走过来找我就行～"
-const WHISPER_TRAIL := "点 [左键] 跟上搭档，按 [WASD] 可自由挪镜头"
+const BUBBLE_TRAIL_ARRIVED := "点我旁边的地面 [左键] 跟上来吧，按 [WASD] 或转 [滚轮] 也能挪镜头看风景～"
+const BUBBLE_TRAIL_IDLE := "不着急，四处看看风景，点我旁边的地面 [左键] 走过来就行～"
+const WHISPER_TRAIL := "点搭档身旁地面 [左键] 跟上，按 [WASD] 可自由挪镜头"
 
 const BUBBLE_TREE_TRANSITION := "走，前面树上有好东西！"
 const BUBBLE_TREE_RIPE_FMT := "这棵%s树熟啦，走近点 [左键] 摇两下试试！"

@@ -96,13 +96,29 @@ func _ready() -> void:
 	resized.connect(_layout)
 
 
-func open(k: Node) -> void:
+func open(k: Node, initial_scope: String = "") -> void:
 	kernel = k
 	page = 0
 	is_open = true
 	_closing = false
 	last_serial = -1
 	_cached_scope = ""
+	var target_sc := initial_scope.strip_edges().to_lower()
+	if target_sc.is_empty() and kernel != null and is_instance_valid(kernel):
+		if kernel.has_method("get_controlled_cid"):
+			target_sc = String(kernel.call("get_controlled_cid")).strip_edges().to_lower()
+		elif kernel.get("controlled_cid") != null:
+			target_sc = String(kernel.get("controlled_cid")).strip_edges().to_lower()
+		if target_sc.is_empty():
+			if kernel.has_method("get_view_cid"):
+				target_sc = String(kernel.call("get_view_cid")).strip_edges().to_lower()
+			elif kernel.get("view_cid") != null:
+				target_sc = String(kernel.get("view_cid")).strip_edges().to_lower()
+	if not target_sc.is_empty():
+		var modes_open := _scope_modes()
+		var idx_open := modes_open.find(target_sc)
+		if idx_open >= 0:
+			scope_idx = idx_open
 	show()
 	_refresh(true)
 	set_process(DisplayServer.get_name() != "headless")
@@ -140,14 +156,31 @@ func _rest(mode: String) -> void:
 		kernel.ui_root.show_toast("现在不方便休息")
 
 
+func _resident_body_vitals(cid: String) -> Dictionary:
+	if _is_non_hero_scope(cid) and kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_body"):
+		var bd: Variant = kernel.call("get_resident_body", cid)
+		if bd != null:
+			return {
+				"fullness": clampi(roundi(float(bd.get("fullness"))), 0, 100),
+				"energy": clampi(roundi(float(bd.get("energy"))), 0, 100),
+				"mode": String(bd.get("mode")),
+				"home_rest": bool(bd.get("home_rest")),
+			}
+	if kernel != null and is_instance_valid(kernel) and kernel.villagers != null and kernel.villagers.life != null:
+		var life_v: Variant = kernel.villagers.life
+		return {
+			"fullness": clampi(roundi(float(life_v.fullness)), 0, 100),
+			"energy": clampi(roundi(float(life_v.energy)), 0, 100),
+			"mode": String(life_v.mode),
+			"home_rest": bool(life_v.home_rest),
+		}
+	return {"fullness": 100, "energy": 100, "mode": "awake", "home_rest": false}
+
+
 func _resident_body_mode(cid: String) -> String:
 	if not _is_non_hero_scope(cid):
 		return String(cached.get("mode", "awake"))
-	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_body"):
-		var bd: Variant = kernel.call("get_resident_body", cid)
-		if bd != null:
-			return String(bd.get("mode"))
-	return "awake"
+	return String(_resident_body_vitals(cid).get("mode", "awake"))
 
 
 func _wake_non_hero(cid: String) -> void:
@@ -197,10 +230,12 @@ func _process(_delta: float) -> void:
 		return
 	var life: Variant = kernel.villagers.life
 	var cur_serial := int(life.serial)
-	var full_i := clampi(roundi(float(life.fullness)), 0, 100)
-	var ener_i := clampi(roundi(float(life.energy)), 0, 100)
+	var sc_p := _current_scope()
+	var vit_p := _resident_body_vitals(sc_p)
+	var full_i := int(vit_p.get("fullness", 100))
+	var ener_i := int(vit_p.get("energy", 100))
 	var mode_s := String(life.mode)
-	var nh_mode_s := _resident_body_mode(_current_scope())
+	var nh_mode_s := _resident_body_mode(sc_p)
 	var nm: Variant = kernel.get("nook_miles")
 	var f_act := nm != null and bool(nm.get("focus_active"))
 	var f_rem := int(nm.call("get_focus_remaining_sec")) if (nm != null and nm.has_method("get_focus_remaining_sec")) else 0
@@ -268,15 +303,21 @@ func _refresh(reload_records: bool = true) -> void:
 		last_serial = int(life.serial)
 		_cached_scope = sc
 		records = life.recent("" if sc == "all" else sc)
-	_cached_full_i = clampi(roundi(float(life.fullness)), 0, 100)
-	_cached_ener_i = clampi(roundi(float(life.energy)), 0, 100)
+	var vit_r := _resident_body_vitals(sc)
+	_cached_full_i = int(vit_r.get("fullness", 100))
+	_cached_ener_i = int(vit_r.get("energy", 100))
 	_cached_mode = String(life.mode)
 	_cached_nh_mode = _resident_body_mode(sc)
 	var nm_r: Variant = kernel.get("nook_miles")
 	_cached_focus_active = nm_r != null and bool(nm_r.get("focus_active"))
 	_cached_focus_rem = int(nm_r.call("get_focus_remaining_sec")) if (nm_r != null and nm_r.has_method("get_focus_remaining_sec")) else 0
 	_cached_co_presence = bool(nm_r.get("focus_co_presence")) if nm_r != null else true
-	cached = {"fullness": _cached_full_i, "energy": _cached_ener_i, "mode": _cached_mode, "home_rest": bool(life.home_rest)}
+	cached = {
+		"fullness": _cached_full_i,
+		"energy": _cached_ener_i,
+		"mode": _cached_mode,
+		"home_rest": bool(vit_r.get("home_rest", false)),
+	}
 	_layout()
 
 
@@ -307,14 +348,16 @@ func _layout() -> void:
 	var kpi_y := roundf(card.position.y + _header_h + M.SP_8)
 	_kpi_rect = Rect2(roundf(card.position.x + pad), kpi_y, roundf(card.size.x - pad * 2.0), kpi_h)
 	var sc_now := _current_scope()
-	var show_focus_strip := (not _is_non_hero_scope(sc_now)) and (kernel != null and kernel.get("nook_miles") != null)
-	var focus_h := (32.0 if is_desk else 28.0) if show_focus_strip else 0.0
-	if show_focus_strip:
+	var is_nh_layout := _is_non_hero_scope(sc_now)
+	var show_focus_strip := (not is_nh_layout) and (kernel != null and kernel.get("nook_miles") != null)
+	var show_sub_strip := show_focus_strip or is_nh_layout
+	var focus_h := (32.0 if is_desk else 28.0) if show_sub_strip else 0.0
+	if show_sub_strip:
 		_focus_rect = Rect2(roundf(card.position.x + pad), roundf(_kpi_rect.end.y + M.SP_8), roundf(card.size.x - pad * 2.0), focus_h)
 	else:
 		_focus_rect = Rect2()
-	var paper_top := _focus_rect.end.y if show_focus_strip else _kpi_rect.end.y
-	var paper_y := roundf(paper_top + (M.SP_8 if show_focus_strip else (M.SP_12 if is_desk else M.SP_8)))
+	var paper_top := _focus_rect.end.y if show_sub_strip else _kpi_rect.end.y
+	var paper_y := roundf(paper_top + (M.SP_8 if show_sub_strip else (M.SP_12 if is_desk else M.SP_8)))
 	var footer_y := roundf(card.end.y - pad - footer_h)
 	var paper_h := maxf(76.0, footer_y - paper_y - (M.SP_12 if is_desk else M.SP_8))
 	_paper_rect = Rect2(roundf(card.position.x + pad), paper_y, roundf(card.size.x - pad * 2.0), paper_h)
@@ -529,10 +572,34 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(st_r.position.x + 17.0, M.text_baseline_y(st_r.position.y, st_h, 12)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, meta["fg"] as Color)
 	M.draw_engraved_groove(self, card.position.x + pad, roundf(card.position.y + _header_h), card.size.x - pad * 2.0)
 
-	# Two Cozy Hardware Vital/Status KPI Cards (Non-hero real status vs Hero vitals!)
+	# Two Cozy Hardware Vital KPI Cards (per-resident real fullness & energy!)
 	var k_gap := M.SP_12 if is_desk else M.SP_8
 	var half_w := floorf((_kpi_rect.size.x - k_gap) * 0.5)
-	if is_non_hero_tab:
+	for i in range(2):
+		var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
+		M.draw_cozy_card(self, kr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 3.0)
+		var val := clampi(roundi(float(cached.get("fullness", 100.0) if i == 0 else cached.get("energy", 100.0))), 0, 100)
+		var ic_name := "apple" if i == 0 else "sparkle"
+		var ic := M.get_duotone_icon(ic_name, 12, false)
+		var kx := kr.position.x + 8.0
+		if ic != null:
+			draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
+			kx += 16.0
+		var lbl := "饱腹" if i == 0 else "精力"
+		M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		var val_s := "%d" % val
+		var val_w := 28.0
+		var meter_x := kx + 32.0
+		var meter_w := maxf(36.0, kr.end.x - val_w - 10.0 - meter_x)
+		var meter_h := 11.0 if is_desk else 10.0
+		var fill_c := Color("#E48050") if i == 0 else M.COL_METER
+		if val <= 25:
+			fill_c = M.COL_DANGER
+		M.draw_segmented_meter(self, Rect2(meter_x, roundf(kr.position.y + (kr.size.y - meter_h) * 0.5), meter_w, meter_h), float(val) / 100.0, 10, fill_c)
+		M.draw_text(self, f, Vector2(kr.end.x - val_w - 6.0, M.text_baseline_y(kr.position.y, kr.size.y, 12)), val_s, HORIZONTAL_ALIGNMENT_RIGHT, val_w, 12, M.COL_INK_DEEP)
+
+	# Secondary Strip: Non-hero activity & cabin/diary summary OR Hero Pomodoro Co-Focus Card
+	if _focus_rect.has_area() and is_non_hero_tab:
 		var act_lbl := "正在睡觉" if nh_draw_mode == "sleep" else ("正在休息" if nh_draw_mode == "rest" else _resident_activity_label(sc_draw))
 		var sec_ic := "book"
 		var sec_lbl := "日记"
@@ -549,46 +616,21 @@ func _draw() -> void:
 			{"ic": sec_ic, "lbl": sec_lbl, "val": sec_val},
 		]
 		for i in range(2):
-			var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
-			M.draw_cozy_card(self, kr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 3.0)
+			var sr := Rect2(roundf(_focus_rect.position.x + float(i) * (half_w + k_gap)), _focus_rect.position.y, half_w, _focus_rect.size.y)
+			M.draw_cozy_card(self, sr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 2.0)
 			var pc: Dictionary = p_cards[i]
-			var ic := M.get_duotone_icon(String(pc["ic"]), 12, false)
-			var kx := kr.position.x + 8.0
-			if ic != null:
-				draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
-				kx += 16.0
+			var pic := M.get_duotone_icon(String(pc["ic"]), 12, false)
+			var sx := sr.position.x + 8.0
+			if pic != null:
+				draw_texture(pic, Vector2(sx, roundf(sr.position.y + (sr.size.y - 12.0) * 0.5)))
+				sx += 16.0
 			var lbl_p := String(pc["lbl"])
-			var vx := kx
+			var vx := sx
 			if not lbl_p.is_empty():
-				M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), lbl_p, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-				vx = kx + 32.0
-			M.draw_text(self, f, Vector2(vx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), M.fit_text_px(String(pc["val"]), maxf(36.0, kr.end.x - vx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	else:
-		for i in range(2):
-			var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
-			M.draw_cozy_card(self, kr, Color("#F8F4E7"), Color("#D6CCB6"), Color("#DDD5C4"), 3.0)
-			var val := clampi(roundi(float(cached.get("fullness", 100.0) if i == 0 else cached.get("energy", 100.0))), 0, 100)
-			var ic_name := "apple" if i == 0 else "sparkle"
-			var ic := M.get_duotone_icon(ic_name, 12, false)
-			var kx := kr.position.x + 8.0
-			if ic != null:
-				draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
-				kx += 16.0
-			var lbl := "饱腹" if i == 0 else "精力"
-			M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-			var val_s := "%d" % val
-			var val_w := 28.0
-			var meter_x := kx + 32.0
-			var meter_w := maxf(36.0, kr.end.x - val_w - 10.0 - meter_x)
-			var meter_h := 11.0 if is_desk else 10.0
-			var fill_c := Color("#E48050") if i == 0 else M.COL_METER
-			if val <= 25:
-				fill_c = M.COL_DANGER
-			M.draw_segmented_meter(self, Rect2(meter_x, roundf(kr.position.y + (kr.size.y - meter_h) * 0.5), meter_w, meter_h), float(val) / 100.0, 10, fill_c)
-			M.draw_text(self, f, Vector2(kr.end.x - val_w - 6.0, M.text_baseline_y(kr.position.y, kr.size.y, 12)), val_s, HORIZONTAL_ALIGNMENT_RIGHT, val_w, 12, M.COL_INK_DEEP)
-
-	# Compact Pomodoro Co-Focus Card (G2: co-presence toggle, 0 new modals)
-	if _focus_rect.has_area() and kernel != null and kernel.get("nook_miles") != null:
+				M.draw_text(self, f, Vector2(sx, M.text_baseline_y(sr.position.y, sr.size.y, 12)), lbl_p, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				vx = sx + 32.0
+			M.draw_text(self, f, Vector2(vx, M.text_baseline_y(sr.position.y, sr.size.y, 12)), M.fit_text_px(String(pc["val"]), maxf(36.0, sr.end.x - vx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	elif _focus_rect.has_area() and kernel != null and kernel.get("nook_miles") != null:
 		var nm_d: Variant = kernel.nook_miles
 		var f_on := bool(nm_d.get("focus_active"))
 		var f_cp_on := bool(nm_d.get("focus_co_presence"))

@@ -2367,14 +2367,24 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, _right_r: Rect2, pag_r: Rec
 				M.draw_pixel_thumb(self, ith, th_r)
 			else:
 				_draw_thumb_placeholder(th_r)
-			var badge_s := "×%d" % rem_q
-			M.draw_text(self, f, Vector2(cf.end.x - M.measure_text_px(badge_s, 12) - 3.0, cf.position.y + 12.0), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if rem_q > 0 else M.COL_SCREEN_DIM)
+			if used_q > 0:
+				var pot_s := "锅%d" % used_q
+				var pot_w := ceilf(M.measure_text_px(pot_s, 12)) + 6.0
+				var pot_r := Rect2(cf.position.x + 8.0, cf.position.y + 1.0, pot_w, 13.0)
+				M._draw_round_box(self, pot_r, Color("#FAF4E4"), M.COL_ACCENT_TEXT, 1, 3)
+				M.draw_text(self, f, Vector2(pot_r.position.x, M.text_baseline_y(pot_r.position.y, pot_r.size.y, 12)), pot_s, HORIZONTAL_ALIGNMENT_CENTER, pot_r.size.x, 12, M.COL_HOT_SIDE)
+			var badge_s := "×%d" % have_q
+			var badge_col := M.COL_ON_INK if used_q > 0 else (M.COL_ACCENT_TEXT if rem_q > 0 else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(cf.end.x - M.measure_text_px(badge_s, 12) - 3.0, cf.position.y + 12.0), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, badge_col)
 			var full_card_nm := db.get_item_name(iid)
 			var short_nm := _compact_card_name(full_card_nm, lbl_w)
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, M.COL_ON_INK if used_q > 0 else M.COL_INK_DEEP)
-			if short_nm != full_card_nm and _kstate.is_hovered(ck):
+			if _kstate.is_hovered(ck) and (used_q > 0 or short_nm != full_card_nm):
 				_fg_hover_rect = cr
-				_fg_hover_text = full_card_nm
+				if used_q > 0:
+					_fg_hover_text = "%s · 库存 %d · 锅中 %d" % [full_card_nm, have_q, used_q]
+				else:
+					_fg_hover_text = full_card_nm
 		M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
 	# Top-right Plating Spin Keycap (beside DishNameEdit)

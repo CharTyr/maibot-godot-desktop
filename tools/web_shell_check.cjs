@@ -45,6 +45,8 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
             };
         },
     };
+    let nextTimerId = 1;
+    const timerMap = new Map();
     const window = {
         MAIVALLEY_CONFIG: config,
         scrollX: 0,
@@ -59,7 +61,18 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
         AudioContext: AudioCtx,
         location: {href: 'https://site.test/game/', reload() { calls.push('reload'); }},
         addEventListener(name, cb) { (listeners[name] ??= []).push(cb); },
-        setTimeout(cb) { timers.push(cb); },
+        setTimeout(cb) {
+            const id = nextTimerId++;
+            const wrapped = () => {
+                if (!timerMap.has(id)) return;
+                timerMap.delete(id);
+                cb();
+            };
+            timerMap.set(id, wrapped);
+            timers.push(wrapped);
+            return id;
+        },
+        clearTimeout(id) { timerMap.delete(id); },
         async fetch(input) {
             const key = new URL(input, this.location.href).pathname.slice('/game/'.length);
             calls.push(key);
@@ -290,6 +303,26 @@ async function check() {
     failed(broken, /missing_module/);
     const rejected = await boot({start() { throw new Error('bad wasm'); }});
     failed(rejected, /bad wasm/);
+
+    // Slow-boot stall detection: advancing compile progress postpones the retry button;
+    // only a genuine stall reveals it, and resumed progress hides it again.
+    const slowCompile = await boot();
+    assert.equal(slowCompile.timers.length, 1);
+    const firstSlowTimer = slowCompile.timers.shift();
+    slowCompile.window._mvBootCompileProgress(49, 50);
+    assert.equal(slowCompile.elements['mv-status-text'].textContent, '正在准备游戏脚本 98%');
+    // The earlier timer was cancelled by progress advancement, so firing it does NOT show retry.
+    firstSlowTimer();
+    assert.ok(!slowCompile.elements['mv-retry-slot'].classList.has('is-visible'));
+    // A true stall past the renewed timeout reveals retry, and subsequent progress hides it again.
+    assert.equal(slowCompile.timers.length, 1);
+    slowCompile.timers.shift()();
+    assert.ok(slowCompile.elements['mv-retry-slot'].classList.has('is-visible'));
+    slowCompile.window._mvBootCompileProgress(50, 50);
+    assert.ok(!slowCompile.elements['mv-retry-slot'].classList.has('is-visible'));
+    slowCompile.window._mvNotifyFirstFrame();
+    slowCompile.window._mvNotifyInputReady();
+    assert.equal(slowCompile.window._mvReady, true);
 
     // WebAudio ('suspended' & iOS 'interrupted'), visualViewport scroll reset, and WebGL2 context loss lifecycle.
     let resumes = 0;

@@ -315,6 +315,33 @@ func _run() -> void:
 	})
 	_assert(bool(ag_res.get("ok", false)) and String(ag_res.get("dish_name", "")) == "雨夜莲鲤菌菇煲" and not String(ag_res.get("saved_recipe_id", "")).is_empty(), "6.1 Agent Gateway craft_diy cooks freeform dish pulling chanterelles from fridge & saves recipe", ag_res)
 
+	# 7. Post-cook freeform stock clarity regression: 4 cherries + 2 sugar, pot holds 2 + 1 -> cook 1 ->
+	#    stock remains 2 + 1 (can still cook a 2nd batch; ingredient cards report real stock 2/1, not 0).
+	var dm: IsleDiyModal = kernel.ui_root.diy_modal
+	kernel.diy.unlock_chef_recipes(kernel.db)
+	kernel.pockets.reset_fresh()
+	kernel.home.fridge_items.clear()
+	kernel.pockets.add_item("fruit_cherry", 4)
+	kernel.pockets.add_item("food_sugar", 2)
+	dm.open_modal(true, "freeform_cook", "stove")
+	dm._free_pot.clear()
+	_assert(dm._add_ingredient_to_pot("fruit_cherry", 4) and dm._add_ingredient_to_pot("fruit_cherry", 4) and dm._add_ingredient_to_pot("food_sugar", 2), "7.1 Freeform pot accepts 2 cherries + 1 sugar")
+	var f_spec: Dictionary = dm._build_freeform_spec()
+	var cook_r: Dictionary = kernel.diy.cook_freeform(f_spec, kernel.pockets, kernel.nook_miles, 1, {}, {}, kernel.home)
+	_assert(bool(cook_r.get("ok", false)), "7.2 Freeform cook 1st cherry jam succeeds", cook_r)
+	dm.refresh()
+	var ch_have := -1
+	var sg_have := -1
+	for fi_e in dm._cached_free_ingredients:
+		if String(fi_e.get("id", "")) == "fruit_cherry":
+			ch_have = int(fi_e.get("have", -1))
+		elif String(fi_e.get("id", "")) == "food_sugar":
+			sg_have = int(fi_e.get("have", -1))
+	_assert(ch_have == 2 and dm._pot_used_count("fruit_cherry") == 2, "7.3 Post-cook cherry card keeps real stock=2 alongside pot_used=2", [ch_have, dm._pot_used_count("fruit_cherry")])
+	_assert(sg_have == 1 and dm._pot_used_count("food_sugar") == 1, "7.4 Post-cook sugar card keeps real stock=1 alongside pot_used=1", [sg_have, dm._pot_used_count("food_sugar")])
+	_assert(dm._can_cook_freeform_now(), "7.5 Post-cook second batch remains immediately cookable")
+	dm.close_modal()
+
 	root.remove_child(kernel)
 	kernel.free()
 	_cleanup_dir(ProjectSettings.globalize_path(tmp_root))

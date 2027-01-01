@@ -192,6 +192,13 @@ func _test_1_arrival_invite_skip_vs_accept() -> void:
 	_check(bool(k_lake.partner_stroll.call("is_active")) and String(k_lake.partner_stroll.call("get_step")) == IslePartnerStrollScript.STEP_TRAIL, "t1_accept_activates_trail_follow")
 	_check(not _partner_bubble_text(k_lake).is_empty(), "t1_accept_shows_overhead_bubble", _partner_bubble_text(k_lake))
 	_check(k_lake.get_partner_stroll_whisper() == IslePartnerStrollScript.WHISPER_TRAIL, "t1_accept_sets_hud_whisper", k_lake.get_partner_stroll_whisper())
+	_check(
+		"地面" in IslePartnerStrollScript.WHISPER_TRAIL
+		and "地面" in IslePartnerStrollScript.BUBBLE_TRAIL_ARRIVED
+		and "地面" in IslePartnerStrollScript.BUBBLE_TRAIL_IDLE,
+		"t1_trail_copy_specifies_ground_click",
+		str([IslePartnerStrollScript.WHISPER_TRAIL, IslePartnerStrollScript.BUBBLE_TRAIL_ARRIVED])
+	)
 	k_lake.shutdown_kernel()
 	k_lake.queue_free()
 	await process_frame

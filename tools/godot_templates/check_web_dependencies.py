@@ -47,6 +47,24 @@ static func closure() -> int:
         return n + VALUE
     return f.call(2)
 
+static func stream_nested_lambda(base: int) -> int:
+    const LOCAL_STEP := 4
+    var acc := base + LOCAL_STEP
+    var outer := func(x: int) -> int:
+        var inner := func(y: int) -> int:
+            return acc + x + y
+        return inner.call(2)
+    return outer.call(3) + _forward_deferred(1)
+
+static func _forward_deferred(v: int) -> int:
+    var res := 0
+    match v:
+        1:
+            res = VALUE + 1
+        _:
+            res = 0
+    return res
+
 static func delayed(tree: SceneTree) -> int:
     await tree.process_frame
     return 11
@@ -90,7 +108,7 @@ static func run(tree: SceneTree) -> Array:
     var nested := Lib.Nested.new()
     var delayed: int = await Lib.delayed(tree)
     var enum_sum: int = Lib.Mode.CALM + Lib.Mode.BREEZE + int(HORIZONTAL_ALIGNMENT_CENTER) + int(OK)
-    return [result, Lib.typed(4), nested.value(), Lib.compact(), Lib.inferred(), Lib.closure(), delayed, Lib.final_member(), enum_sum]
+    return [result, Lib.typed(4), nested.value(), Lib.compact(), Lib.inferred(), Lib.closure(), delayed, Lib.final_member(), enum_sum, Lib.stream_nested_lambda(10)]
 """
 
 UNCOMPILED_DEP = """extends RefCounted
@@ -231,7 +249,7 @@ func _ready() -> void:
         push_error("Binary token mismatch")
         return
     var values = await caller.run(get_tree())
-    if values != [14, 8, 7, 3, 5, 9, 11, 13, 13]:
+    if values != [14, 8, 7, 3, 5, 9, 11, 13, 13, 27]:
         push_error("Unexpected function results %s" % [values])
         return
     # Exercise uncompiled .gdc dependency view (caller loaded before dep) + lambda/enum/untyped mix.

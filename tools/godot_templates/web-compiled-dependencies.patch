@@ -1,5 +1,5 @@
 diff --git a/modules/gdscript/gdscript.cpp b/modules/gdscript/gdscript.cpp
-index f9f9567..c230661 100644
+index f9f9567..de52e3b 100644
 --- a/modules/gdscript/gdscript.cpp
 +++ b/modules/gdscript/gdscript.cpp
 @@ -788,7 +788,9 @@ Error GDScript::reload(bool p_keep_state) {
@@ -13,7 +13,7 @@ index f9f9567..c230661 100644
  					} else {
  						source_hash = source.hash();
  					}
-@@ -809,75 +811,94 @@ Error GDScript::reload(bool p_keep_state) {
+@@ -809,75 +811,98 @@ Error GDScript::reload(bool p_keep_state) {
  #endif
  
  	valid = false;
@@ -45,7 +45,11 @@ index f9f9567..c230661 100644
 +		const Vector<uint8_t> &active_tokens = binary_tokens;
 +#endif
 +		if (!active_tokens.is_empty()) {
++#ifndef TOOLS_ENABLED
++			err = parser.parse_binary(active_tokens, path, false, true);
++#else
 +			err = parser.parse_binary(active_tokens, path);
++#endif
 +		} else {
 +			err = parser.parse(source, path, false);
 +		}
@@ -100,7 +104,7 @@ index f9f9567..c230661 100644
 -	GDScriptCompiler compiler;
 -	err = compiler.compile(&parser, this, p_keep_state);
 +		GDScriptCompiler compiler;
-+		err = compiler.compile(&parser, this, p_keep_state);
++		err = compiler.compile(&parser, this, p_keep_state, &parser, &analyzer);
  
 -	if (err) {
 -		// TODO: Provide the script function as the first argument.
@@ -160,7 +164,7 @@ index f9f9567..c230661 100644
  
  	if (can_run) {
  		err = _static_init();
-@@ -1164,6 +1185,7 @@ Error GDScript::load_source_code(const String &p_path) {
+@@ -1164,6 +1189,7 @@ Error GDScript::load_source_code(const String &p_path) {
  
  void GDScript::set_binary_tokens_source(const Vector<uint8_t> &p_binary_tokens) {
  	binary_tokens = p_binary_tokens;
@@ -189,7 +193,7 @@ index b88596b..d3b362e 100644
  
  	bool get_property_default_value(const StringName &p_property, Variant &r_value) const override;
 diff --git a/modules/gdscript/gdscript_analyzer.cpp b/modules/gdscript/gdscript_analyzer.cpp
-index 1973bfe..b81085c 100644
+index 1973bfe..20d8777 100644
 --- a/modules/gdscript/gdscript_analyzer.cpp
 +++ b/modules/gdscript/gdscript_analyzer.cpp
 @@ -88,7 +88,9 @@ static GDScriptParser::DataType make_callable_type(const MethodInfo &p_info) {
@@ -211,6 +215,47 @@ index 1973bfe..b81085c 100644
 +#endif
  	return type;
  }
+ 
+@@ -1413,7 +1417,9 @@ void GDScriptAnalyzer::resolve_class_body(GDScriptParser::ClassNode *p_class, co
+ 				resolve_annotation(E);
+ 				E->apply(parser, member.function, p_class);
+ 			}
+-			resolve_function_body(member.function);
++			if (member.function->deferred_body_token < 0) {
++				resolve_function_body(member.function);
++			}
+ 		} else if (member.type == GDScriptParser::ClassNode::Member::VARIABLE && member.variable->property != GDScriptParser::VariableNode::PROP_NONE) {
+ 			if (member.variable->property == GDScriptParser::VariableNode::PROP_INLINE) {
+ 				if (member.variable->getter != nullptr) {
+@@ -6651,6 +6657,17 @@ Error GDScriptAnalyzer::resolve_dependencies() {
+ 	return parser->errors.is_empty() ? OK : ERR_PARSE_ERROR;
+ }
+ 
++Error GDScriptAnalyzer::analyze_deferred_function(GDScriptParser::FunctionNode *p_function) {
++	GDScriptParser::ClassNode *previous_class = parser->current_class;
++	parser->current_class = parser->head;
++	resolve_function_body(p_function);
++	while (!pending_body_resolution_lambdas.is_empty()) {
++		resolve_pending_lambda_bodies();
++	}
++	parser->current_class = previous_class;
++	return parser->errors.is_empty() ? OK : ERR_PARSE_ERROR;
++}
++
+ Error GDScriptAnalyzer::analyze() {
+ 	parser->errors.clear();
+ 
+diff --git a/modules/gdscript/gdscript_analyzer.h b/modules/gdscript/gdscript_analyzer.h
+index dee19ff..74df593 100644
+--- a/modules/gdscript/gdscript_analyzer.h
++++ b/modules/gdscript/gdscript_analyzer.h
+@@ -170,6 +170,7 @@ public:
+ 	Error resolve_body();
+ 	Error resolve_dependencies();
+ 	Error analyze();
++	Error analyze_deferred_function(GDScriptParser::FunctionNode *p_function);
+ 
+ 	Variant make_variable_default_value(GDScriptParser::VariableNode *p_variable);
  
 diff --git a/modules/gdscript/gdscript_byte_codegen.cpp b/modules/gdscript/gdscript_byte_codegen.cpp
 index 1b5da0e..eac6a0c 100644
@@ -241,21 +286,28 @@ index 1b5da0e..eac6a0c 100644
  	function->_instruction_args_size = instr_args_max;
  
 diff --git a/modules/gdscript/gdscript_cache.cpp b/modules/gdscript/gdscript_cache.cpp
-index efa4ff3..c4f6e1f 100644
+index efa4ff3..c7c5843 100644
 --- a/modules/gdscript/gdscript_cache.cpp
 +++ b/modules/gdscript/gdscript_cache.cpp
-@@ -84,7 +84,17 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
+@@ -82,9 +82,24 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
+ 				status = PARSED;
+ 				String remapped_path = ResourceLoader::path_remap(path);
  				if (remapped_path.has_extension("gdc")) {
- 					Vector<uint8_t> tokens = GDScriptCache::get_binary_tokens(remapped_path);
- 					source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
--					result = get_parser()->parse_binary(tokens, path);
++#ifndef TOOLS_ENABLED
++					const Ref<GDScript> cached = GDScriptCache::get_cached_script(path);
++					Vector<uint8_t> tokens = (cached.is_valid() && !cached->get_binary_tokens_source().is_empty())
++							? cached->get_binary_tokens_source()
++							: GDScriptCache::get_binary_tokens(remapped_path);
++					source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
 +					// GDScriptCache::get_parser() only serves shallow class discovery and
 +					// analyzer dependency views; GDScript::reload() always parses full bytecode
 +					// in a separate stack-local parser. In non-editor builds, skip top-level
 +					// typed non-coroutine bodies in .gdc dependency views even before reload.
-+#ifndef TOOLS_ENABLED
 +					const bool skip_dep_bodies = true;
 +#else
+ 					Vector<uint8_t> tokens = GDScriptCache::get_binary_tokens(remapped_path);
+ 					source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
+-					result = get_parser()->parse_binary(tokens, path);
 +					const Ref<GDScript> cached = GDScriptCache::get_cached_script(path);
 +					const bool skip_dep_bodies = cached.is_valid() && cached->is_valid() && cached->get_binary_tokens_source() == tokens;
 +#endif
@@ -263,6 +315,119 @@ index efa4ff3..c4f6e1f 100644
  				} else {
  					String source = GDScriptCache::get_source_code(remapped_path);
  					source_hash = source.hash();
+@@ -333,13 +348,13 @@ Ref<GDScript> GDScriptCache::get_shallow_script(const String &p_path, Error &r_e
+ 		return Ref<GDScript>(); // Returns null and does not cache when the script fails to load.
+ 	}
+ 
++	singleton->shallow_gdscript_cache[p_path] = script;
++
+ 	Ref<GDScriptParserRef> parser_ref = get_parser(p_path, GDScriptParserRef::PARSED, r_error);
+ 	if (r_error == OK) {
+ 		GDScriptCompiler::make_scripts(script.ptr(), parser_ref->get_parser()->get_tree(), true);
+ 	}
+ 
+-	singleton->shallow_gdscript_cache[p_path] = script;
+-
+ 	return script;
+ }
+ 
+diff --git a/modules/gdscript/gdscript_compiler.cpp b/modules/gdscript/gdscript_compiler.cpp
+index 563d1ac..7ae7a7b 100644
+--- a/modules/gdscript/gdscript_compiler.cpp
++++ b/modules/gdscript/gdscript_compiler.cpp
+@@ -3011,9 +3011,30 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
+ 	for (int i = 0; i < p_class->members.size(); i++) {
+ 		const GDScriptParser::ClassNode::Member &member = p_class->members[i];
+ 		if (member.type == member.FUNCTION) {
+-			const GDScriptParser::FunctionNode *function = member.function;
++			GDScriptParser::FunctionNode *function = member.function;
+ 			Error err = OK;
++			const bool is_deferred = (p_class == parser->get_tree() && function->deferred_body_token >= 0);
++			if (is_deferred) {
++				ERR_FAIL_COND_V(mutable_parser == nullptr || analyzer == nullptr, ERR_BUG);
++				err = mutable_parser->parse_deferred_function_body(function);
++				if (err == OK) {
++					err = analyzer->analyze_deferred_function(function);
++				}
++				if (err != OK) {
++					mutable_parser->release_deferred_function_body(function);
++					const List<GDScriptParser::ParserError>::Element *e = mutable_parser->get_errors().front();
++					if (e != nullptr) {
++						_set_error("Parse Error: " + e->get().message, nullptr);
++						err_line = e->get().start_line;
++						err_column = e->get().start_column;
++					}
++					return err;
++				}
++			}
+ 			_parse_function(err, p_script, p_class, function);
++			if (is_deferred) {
++				mutable_parser->release_deferred_function_body(function);
++			}
+ 			if (err) {
+ 				return err;
+ 			}
+@@ -3279,11 +3300,13 @@ void GDScriptCompiler::_get_function_ptr_replacements(HashMap<GDScriptFunction *
+ 	}
+ }
+ 
+-Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state) {
++Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state, GDScriptParser *p_mutable_parser, GDScriptAnalyzer *p_analyzer) {
+ 	err_line = -1;
+ 	err_column = -1;
+ 	error = "";
+ 	parser = p_parser;
++	mutable_parser = p_mutable_parser;
++	analyzer = p_analyzer;
+ 	main_script = p_script;
+ 	const GDScriptParser::ClassNode *root = parser->get_tree();
+ 
+@@ -3302,9 +3325,19 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
+ 	}
+ 
+ 	err = _compile_class(main_script, root, p_keep_state);
++	if (mutable_parser != nullptr) {
++		mutable_parser->finish_deferred_bodies();
++	}
+ 	if (err) {
+ 		return err;
+ 	}
++	if (analyzer != nullptr) {
++		err = analyzer->resolve_dependencies();
++		if (err) {
++			_set_error(R"(Failed to resolve depended scripts.)", nullptr);
++			return err;
++		}
++	}
+ 
+ 	ScriptLambdaInfo new_lambda_info = _get_script_lambda_replacement_info(p_script);
+ 
+diff --git a/modules/gdscript/gdscript_compiler.h b/modules/gdscript/gdscript_compiler.h
+index ce832f2..4a94a49 100644
+--- a/modules/gdscript/gdscript_compiler.h
++++ b/modules/gdscript/gdscript_compiler.h
+@@ -37,8 +37,12 @@
+ 
+ #include "core/templates/hash_set.h"
+ 
++class GDScriptAnalyzer;
++
+ class GDScriptCompiler {
+ 	const GDScriptParser *parser = nullptr;
++	GDScriptParser *mutable_parser = nullptr;
++	GDScriptAnalyzer *analyzer = nullptr;
+ 	HashSet<GDScript *> parsed_classes;
+ 	HashSet<GDScript *> parsing_classes;
+ 	GDScript *main_script = nullptr;
+@@ -176,7 +180,7 @@ class GDScriptCompiler {
+ public:
+ 	static void convert_to_initializer_type(Variant &p_variant, const GDScriptParser::VariableNode *p_node);
+ 	static void make_scripts(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state);
+-	Error compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state = false);
++	Error compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state = false, GDScriptParser *p_mutable_parser = nullptr, GDScriptAnalyzer *p_analyzer = nullptr);
+ 
+ 	String get_error() const;
+ 	int get_error_line() const;
 diff --git a/modules/gdscript/gdscript_editor.cpp b/modules/gdscript/gdscript_editor.cpp
 index b29b1ce..5e79b4f 100644
 --- a/modules/gdscript/gdscript_editor.cpp
@@ -327,15 +492,49 @@ index 8171a0f..24b55f7 100644
  	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
  	Vector<Variant::ValidatedSetter> setters;
 diff --git a/modules/gdscript/gdscript_parser.cpp b/modules/gdscript/gdscript_parser.cpp
-index 9037df6..34554e8 100644
+index 9037df6..fdd204c 100644
 --- a/modules/gdscript/gdscript_parser.cpp
 +++ b/modules/gdscript/gdscript_parser.cpp
-@@ -214,15 +214,26 @@ GDScriptParser::GDScriptParser() {
+@@ -214,15 +214,60 @@ GDScriptParser::GDScriptParser() {
  #endif // TOOLS_ENABLED
  }
  
 -GDScriptParser::~GDScriptParser() {
++void GDScriptParser::_clear_scratch_arena(bool p_release_all) {
++	while (scratch_list != nullptr) {
++		Node *element = scratch_list;
++		scratch_list = scratch_list->next;
++		element->~Node();
++	}
++	if (p_release_all) {
++		for (int i = 0; i < scratch_arenas.size(); i++) {
++			memfree(scratch_arenas[i]);
++		}
++		scratch_arenas.clear();
++		scratch_cur = nullptr;
++		scratch_end = nullptr;
++	} else if (!scratch_arenas.is_empty()) {
++		for (int i = 1; i < scratch_arenas.size(); i++) {
++			memfree(scratch_arenas[i]);
++		}
++		scratch_arenas.resize(1);
++		scratch_cur = scratch_arenas[0];
++		scratch_end = scratch_cur + NODE_ARENA_MAX_CHUNK;
++	}
++}
++
++void GDScriptParser::finish_deferred_bodies() {
++	use_scratch_arena = false;
++	_clear_scratch_arena(true);
++	if (deferred_tokenizer != nullptr) {
++		memdelete(deferred_tokenizer);
++		deferred_tokenizer = nullptr;
++	}
++	has_deferred_bodies = false;
++}
++
 +void GDScriptParser::_free_nodes() {
++	finish_deferred_bodies();
  	while (list != nullptr) {
  		Node *element = list;
  		list = list->next;
@@ -359,32 +558,109 @@ index 9037df6..34554e8 100644
  	GDScriptParser tmp;
  	tmp = *this;
  	*this = GDScriptParser();
-@@ -527,7 +538,7 @@ Error GDScriptParser::parse(const String &p_source_code, const String &p_script_
+@@ -527,7 +572,8 @@ Error GDScriptParser::parse(const String &p_source_code, const String &p_script_
  	}
  }
  
 -Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path) {
-+Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency) {
++Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency, bool p_defer_bodies) {
++	finish_deferred_bodies();
  	GDScriptTokenizerBuffer *buffer_tokenizer = memnew(GDScriptTokenizerBuffer);
  	Error err = buffer_tokenizer->set_code_buffer(p_binary);
  
-@@ -537,6 +548,7 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
+@@ -537,6 +583,9 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
  	}
  
  	tokenizer = buffer_tokenizer;
 +	compiled_dependency = p_compiled_dependency;
++	defer_function_bodies = p_defer_bodies && !p_compiled_dependency;
++	has_deferred_bodies = false;
  
  	script_path = p_script_path.simplify_path();
  
-@@ -560,6 +572,7 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
+@@ -558,16 +607,80 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
+ 	parse_program();
+ 	pop_multiline();
  
- 	memdelete(buffer_tokenizer);
+-	memdelete(buffer_tokenizer);
  	tokenizer = nullptr;
 +	compiled_dependency = false;
++	defer_function_bodies = false;
  
  	if (errors.is_empty()) {
++		if (has_deferred_bodies) {
++			deferred_tokenizer = buffer_tokenizer;
++		} else {
++			memdelete(buffer_tokenizer);
++		}
  		return OK;
-@@ -1822,6 +1835,16 @@ GDScriptParser::FunctionNode *GDScriptParser::parse_function(bool p_is_static) {
+ 	} else {
++		memdelete(buffer_tokenizer);
++		has_deferred_bodies = false;
+ 		return ERR_PARSE_ERROR;
+ 	}
+ }
+ 
++Error GDScriptParser::parse_deferred_function_body(FunctionNode *p_function) {
++	ERR_FAIL_NULL_V(p_function, ERR_BUG);
++	ERR_FAIL_NULL_V(deferred_tokenizer, ERR_BUG);
++	ERR_FAIL_COND_V(p_function->deferred_body_token < 0, ERR_BUG);
++
++	use_scratch_arena = true;
++	deferred_tokenizer->restore_compiled_body(p_function->deferred_body_token, p_function->deferred_body_line, p_function->deferred_body_indent);
++	tokenizer = deferred_tokenizer;
++
++	GDScriptTokenizer::Token nl;
++	nl.type = GDScriptTokenizer::Token::NEWLINE;
++	nl.start_line = p_function->deferred_body_line;
++	nl.end_line = p_function->deferred_body_line;
++	current = nl;
++	previous = GDScriptTokenizer::Token();
++	lambda_ended = false;
++	in_lambda = false;
++	can_break = false;
++	can_continue = false;
++	panic_mode = false;
++	nodes_in_progress.clear();
++	nodes_in_progress.push_back(p_function->body);
++
++	ClassNode *prev_class = current_class;
++	FunctionNode *prev_func = current_function;
++	SuiteNode *prev_suite = current_suite;
++	current_class = head;
++	current_function = p_function;
++	current_suite = nullptr;
++
++	push_multiline(false);
++	parse_suite("function declaration", p_function->body);
++	pop_multiline();
++
++	tokenizer = nullptr;
++	current_class = prev_class;
++	current_function = prev_func;
++	current_suite = prev_suite;
++	return errors.is_empty() ? OK : ERR_PARSE_ERROR;
++}
++
++void GDScriptParser::release_deferred_function_body(FunctionNode *p_function) {
++	if (p_function && p_function->body) {
++		p_function->body->statements.clear();
++		p_function->body->locals.clear();
++		p_function->body->locals_indices.clear();
++		p_function->body->has_return = false;
++		p_function->body->has_continue = false;
++		p_function->body->has_unreachable_code = false;
++		p_function->deferred_body_token = -1;
++	}
++	nodes_in_progress.clear();
++	_clear_scratch_arena(false);
++	use_scratch_arena = false;
++}
++
+ GDScriptTokenizer::Token GDScriptParser::advance() {
+ 	lambda_ended = false; // Empty marker since we're past the end in any case.
+ 
+@@ -1822,6 +1935,27 @@ GDScriptParser::FunctionNode *GDScriptParser::parse_function(bool p_is_static) {
  		reset_extents(body, current);
  		complete_extents(body);
  		function->body = body;
@@ -398,14 +674,34 @@ index 9037df6..34554e8 100644
 +		complete_extents(body);
 +		function->body = body;
 +		function->resolved_body = true;
++	} else if (defer_function_bodies && current_class == head && function->return_type && check(GDScriptTokenizer::Token::NEWLINE) &&
++			static_cast<GDScriptTokenizerBuffer *>(tokenizer)->capture_and_skip_compiled_body(
++					function->deferred_body_token, function->deferred_body_line, function->deferred_body_indent)) {
++		// Stream-parse, analyze, and compile this top-level typed non-coroutine body
++		// on demand inside a reusable scratch arena during GDScriptCompiler::compile().
++		body->parent_function = function;
++		reset_extents(body, current);
++		advance();
++		complete_extents(body);
++		function->body = body;
++		has_deferred_bodies = true;
  	} else {
  		function->body = parse_suite("function declaration", body);
  	}
 diff --git a/modules/gdscript/gdscript_parser.h b/modules/gdscript/gdscript_parser.h
-index f93c77f..5db0964 100644
+index f93c77f..d2be947 100644
 --- a/modules/gdscript/gdscript_parser.h
 +++ b/modules/gdscript/gdscript_parser.h
-@@ -100,9 +100,70 @@ public:
+@@ -33,6 +33,8 @@
+ #include "gdscript_cache.h"
+ #include "gdscript_tokenizer.h"
+ 
++class GDScriptTokenizerBuffer;
++
+ #ifdef DEBUG_ENABLED
+ #include "gdscript_warning.h"
+ #endif
+@@ -100,9 +102,70 @@ public:
  
  	class DataType {
  	public:
@@ -477,7 +773,7 @@ index f93c77f..5db0964 100644
  			BUILTIN,
  			NATIVE,
  			SCRIPT,
-@@ -114,7 +175,7 @@ public:
+@@ -114,7 +177,7 @@ public:
  		};
  		Kind kind = UNRESOLVED;
  
@@ -486,7 +782,7 @@ index f93c77f..5db0964 100644
  			UNDETECTED, // Can be any type.
  			INFERRED, // Has inferred type, but still dynamic.
  			ANNOTATED_EXPLICIT, // Has a specific type annotated.
-@@ -122,11 +183,11 @@ public:
+@@ -122,11 +185,11 @@ public:
  		};
  		TypeSource type_source = UNDETECTED;
  
@@ -503,7 +799,7 @@ index f93c77f..5db0964 100644
  
  		Variant::Type builtin_type = Variant::NIL;
  		StringName native_type;
-@@ -135,8 +196,11 @@ public:
+@@ -135,8 +198,11 @@ public:
  		String script_path;
  		ClassNode *class_type = nullptr;
  
@@ -516,7 +812,7 @@ index f93c77f..5db0964 100644
  
  		_FORCE_INLINE_ bool is_set() const { return kind != RESOLVING && kind != UNRESOLVED; }
  		_FORCE_INLINE_ bool is_resolving() const { return kind == RESOLVING; }
-@@ -246,12 +310,14 @@ public:
+@@ -246,12 +312,14 @@ public:
  			script_type = p_other.script_type;
  			script_path = p_other.script_path;
  			class_type = p_other.class_type;
@@ -532,71 +828,143 @@ index f93c77f..5db0964 100644
  
  		DataType(const DataType &p_other) {
  			*this = p_other;
-@@ -1357,6 +1423,27 @@ private:
+@@ -298,7 +366,7 @@ public:
+ #endif // TOOLS_ENABLED
+ 
+ 	struct Node {
+-		enum Type {
++		enum Type : uint8_t {
+ 			NONE,
+ 			ANNOTATION,
+ 			ARRAY,
+@@ -342,6 +410,10 @@ public:
+ 		};
+ 
+ 		Type type = NONE;
++		// Packed in Node's tail padding (used by ExpressionNode) to eliminate 8-byte
++		// alignment padding before ExpressionNode::reduced_value (Variant).
++		bool reduced = false;
++		bool is_constant = false;
+ 		// Negative values indicate a node which was used for sentence level recovery.
+ 		int start_line = -1;
+ 		int start_column = -1;
+@@ -362,8 +434,6 @@ public:
+ 
+ 	struct ExpressionNode : public Node {
+ 		// Base type for all expression kinds.
+-		bool reduced = false;
+-		bool is_constant = false;
+ 		Variant reduced_value;
+ 
+ 		virtual bool is_expression() const override { return true; }
+@@ -877,6 +947,9 @@ public:
+ 
+ 		bool resolved_signature = false;
+ 		bool resolved_body = false;
++		int deferred_body_token = -1;
++		int deferred_body_line = 0;
++		int deferred_body_indent = 0;
+ 
+ 		_FORCE_INLINE_ bool is_vararg() const { return rest_parameter != nullptr; }
+ 
+@@ -1357,6 +1430,42 @@ private:
  
  	ClassNode *head = nullptr;
  	Node *list = nullptr;
-+	static constexpr size_t NODE_ARENA_CHUNK_SIZE = 65536;
++	Node *scratch_list = nullptr;
++	static constexpr size_t NODE_ARENA_MIN_CHUNK = 4096;
++	static constexpr size_t NODE_ARENA_MAX_CHUNK = 65536;
 +	Vector<uint8_t *> node_arenas;
 +	uint8_t *arena_cur = nullptr;
 +	uint8_t *arena_end = nullptr;
++	Vector<uint8_t *> scratch_arenas;
++	uint8_t *scratch_cur = nullptr;
++	uint8_t *scratch_end = nullptr;
++	bool use_scratch_arena = false;
 +
 +	void *_alloc_node_mem(size_t p_size, size_t p_align) {
-+		uintptr_t cur = reinterpret_cast<uintptr_t>(arena_cur);
++		Vector<uint8_t *> &arenas = use_scratch_arena ? scratch_arenas : node_arenas;
++		uint8_t *&cur_ptr = use_scratch_arena ? scratch_cur : arena_cur;
++		uint8_t *&end_ptr = use_scratch_arena ? scratch_end : arena_end;
++		uintptr_t cur = reinterpret_cast<uintptr_t>(cur_ptr);
 +		uintptr_t aligned = (cur + (p_align - 1)) & ~(p_align - 1);
-+		if (!arena_cur || aligned + p_size > reinterpret_cast<uintptr_t>(arena_end)) {
-+			size_t chunk_sz = (p_size + p_align > NODE_ARENA_CHUNK_SIZE) ? (p_size + p_align) : NODE_ARENA_CHUNK_SIZE;
++		if (!cur_ptr || aligned + p_size > reinterpret_cast<uintptr_t>(end_ptr)) {
++			// Grow main slabs progressively (4 -> 8 -> 16 -> 32 -> 64 KiB) so small
++			// dependency parsers do not each reserve 64 KiB; scratch arena uses 64 KiB.
++			const size_t target_sz = use_scratch_arena
++					? NODE_ARENA_MAX_CHUNK
++					: (NODE_ARENA_MIN_CHUNK << (arenas.size() < 4 ? arenas.size() : 4));
++			size_t chunk_sz = (p_size + p_align > target_sz) ? (p_size + p_align) : target_sz;
 +			uint8_t *chunk = static_cast<uint8_t *>(memalloc(chunk_sz));
-+			node_arenas.push_back(chunk);
-+			arena_cur = chunk;
-+			arena_end = chunk + chunk_sz;
-+			cur = reinterpret_cast<uintptr_t>(arena_cur);
++			arenas.push_back(chunk);
++			cur_ptr = chunk;
++			end_ptr = chunk + chunk_sz;
++			cur = reinterpret_cast<uintptr_t>(cur_ptr);
 +			aligned = (cur + (p_align - 1)) & ~(p_align - 1);
 +		}
-+		arena_cur = reinterpret_cast<uint8_t *>(aligned + p_size);
++		cur_ptr = reinterpret_cast<uint8_t *>(aligned + p_size);
 +		return reinterpret_cast<void *>(aligned);
 +	}
 +	void _free_nodes();
++	void _clear_scratch_arena(bool p_release_all);
  	List<ParserError> errors;
  
  #ifdef DEBUG_ENABLED
-@@ -1393,6 +1480,7 @@ private:
+@@ -1393,6 +1502,10 @@ private:
  #endif // DEBUG_ENABLED
  
  	GDScriptTokenizer *tokenizer = nullptr;
++	GDScriptTokenizerBuffer *deferred_tokenizer = nullptr;
 +	bool compiled_dependency = false;
++	bool defer_function_bodies = false;
++	bool has_deferred_bodies = false;
  	GDScriptTokenizer::Token previous;
  	GDScriptTokenizer::Token current;
  
-@@ -1470,7 +1558,7 @@ private:
+@@ -1470,10 +1583,11 @@ private:
  
  	template <typename T>
  	T *alloc_node() {
 -		T *node = memnew(T);
 +		T *node = memnew_placement(_alloc_node_mem(sizeof(T), alignof(T)), T);
  
- 		node->next = list;
- 		list = node;
-@@ -1485,7 +1573,7 @@ private:
+-		node->next = list;
+-		list = node;
++		Node *&head_list = use_scratch_arena ? scratch_list : list;
++		node->next = head_list;
++		head_list = node;
+ 
+ 		reset_extents(node, previous);
+ 		nodes_in_progress.push_back(node);
+@@ -1485,9 +1599,10 @@ private:
  	// Such nodes don't track their extents as they don't relate to actual tokens.
  	template <typename T>
  	T *alloc_recovery_node() {
 -		T *node = memnew(T);
+-		node->next = list;
+-		list = node;
 +		T *node = memnew_placement(_alloc_node_mem(sizeof(T), alignof(T)), T);
- 		node->next = list;
- 		list = node;
++		Node *&head_list = use_scratch_arena ? scratch_list : list;
++		node->next = head_list;
++		head_list = node;
  
-@@ -1630,7 +1718,7 @@ private:
+ 		return node;
+ 	}
+@@ -1630,7 +1745,11 @@ private:
  
  public:
  	Error parse(const String &p_source_code, const String &p_script_path, bool p_for_completion, bool p_parse_body = true);
 -	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path);
-+	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false);
++	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false, bool p_defer_bodies = false);
++	bool has_deferred_function_bodies() const { return has_deferred_bodies; }
++	Error parse_deferred_function_body(FunctionNode *p_function);
++	void release_deferred_function_body(FunctionNode *p_function);
++	void finish_deferred_bodies();
  	ClassNode *get_tree() const { return head; }
  	bool is_tool() const { return _is_tool; }
  	Ref<GDScriptParserRef> get_depended_parser_for(const String &p_path);
 diff --git a/modules/gdscript/gdscript_tokenizer_buffer.cpp b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-index 01ea731..8c95e61 100644
+index 01ea731..564c4a1 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.cpp
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.cpp
 @@ -85,18 +85,11 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
@@ -643,7 +1011,7 @@ index 01ea731..8c95e61 100644
  		total_len -= token_len;
  	}
  
-@@ -411,6 +402,52 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
+@@ -411,6 +402,79 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
  	indent_stack_stack.pop_back();
  }
  
@@ -693,10 +1061,37 @@ index 01ea731..8c95e61 100644
 +	return true;
 +}
 +
++bool GDScriptTokenizerBuffer::capture_and_skip_compiled_body(int &r_start_token, int &r_start_line, int &r_start_indent) {
++	if (!last_token_was_newline || pending_indents != 1 || indent_stack.size() != 1 || multiline_mode) {
++		return false;
++	}
++	const int saved_token = current;
++	const int saved_line = current_line;
++	const int saved_indent = indent_stack.back()->get();
++	if (!skip_compiled_body()) {
++		return false;
++	}
++	r_start_token = saved_token;
++	r_start_line = saved_line;
++	r_start_indent = saved_indent;
++	return true;
++}
++
++void GDScriptTokenizerBuffer::restore_compiled_body(int p_start_token, int p_start_line, int p_start_indent) {
++	current = p_start_token;
++	current_line = p_start_line;
++	last_token_was_newline = true;
++	pending_indents = 1;
++	indent_stack.clear();
++	indent_stack.push_back(p_start_indent);
++	indent_stack_stack.clear();
++	multiline_mode = false;
++}
++
  GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  	// Add final newline.
  	if (current >= tokens.size() && !last_token_was_newline) {
-@@ -488,6 +525,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
+@@ -488,6 +552,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  
  	last_token_was_newline = false;
  
@@ -705,7 +1100,7 @@ index 01ea731..8c95e61 100644
 +	return _binary_to_token(tokens[current++]);
  }
 diff --git a/modules/gdscript/gdscript_tokenizer_buffer.h b/modules/gdscript/gdscript_tokenizer_buffer.h
-index 4c2a9f3..c2c5f81 100644
+index 4c2a9f3..50c4b32 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.h
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.h
 @@ -49,7 +49,15 @@ public:
@@ -725,7 +1120,7 @@ index 4c2a9f3..c2c5f81 100644
  	int current = 0;
  	uint32_t current_line = 1;
  
-@@ -64,10 +72,11 @@ public:
+@@ -64,10 +72,13 @@ public:
  #endif // TOOLS_ENABLED
  
  	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
@@ -735,6 +1130,21 @@ index 4c2a9f3..c2c5f81 100644
  public:
  	Error set_code_buffer(const Vector<uint8_t> &p_buffer);
 +	bool skip_compiled_body();
++	bool capture_and_skip_compiled_body(int &r_start_token, int &r_start_line, int &r_start_indent);
++	void restore_compiled_body(int p_start_token, int p_start_line, int p_start_indent);
  	static Vector<uint8_t> parse_code_string(const String &p_code, CompressMode p_compress_mode);
  
  	virtual int get_cursor_line() const override;
+diff --git a/platform/web/detect.py b/platform/web/detect.py
+index 57b79b2..4f67ca9 100644
+--- a/platform/web/detect.py
++++ b/platform/web/detect.py
+@@ -329,7 +329,7 @@ def configure(env: "SConsEnvironment"):
+     # Allow increasing memory buffer size during runtime. This is efficient
+     # when using WebAssembly (in comparison to asm.js) and works well for
+     # us since we don't know requirements at compile-time.
+-    env.Append(LINKFLAGS=["-sALLOW_MEMORY_GROWTH=1"])
++    env.Append(LINKFLAGS=["-sALLOW_MEMORY_GROWTH=1", "-sMEMORY_GROWTH_LINEAR_STEP=4194304"])
+ 
+     # Do not call main immediately when the support code is ready.
+     env.Append(LINKFLAGS=["-sINVOKE_RUN=0"])

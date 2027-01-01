@@ -173,6 +173,27 @@ func _check_trimmed_modules() -> bool:
     body.add_child(shape)
     add_child(body)
     body.queue_free()
+
+    # 6. Retained UI / 3D / Audio classes (guard against accidental .gdbuild pruning)
+    var kept_nodes: Array[Node] = [
+        FileDialog.new(), LineEdit.new(), PopupMenu.new(), ScrollContainer.new(),
+        Tree.new(), ItemList.new(), OptionButton.new(),
+        Decal.new(), Sprite3D.new(), Label3D.new(), AudioStreamPlayer3D.new(),
+    ]
+    for node in kept_nodes:
+        if node == null:
+            push_error("Failed to instantiate retained class")
+            return false
+        node.free()
+    var fx_list: Array[AudioEffect] = [
+        AudioEffectCompressor.new(), AudioEffectEQ6.new(),
+        AudioEffectLowPassFilter.new(), AudioEffectPanner.new(), AudioEffectReverb.new(),
+    ]
+    if fx_list.size() != 5:
+        push_error("AudioEffect instantiation failed")
+        return false
+    var tw := create_tween()
+    tw.kill()
     return true
 
 func _ready() -> void:

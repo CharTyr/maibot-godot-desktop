@@ -1,6 +1,6 @@
 # MaiValley 自定义精简 Godot 4.7.2 导出模板
 
-Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom.py`](./custom.py) 模块裁剪，并叠加 [依赖解析补丁](./web-compiled-dependencies.patch)。首次编译仍分析完整脚本。再次读取已编译且二进制内容相同的依赖时，解析器保留函数签名和默认参数，跳过有显式返回类型的顶层多行函数体。含协程或匿名函数、需要推断返回类型的函数仍按原流程解析。这样可减少加载大型脚本时同时驻留的语法树。
+Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom.py`](./custom.py) 模块裁剪，通过 `build_profile=` 应用 [`web_build_profile.gdbuild`](./web_build_profile.gdbuild) Web 类级裁剪（剔除 335 个运行期零引用的 2D 游戏节点、骨骼/IK/动画状态机、3D 刚体/载具/GI/粒子、闲置高级控件及 WebGL2 端未使用的 `RenderingDevice` / `RD*` 绑定），并叠加 [依赖解析补丁](./web-compiled-dependencies.patch)。首次编译仍分析完整脚本。再次读取已编译且二进制内容相同的依赖时，解析器保留函数签名和默认参数，跳过有显式返回类型的顶层多行函数体。含协程或匿名函数、需要推断返回类型的函数仍按原流程解析。这样可减少加载大型脚本时同时驻留的语法树。
 
 补丁还将语法节点类型中的方法签名副本限定在编辑器构建中，供代码补全使用。Web 导出保留编译后的方法参数、默认值和信号定义。下方浏览器回归会调用带默认参数的方法、连接并触发信号，并通过 `get_method_list()` 和 `get_signal_list()` 检查运行时签名。
 
@@ -50,7 +50,8 @@ Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom
 tools_dir="$(cd ../MaiValley/tools/godot_templates && pwd)"
 git apply "$tools_dir/web-compiled-dependencies.patch"
 scons platform=web target=template_release threads=no lto=thin \
-  profile="$tools_dir/custom.py" -j"$(getconf _NPROCESSORS_ONLN)"
+  profile="$tools_dir/custom.py" \
+  build_profile="$tools_dir/web_build_profile.gdbuild" -j"$(getconf _NPROCESSORS_ONLN)"
 
 # 需要 Python Playwright、Godot 4.7.2 编辑器和 Chromium
 python3 "$tools_dir/check_web_dependencies.py" --godot godot \

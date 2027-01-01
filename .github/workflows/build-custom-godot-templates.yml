@@ -44,9 +44,9 @@ jobs:
       - name: Checkout MaiValley
         uses: actions/checkout@v4
 
-      - name: Validate custom.py syntax
+      - name: Validate custom.py & web_build_profile.gdbuild syntax
         run: |
-          python3 -c "import ast; ast.parse(open('tools/godot_templates/custom.py').read()); print('CUSTOM_PY_OK')"
+          python3 -c "import ast, json; ast.parse(open('tools/godot_templates/custom.py').read()); d = json.load(open('tools/godot_templates/web_build_profile.gdbuild')); assert d.get('type') == 'build_profile' and isinstance(d.get('disabled_classes'), list); print('CUSTOM_PY_AND_GDBUILD_OK', len(d['disabled_classes']))"
 
       - name: Set up Python & SCons
         uses: actions/setup-python@v5
@@ -78,6 +78,7 @@ jobs:
           emcc --version
           scons platform=web target=template_release threads=no lto=thin \
             profile="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
+            build_profile="${GITHUB_WORKSPACE}/tools/godot_templates/web_build_profile.gdbuild" \
             -j"$(nproc)"
 
       - name: Package web_nothreads_release.zip & compare WASM size
@@ -295,6 +296,7 @@ jobs:
               if fp.name == "web_nothreads_release.zip":
                   if godot_ver == "4.7.2-stable":
                       meta["dependency_patch_sha256"] = sha256_file(Path("tools/godot_templates/web-compiled-dependencies.patch"))
+                  meta["web_build_profile_sha256"] = sha256_file(Path("tools/godot_templates/web_build_profile.gdbuild"))
                   with zipfile.ZipFile(fp) as zf:
                       wasm_names = [n for n in zf.namelist() if n.endswith(".wasm")]
                       if wasm_names:

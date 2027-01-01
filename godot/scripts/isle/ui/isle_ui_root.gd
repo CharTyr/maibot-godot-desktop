@@ -394,7 +394,7 @@ var ui_blit_rect: TextureRect = null
 var ui_pixel_scale: float = 1.0
 var _ui_origin := Vector2.ZERO
 var _touch_size := 1
-const TOUCH_PREFS := "user://touch_ui.cfg"
+const TOUCH_PREFS_PATH := "user://touch_ui.cfg"
 var root_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 var ui_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 
@@ -461,7 +461,7 @@ func _apply_touch_size(preset: int) -> void:
 	_touch_size = clampi(preset, 0, 2)
 	var prefs := ConfigFile.new()
 	prefs.set_value("display", "size", _touch_size)
-	if prefs.save(TOUCH_PREFS) != OK:
+	if prefs.save(TOUCH_PREFS_PATH) != OK:
 		push_warning("无法保存界面大小")
 	_sync_viewport_sizes()
 
@@ -1052,7 +1052,7 @@ func _ensure_built() -> void:
 	layer = 20
 	if OS.has_feature("android"):
 		var prefs := ConfigFile.new()
-		if prefs.load(TOUCH_PREFS) == OK:
+		if prefs.load(TOUCH_PREFS_PATH) == OK:
 			_touch_size = clampi(int(prefs.get_value("display", "size", 1)), 0, 2)
 
 	ui_sub_viewport = SubViewport.new()

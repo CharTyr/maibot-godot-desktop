@@ -656,8 +656,11 @@ func options():
 	btn("麦麦抓拍   "+("开" if r.data.auto_photo else "关"),op.bind("auto_photo"))
 	var count=r.data.birds.size()
 	for key in ["frame","stamp","print"]:
-		if count>=(3 if key=="print" else 1) and not r.data.rewards.has(key):
-			btn("领取"+{"frame":"相框图纸","stamp":"100 印记","print":"印花图纸"}[key],op.bind("reward",key),null,true)
+		if count>=(3 if key=="print" else 1):
+			var label={"frame":"相框图纸","stamp":"100 印记","print":"印花图纸"}[key]
+			var claimed=r.data.rewards.has(key)
+			var b=btn(("已领取 · " if claimed else "领取")+label,op.bind("reward",key),null,not claimed)
+			b.disabled=claimed
 
 func bird():
 	var b=A.BIRDS[aid]

@@ -4588,4 +4588,103 @@ func _check_15_round5_adversarial_regressions() -> void:
 		and String(c3_in_act.equipped_prop_id) == "",
 		"R9-P2-1 (4b) non-hero walk_in_room_for after standing read clears reading posture, book, and book_source!"
 	)
+	# --- Playtest 2027-01-01 regressions (B-01 photo journal, B-02 env parity, A-01 cabin leave_home, B-04 walk_state) ---
+	k.indoor_world.exit_home_for(k, cid3, false)
+	k.indoor_world.exit_home_for(k, "clover", false)
+	var gw_pt := k.resident_gateway
+	# B-01: Bird photo never credited as starter_uchi duo photo; 3rd-resident duo photo credits actual participants
+	k._on_camera_polaroid_captured({
+		"photo_kind": "bird",
+		"is_duo_shot": false,
+		"subjects": ["clover", cid3],
+		"bird_subject": {"uid": "b1", "member": 0, "kind": "wild", "action": "幼鸭列队"},
+		"birds": [{"uid": "b1", "member": 0, "kind": "wild", "action": "幼鸭列队"}],
+		"site": "outdoors",
+		"room": "",
+		"photo_file": "user://isles/photos/reg_bird.png",
+	})
+	var j_bird: Dictionary = (k.villagers.life.recent("clover", 4) as Array)[0] as Dictionary
+	check(
+		String(j_bird.get("kind", "")) == "photo"
+		and "野鸭" in String(j_bird.get("summary", ""))
+		and not ("双人拍立得合照" in String(j_bird.get("summary", "")))
+		and (j_bird.get("participants", []) as Array) == ["clover"]
+		and String((j_bird.get("details", {}) as Dictionary).get("photo_kind", "")) == "bird",
+		"Playtest B-01: Bird photo records bird-watching fact for clover only",
+		j_bird
+	)
+	k._on_camera_polaroid_captured({
+		"photo_kind": "duo",
+		"is_duo_shot": true,
+		"subjects": ["clover", cid3],
+		"site": "outdoors",
+		"room": "",
+		"photo_file": "user://isles/photos/reg_duo_c3.png",
+	})
+	var j_duo_c3: Dictionary = (k.villagers.life.recent("clover", 4) as Array)[0] as Dictionary
+	check(
+		String(j_duo_c3.get("kind", "")) == "photo"
+		and (j_duo_c3.get("participants", []) as Array) == ["clover", cid3]
+		and "双人拍立得合照" in String(j_duo_c3.get("summary", "")),
+		"Playtest B-01: Non-bird duo photo credits actual framed residents (clover + cid3, never starter_uchi)",
+		j_duo_c3
+	)
+	# B-02(B): Top-level environment, isle.environment, and isle.scene.weather stay consistent
+	var winter_dt := {"year": 2027, "month": 1, "day": 1, "hour": 15, "minute": 55, "second": 0}
+	k.clock.sim_now_utc_override = Time.get_unix_time_from_datetime_dict(winter_dt) - int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var obs_w: Dictionary = gw_pt._handle_observe("clover")
+	var env_top: Dictionary = obs_w.get("environment", {}) as Dictionary
+	var env_isle: Dictionary = (obs_w.get("isle", {}) as Dictionary).get("environment", {}) as Dictionary
+	var sc_isle: Dictionary = (obs_w.get("isle", {}) as Dictionary).get("scene", {}) as Dictionary
+	var exp_sc_w := "snow" if bool(env_isle.get("is_snowing", false)) else ("rain" if bool(env_isle.get("is_raining_liquid", false)) else String(env_isle.get("sky", "clear")))
+	check(
+		String(env_top.get("season", "")) == "winter"
+		and String(env_isle.get("season", "")) == "winter"
+		and bool(env_top.get("is_snowing", true)) == bool(env_isle.get("is_snowing", false))
+		and String(env_top.get("weather", "")) == String(env_isle.get("weather_id", ""))
+		and String(sc_isle.get("weather", "")) == exp_sc_w,
+		"Playtest B-02(B): Top-level environment, isle.environment & isle.scene.weather stay in lockstep on winter days",
+		{"top": env_top, "isle_env": env_isle, "scene_w": sc_isle.get("weather", "")}
+	)
+	# A-01: Partner in partner_cabin can exit cleanly via leave_home{}
+	k.autonomy.place_partner_in_cabin("starter_uchi", k.villagers, k.tile_map, k.world_props, k.clock.get_current_day_key(), 10, "main", false)
+	var lh_cab_pt: Dictionary = gw_pt._exec_leave_home("starter_uchi", {})
+	var lh_out_pt: Dictionary = gw_pt._exec_leave_home("starter_uchi", {})
+	check(
+		bool(lh_cab_pt.get("ok", false))
+		and String(lh_cab_pt.get("from_site", "")) == "partner_cabin"
+		and not k.autonomy.is_partner_in_cabin("starter_uchi")
+		and (not bool(lh_out_pt.get("ok", true))) and String(lh_out_pt.get("reason", "")) == "not_in_home",
+		"Playtest A-01: Partner in partner_cabin exits via leave_home{} and rejects when already outdoors",
+		{"cab": lh_cab_pt, "out": lh_out_pt}
+	)
+	# B-04: walk_state stays running while moving even across direct walk_to_world_point and stale outcomes
+	var pc_pt := k.get_player_cell()
+	var wd_pt := Vector2i(-1, -1)
+	for dx_p in range(-6, 7):
+		for dz_p in range(-6, 7):
+			if absi(dx_p) + absi(dz_p) < 4:
+				continue
+			var cand_p := pc_pt + Vector2i(dx_p, dz_p)
+			if k.tile_map.in_bounds(cand_p.x, cand_p.y) and k.tile_nav.is_walkable(cand_p.x, cand_p.y):
+				if bool(k.tile_nav.find_path_cells(pc_pt, cand_p).get("ok", false)):
+					wd_pt = cand_p
+					break
+		if wd_pt.x >= 0:
+			break
+	if wd_pt.x >= 0:
+		k._record_resident_outcome("clover", 1, "done", "prev")
+		var ok_w_pt := k.player_controller.walk_to_world_point(k.tile_map.cell_center_world(wd_pt.x, wd_pt.y), false, true, false, "agent")
+		var live_eid_pt := int(k.get_resident_runtime("clover").get("active_execution_id", 0))
+		k._record_resident_outcome("clover", maxi(1, live_eid_pt - 1), "done", "stale")
+		var obs_w_pt: Dictionary = gw_pt._handle_observe("clover")
+		var act_w_pt: Dictionary = gw_pt._handle_activity("clover")
+		check(
+			ok_w_pt
+			and bool((obs_w_pt.get("isle", {}) as Dictionary).get("moving", false))
+			and String((obs_w_pt.get("isle", {}) as Dictionary).get("walk_state", "")) == "running"
+			and String(act_w_pt.get("walk_state", "")) == "running",
+			"Playtest B-04: walk_state stays running while moving across direct walk & stale outcomes"
+		)
+		k.player_controller.cancel_resident_walk("clover", true, "pt_cleanup")
 	await _close_k()

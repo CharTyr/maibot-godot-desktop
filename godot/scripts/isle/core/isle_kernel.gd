@@ -5744,13 +5744,18 @@ func _on_resident_action_started(cid: String, execution_id: int) -> void:
 	var rt := _ensure_resident_runtime(cid)
 	rt["active_execution_id"] = execution_id
 	rt["execution_seq"] = maxi(int(rt.get("execution_seq", 0)), execution_id)
+	rt["walk_kind"] = "walk"
+	rt["walk_state"] = "running"
+	rt["walk_execution_id"] = execution_id
 
 
 func _record_resident_outcome(cid: String, execution_id: int, state: String, reason: String = "") -> void:
 	var rt := _ensure_resident_runtime(cid)
-	rt["walk_state"] = state
-	if execution_id > 0:
-		rt["walk_execution_id"] = execution_id
+	var live_eid := int(rt.get("active_execution_id", 0))
+	if live_eid <= 0 or live_eid == execution_id:
+		rt["walk_state"] = state
+		if execution_id > 0:
+			rt["walk_execution_id"] = execution_id
 	var outs: Array = rt.get("recent_outcomes", []) as Array
 	## R2-O: never record a repeated zero-ID outcome.
 	if execution_id > 0:
@@ -29587,8 +29592,11 @@ func _build_camera_capture_context() -> Dictionary:
 
 
 func _on_camera_polaroid_captured(photo_info: Dictionary) -> void:
-	if photo_info.get("trigger_source") in ["bird_click","bird_auto"]:
+	var trig_src := String(photo_info.get("trigger_source", "")).strip_edges()
+	if trig_src in ["bird_click", "bird_auto"]:
 		wildlife.saved(photo_info)
+		if companion_moment != null:
+			companion_moment.record_duo_photo_fact(self, photo_info)
 		return
 	if is_home_multiplayer():
 		home_visit.facts["合影"] = true
@@ -29605,8 +29613,9 @@ func _on_camera_polaroid_captured(photo_info: Dictionary) -> void:
 		return
 	if companion_moment == null:
 		return
-	companion_moment.record_duo_photo_fact(self, photo_info)
-	if bool(photo_info.get("is_duo_shot", false)):
+	var photo_rec: Dictionary = companion_moment.record_duo_photo_fact(self, photo_info)
+	var rec_parts: Array = photo_rec.get("participants", []) as Array
+	if String(photo_rec.get("photo_kind", "")) != "bird" and bool(photo_rec.get("is_duo_shot", false)) and rec_parts.has(IsleVillagersScript.MANAGER_ID):
 		var trig_p := photo_info.duplicate(true)
 		trig_p["record_photo_fact"] = false
 		trig_p["is_duo"] = true

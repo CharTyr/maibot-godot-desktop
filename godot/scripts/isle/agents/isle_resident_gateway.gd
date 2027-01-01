@@ -1287,7 +1287,10 @@ func _handle_activity(bound_cid: String) -> Dictionary:
 	## residents, so a Partner Agent can wait on / verify `done` / `cancelled` / `aborted`.
 	if isle_kernel != null and isle_kernel.has_method("get_resident_runtime"):
 		var rt_a: Dictionary = isle_kernel.call("get_resident_runtime", bound_cid) as Dictionary
-		result["walk_state"] = String(rt_a.get("walk_state", "idle"))
+		var ws_a := String(rt_a.get("walk_state", "idle"))
+		if isle_kernel.has_method("is_resident_moving") and bool(isle_kernel.call("is_resident_moving", bound_cid)) and int(rt_a.get("active_execution_id", 0)) > 0:
+			ws_a = "running"
+		result["walk_state"] = ws_a
 		result["walk_execution_id"] = int(rt_a.get("walk_execution_id", 0))
 		result["recent_outcomes"] = (rt_a.get("recent_outcomes", []) as Array).duplicate(true)
 		if int(result.get("execution_id", 0)) <= 0:
@@ -1298,6 +1301,30 @@ func _handle_activity(bound_cid: String) -> Dictionary:
 	if bound_cid == "clover" and not _is_cid_stay_behind(bound_cid) and isle_kernel != null and vil_act != null and bool(vil_act.get("manager_only")):
 		result["isle_activity"] = isle_kernel.hero_life.status()
 	return result
+
+
+func _build_resident_env_info(act: ValleyResidentActor) -> Dictionary:
+	var info := super._build_resident_env_info(act)
+	if isle_kernel == null:
+		return info
+	var sample: Dictionary = isle_kernel.call("get_live_weather_sample") as Dictionary if isle_kernel.has_method("get_live_weather_sample") else {}
+	if not sample.is_empty():
+		var s_id := String(sample.get("season", "")).strip_edges().to_lower()
+		if s_id.is_empty() and isle_kernel.get("clock") != null:
+			s_id = String(isle_kernel.clock.call("get_season_id"))
+		if not s_id.is_empty():
+			info["season"] = s_id
+		info["weather"] = String(sample.get("weather_id", "clear_pollen"))
+		info["sky"] = String(sample.get("sky", "clear"))
+		info["is_raining"] = bool(sample.get("is_raining_liquid", false))
+		info["is_snowing"] = bool(sample.get("is_snowing", false))
+		info["is_precipitating"] = bool(sample.get("is_precipitating_now", false))
+	var cid_env := String(act.char_id).strip_edges().to_lower() if (act != null and act.get("char_id") != null) else ""
+	if not cid_env.is_empty() and isle_kernel.has_method("_is_resident_indoors"):
+		var in_cid := bool(isle_kernel.call("_is_resident_indoors", cid_env))
+		info["indoor"] = in_cid
+		info["is_indoor"] = in_cid
+	return info
 
 
 func _handle_observe(bound_cid: String) -> Dictionary:
@@ -1442,7 +1469,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if playable_obs and vil.get("life") != null and vil.get("cabin") != null and isle_kernel.get("tile_map") != null:
 		isle_obs["cabin_pending"] = bool(vil.get("cabin_pending"))
 		isle_obs["tent_pending"] = bool(isle_kernel.onboarding.tent_pending) if isle_kernel.get("onboarding") != null else false
-		var scene_obs: Dictionary = AgentScene.snapshot(isle_kernel, cid, winfo_o, env_dt_o)
+		var scene_obs: Dictionary = AgentScene.snapshot(isle_kernel, cid, env_sample_o, env_dt_o)
 		var cm_o: Variant = _get_companion_moment(isle_kernel)
 		var pend_inv_o: Dictionary = {}
 		if cm_o != null and cm_o.has_method("get_pending_invite_for_agent"):
@@ -1666,8 +1693,33 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	isle_obs["walk_activity"] = walk_act_o
 	if isle_kernel.has_method("get_resident_runtime"):
 		var rt_o: Dictionary = isle_kernel.call("get_resident_runtime", cid) as Dictionary
-		isle_obs["walk_state"] = String(rt_o.get("walk_state", "idle"))
+		var ws_o := String(rt_o.get("walk_state", "idle"))
+		if bool(isle_obs["moving"]) and int(rt_o.get("active_execution_id", 0)) > 0:
+			ws_o = "running"
+		isle_obs["walk_state"] = ws_o
 		isle_obs["recent_outcomes"] = (rt_o.get("recent_outcomes", []) as Array).duplicate(true)
+	if base.get("environment") is Dictionary:
+		var top_env := (base["environment"] as Dictionary).duplicate(true)
+		var env_season := String(env_sample_o.get("season", "")).strip_edges().to_lower()
+		if env_season.is_empty() and clk != null:
+			env_season = String(clk.call("get_season_id"))
+		if not env_season.is_empty():
+			top_env["season"] = env_season
+		top_env["weather"] = String(env_sample_o.get("weather_id", "clear_pollen"))
+		top_env["sky"] = String(env_sample_o.get("sky", winfo_o.get("sky", "clear")))
+		top_env["is_raining"] = bool(env_sample_o.get("is_raining_liquid", false))
+		top_env["is_snowing"] = bool(env_sample_o.get("is_snowing", false))
+		top_env["is_precipitating"] = bool(env_sample_o.get("is_precipitating_now", false))
+		var cid_is_in := false
+		if cid_on_harbor:
+			cid_is_in = isle_kernel.has_method("is_in_harbor_cafe") and bool(isle_kernel.call("is_in_harbor_cafe"))
+		elif cid_visiting:
+			cid_is_in = isle_kernel.is_interior_active()
+		elif isle_kernel.has_method("_is_resident_indoors"):
+			cid_is_in = bool(isle_kernel.call("_is_resident_indoors", cid))
+		top_env["indoor"] = cid_is_in
+		top_env["is_indoor"] = cid_is_in
+		base["environment"] = top_env
 	if playable_obs:
 		if isle_kernel.get("homes") != null:
 			var own_hid_o := String(isle_kernel.get_resident_home_id(cid))
@@ -3768,6 +3820,49 @@ func _exec_leave_home(cid: String, _args: Dictionary) -> Dictionary:
 	if not k.indoor_world.is_indoors(cid):
 		if cid == "clover" and (not stay_behind) and k.is_clover_on_active_stage():
 			return k.exit_interior_for_clover() if k.has_method("exit_interior_for_clover") else k.exit_interior()
+		var on_tour_lh: bool = k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
+		if cid != "clover" and not on_tour_lh and k.autonomy != null:
+			if k.autonomy.is_partner_in_cabin(cid):
+				var out_act: Variant = k._outdoor_resident_actor(cid)
+				var tm_c: Variant = k._active_outdoor_map_for(cid)
+				var nav_c: Variant = k._active_outdoor_nav_for(cid)
+				var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, tm_c, nav_c, cid) as Vector2i if tm_c != null else Vector2i(-1, -1)
+				if out_act == null or tm_c == null or porch_c.x < 0:
+					return {"ok": false, "reason": "no_door"}
+				var porch_w: Vector3 = tm_c.cell_center_world(porch_c.x, porch_c.y) as Vector3
+				if k.is_interior_active() and k.interior_stage != null and k.interior_stage.has_method("remove_indoor_npc"):
+					k.interior_stage.remove_indoor_npc(cid)
+				k.autonomy.emerge_partner_from_cabin(cid, k.world_props, 45.0)
+				k._ensure_resident_runtime(cid)["location"] = "outdoors"
+				out_act.current_anchor_pos = porch_w
+				out_act.position = porch_w
+				out_act.visible = true
+				if k.player_controller != null:
+					k.player_controller.register_resident_mover(cid, out_act, true, false)
+					k._bind_mover_map_for(cid)
+				k._sync_view_target_and_hud(false)
+				k._last_partner_presence_sig = k._partner_presence_sig()
+				return {"ok": true, "char_id": cid, "site": "outdoors", "from_site": "partner_cabin", "cell": [porch_c.x, porch_c.y]}
+			if k.autonomy.has_method("is_partner_visiting_home") and bool(k.autonomy.call("is_partner_visiting_home", cid)):
+				var out_h: Variant = k._outdoor_resident_actor(cid)
+				var tm_h: Variant = k._active_outdoor_map_for(cid)
+				var door_c: Vector2i = k.resolve_home_door_cell(cid) as Vector2i
+				if out_h == null or tm_h == null or door_c.x < 0:
+					return {"ok": false, "reason": "no_door"}
+				var door_w: Vector3 = tm_h.cell_center_world(door_c.x, door_c.y) as Vector3
+				if k.is_interior_active() and k.interior_stage != null and k.interior_stage.has_method("remove_indoor_npc"):
+					k.interior_stage.remove_indoor_npc(cid)
+				k.autonomy.set_partner_visiting_home(cid, false, k.world_props)
+				k._ensure_resident_runtime(cid)["location"] = "outdoors"
+				out_h.current_anchor_pos = door_w
+				out_h.position = door_w
+				out_h.visible = true
+				if k.player_controller != null:
+					k.player_controller.register_resident_mover(cid, out_h, true, false)
+					k._bind_mover_map_for(cid)
+				k._sync_view_target_and_hud(false)
+				k._last_partner_presence_sig = k._partner_presence_sig()
+				return {"ok": true, "char_id": cid, "site": "outdoors", "from_site": "home:player", "cell": [door_c.x, door_c.y]}
 		return {"ok": false, "reason": "not_in_home"}
 	# Wake cleanly if leaving while resting/sleeping
 	var bd: Variant = vil_lh.life if cid == "clover" else k.get_resident_body(cid)

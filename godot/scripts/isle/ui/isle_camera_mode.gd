@@ -1160,12 +1160,15 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 		for rpv in (raw_rp as Array):
 			if rpv is Dictionary:
 				framed_remote_peers.append((rpv as Dictionary).duplicate(true))
-	var is_duo_shot: bool = bool(proj.get("is_duo_shot", false))
 	var cap_site: String = String(cap_ctx.get("site", "outdoor"))
 	var cap_room: String = String(cap_ctx.get("room", ""))
 	var cap_weather: String = String(cap_ctx.get("weather", "clear"))
 	var disp_snap := _get_camera_clock_snapshot()
 	var is_harbor_shot := bool(cap_ctx.get("is_harbor", false)) or bool(disp_snap.get("is_harbor", false))
+	var trig_src_pre := String(opts.get("trigger_source", "")).strip_edges()
+	var is_bird_photo := (trig_src_pre in ["bird_click", "bird_auto"]) or ((not bird.is_empty()) and (not is_harbor_shot) and (not group_photo_preset_active) and not bool(opts.get("use_group_cam", false)))
+	var is_duo_shot: bool = (not is_bird_photo) and bool(proj.get("is_duo_shot", false))
+	var photo_kind := "bird" if is_bird_photo else ("harbor_group" if (is_harbor_shot and not framed_remote_peers.is_empty()) else (("group" if framed_subjects.size() >= 3 else "duo") if is_duo_shot else "scenic"))
 	var is_nye_shot := bool(cap_ctx.get("is_harbor_nye", false)) or String(opts.get("event_tag", "")) == "nye_harbor_group_photo"
 	var event_tag := String(opts.get("event_tag", "")).strip_edges()
 	var caption_s := ""
@@ -1205,6 +1208,7 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 				var lighting_idx := int(LIGHT_PRESETS[_light_slot]["idx"])
 				var sidecar_meta := {
 					"schema": "mai_valley_photo_v2",
+					"photo_kind": photo_kind,
 					"birds":cap_ctx.get("birds",[]) if captured_native else [],
 					"bird_slot":cap_ctx.get("bird_slot",""),
 					"bird_uid":opts.get("bird_uid",""),
@@ -1225,6 +1229,13 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 					"room": cap_room,
 					"weather": cap_weather,
 				}
+				if not bird.is_empty():
+					sidecar_meta["bird_subject"] = {
+						"uid": String(bird.get("uid", "")),
+						"member": int(bird.get("member", 0)),
+						"kind": String(bird.get("kind", "")),
+						"action": String(bird.get("action", "")),
+					}
 				if is_harbor_shot or not framed_remote_peers.is_empty():
 					sidecar_meta["remote_peers"] = framed_remote_peers.duplicate(true)
 				if not event_tag.is_empty():

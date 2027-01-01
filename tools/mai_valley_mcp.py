@@ -6,6 +6,7 @@ from collections import deque
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -22,6 +23,7 @@ from mai_valley_resident_sdk import (
 
 LEASE_TTL_MS = 60000
 COMPANION_LEASE_TTL_MS = 15000
+DEFAULT_RPC_TIMEOUT_S = 12.0
 MAX_RETAINED_NOTIFICATIONS = 24
 RETAINED_NOTIFICATION_PREFIXES = ("tabletop_", "table_", "harbor_")
 RESIDENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
@@ -779,6 +781,45 @@ class _SingleSlot:
             return int(raw_port)
         return MaiValleyResidentClient.discover_local_port(19780)
 
+    def _resolve_timeout(self, default_s: float = DEFAULT_RPC_TIMEOUT_S) -> float:
+        raw = os.environ.get("MAIVALLEY_TIMEOUT", os.environ.get("MAIVALLEY_RPC_TIMEOUT", "")).strip()
+        if raw:
+            try:
+                val = float(raw)
+                if val == val and 1.0 <= val <= 120.0:
+                    return val
+            except ValueError:
+                pass
+        return default_s
+
+    def _transport_error(
+        self,
+        exc: BaseException,
+        *,
+        port: int | None = None,
+        timeout_s: float | None = None,
+        include_char_id: bool = True,
+        **extra,
+    ) -> dict:
+        fields: dict = dict(extra)
+        if include_char_id:
+            fields.setdefault("char_id", self.cid)
+        if port is not None:
+            fields["port"] = port
+        if isinstance(exc, (TimeoutError, socket.timeout)):
+            if timeout_s is not None:
+                fields["timeout_s"] = round(float(timeout_s), 2)
+            fields["hint"] = "游戏网关响应超时；慢设备或网页软件渲染可调大 MAIVALLEY_TIMEOUT（默认 12 秒）后重试。"
+            return error("gateway_timeout", **fields)
+        if isinstance(exc, ConnectionRefusedError):
+            fields["hint"] = "本地网关端口未监听；请确认游戏或 Web 中继已启动，并核对 MAIVALLEY_PORT。"
+            return error("connection_refused", **fields)
+        if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+            fields["hint"] = "与游戏网关的连接被断开；请确认游戏未关闭后重试。"
+            return error("connection_lost", **fields)
+        fields["detail"] = type(exc).__name__
+        return error("check_game_port_and_token_file", **fields)
+
     def _client_kind(self) -> str | None:
         return "maibot_companion" if self.companion_mode else None
 
@@ -816,12 +857,13 @@ class _SingleSlot:
         with self.lock:
             return (self._event_stream_id, self._event_cursor)
 
-    def _open_readonly_client(self, *, timeout: float = 6.0) -> tuple[MaiValleyResidentClient | None, dict | None, str]:
+    def _open_readonly_client(self, *, timeout: float | None = None) -> tuple[MaiValleyResidentClient | None, dict | None, str]:
         token = _resolve_token_for(self.cid, self.single_mode, self.companion_mode)
         if not token:
             return None, error("missing_token", char_id=self.cid), ""
         port = self._resolve_port()
-        client = MaiValleyResidentClient(port=port, timeout=timeout)
+        eff_timeout = self._resolve_timeout() if timeout is None else float(timeout)
+        client = MaiValleyResidentClient(port=port, timeout=eff_timeout)
         try:
             auth = client.authenticate(
                 token,
@@ -891,7 +933,7 @@ class _SingleSlot:
         if not token:
             return error("missing_token", char_id=self.cid)
         port = self._resolve_port()
-        client = MaiValleyResidentClient(port=port, timeout=6)
+        client = MaiValleyResidentClient(port=port, timeout=self._resolve_timeout())
         try:
             auth = client.authenticate(
                 token,
@@ -937,10 +979,13 @@ class _SingleSlot:
 
     def resident_context(self) -> dict:
         """Pure read-only resident context query (never acquires/disturbs any lease or blocks waits)."""
+        port = self._resolve_port()
+        timeout_s = self._resolve_timeout()
+        last_exc: BaseException | None = None
         for attempt in range(2):
             ro_client = None
             try:
-                ro_client, failure, _ = self._open_readonly_client(timeout=6.0)
+                ro_client, failure, _ = self._open_readonly_client(timeout=timeout_s)
                 if failure:
                     return failure
                 assert ro_client is not None
@@ -956,13 +1001,14 @@ class _SingleSlot:
             except MaiValleyResidentError as exc:
                 reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
                 return error(reason or "gateway_error", char_id=self.cid)
-            except (OSError, TimeoutError, ValueError, OverflowError):
+            except (OSError, TimeoutError, ValueError, OverflowError) as exc:
+                last_exc = exc
                 if attempt:
-                    return error("check_game_port_and_token_file", char_id=self.cid)
+                    return self._transport_error(exc, port=port, timeout_s=timeout_s)
             finally:
                 if ro_client is not None:
                     ro_client.close()
-        return error("check_game_port_and_token_file", char_id=self.cid)
+        return self._transport_error(last_exc or OSError("connect_failed"), port=port, timeout_s=timeout_s)
 
     def recall(self, args: dict) -> dict:
         """Pure read-only keyword search over this resident's `journal.personal` history (max 5)."""
@@ -971,10 +1017,13 @@ class _SingleSlot:
             return error("invalid_params")
         limit = args.get("limit", 5)
         kind = str(args.get("kind", "") or "").strip()
+        port = self._resolve_port()
+        timeout_s = self._resolve_timeout()
+        last_exc: BaseException | None = None
         for attempt in range(2):
             ro_client = None
             try:
-                ro_client, failure, _ = self._open_readonly_client(timeout=6.0)
+                ro_client, failure, _ = self._open_readonly_client(timeout=timeout_s)
                 if failure:
                     return failure
                 assert ro_client is not None
@@ -982,13 +1031,14 @@ class _SingleSlot:
             except MaiValleyResidentError as exc:
                 reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
                 return error(reason or "gateway_error", char_id=self.cid)
-            except (OSError, TimeoutError, ValueError, OverflowError):
+            except (OSError, TimeoutError, ValueError, OverflowError) as exc:
+                last_exc = exc
                 if attempt:
-                    return error("check_game_port_and_token_file", char_id=self.cid)
+                    return self._transport_error(exc, port=port, timeout_s=timeout_s)
             finally:
                 if ro_client is not None:
                     ro_client.close()
-        return error("check_game_port_and_token_file", char_id=self.cid)
+        return self._transport_error(last_exc or OSError("connect_failed"), port=port, timeout_s=timeout_s)
 
     def _take_control_companion(self) -> dict:
         """Companion-mode take_control: verifies action permission & refreshes context on a short
@@ -1043,9 +1093,9 @@ class _SingleSlot:
                 except MaiValleyResidentError as exc:
                     reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
                     return error(reason or "gateway_error", char_id=self.cid)
-                except (OSError, TimeoutError, ValueError, OverflowError):
+                except (OSError, TimeoutError, ValueError, OverflowError) as exc:
                     if attempt:
-                        return error("check_game_port_and_token_file", char_id=self.cid)
+                        return self._transport_error(exc, port=self._resolve_port(), timeout_s=self._resolve_timeout())
                 finally:
                     if self.client is not None:
                         if self.client.lease_id:
@@ -1121,10 +1171,10 @@ class _SingleSlot:
                     self.disconnect()
                     reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
                     return error(reason or "gateway_error", char_id=self.cid)
-                except (OSError, TimeoutError, ValueError, OverflowError):
+                except (OSError, TimeoutError, ValueError, OverflowError) as exc:
                     self.disconnect()
                     if attempt:
-                        return error("check_game_port_and_token_file", char_id=self.cid)
+                        return self._transport_error(exc, port=self._resolve_port(), timeout_s=self._resolve_timeout())
         return error("check_game_port_and_token_file", char_id=self.cid)
 
     def validate_wait_interaction_args(self, args: dict):
@@ -1157,16 +1207,16 @@ class _SingleSlot:
         try:
             for attempt in range(2):
                 try:
-                    ro_client, failure, token = self._open_readonly_client(timeout=4.0)
+                    ro_client, failure, token = self._open_readonly_client(timeout=self._resolve_timeout())
                     if failure:
                         failure["released_lease"] = released_lease
                         return failure
                     break
-                except (OSError, TimeoutError, ValueError, OverflowError):
+                except (OSError, TimeoutError, ValueError, OverflowError) as exc:
                     if attempt or cancel.is_set():
                         if cancel.is_set():
                             return error("cancelled", char_id=self.cid, released_lease=released_lease)
-                        return error("check_game_port_and_token_file", char_id=self.cid, released_lease=released_lease)
+                        return self._transport_error(exc, port=self._resolve_port(), timeout_s=self._resolve_timeout(), released_lease=released_lease)
             assert ro_client is not None
             res = ro_client.wait_interaction(
                 timeout_s=float(args.get("seconds", 30)),
@@ -1229,11 +1279,11 @@ class _SingleSlot:
                 except MaiValleyResidentError as exc:
                     reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
                     return error(reason or "gateway_error", request_id=request)
-                except (OSError, ValueError, OverflowError):
+                except (OSError, TimeoutError, ValueError, OverflowError) as exc:
                     if sent:
                         return error("outcome_unknown", request_id=request)
                     if attempt:
-                        return error("check_game_port_and_token_file")
+                        return self._transport_error(exc, port=self._resolve_port(), timeout_s=self._resolve_timeout(), include_char_id=False)
                 finally:
                     if self.client is not None:
                         if self.client.lease_id:
@@ -1427,12 +1477,12 @@ class _SingleSlot:
                     self.disconnect()
                     reason = exc.data.get("reason") if isinstance(exc.data, dict) else None
                     return error(reason or "gateway_error", request_id=request)
-                except (OSError, ValueError, OverflowError):
+                except (OSError, TimeoutError, ValueError, OverflowError) as exc:
                     self.disconnect()
                     if sent:
                         return error("outcome_unknown", request_id=request)
                     if attempt:
-                        return error("check_game_port_and_token_file")
+                        return self._transport_error(exc, port=self._resolve_port(), timeout_s=self._resolve_timeout(), include_char_id=False)
 
 
 class Resident:

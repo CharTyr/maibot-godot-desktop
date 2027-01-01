@@ -435,22 +435,91 @@ func _apply_keepsake_mark(k: Node, moment: Dictionary) -> Dictionary:
 
 
 func record_duo_photo_fact(k: Node, photo_info: Dictionary) -> Dictionary:
-	## Records an objective Polaroid photo fact in IsleDailyLife (participants STRICTLY subset of [HERO, MANAGER]).
+	## Records an objective Polaroid photo fact in IsleDailyLife with accurate photo_kind,
+	## subject, and actual framed participants (never mislabeling bird shots or crediting
+	## an absent resident such as starter_uchi when another resident was in frame).
 	if k == null or k.get("villagers") == null or k.villagers.get("life") == null:
 		return {"ok": false, "reason": "missing_life"}
-	var is_duo := bool(photo_info.get("is_duo_shot", photo_info.get("is_duo", false)))
-	var parts: Array = [HERO, MANAGER] if is_duo else [HERO]
+	var trig_src := String(photo_info.get("trigger_source", "")).strip_edges().to_lower()
+	var raw_kind := String(photo_info.get("photo_kind", "")).strip_edges().to_lower()
+	var bird_subj: Dictionary = (photo_info.get("bird_subject", {}) as Dictionary) if (photo_info.get("bird_subject") is Dictionary) else {}
+	var is_bird := (raw_kind == "bird") or (trig_src in ["bird_click", "bird_auto"])
+	if is_bird and bird_subj.is_empty():
+		var b_uid := String(photo_info.get("bird_uid", "")).strip_edges()
+		var b_mem := int(photo_info.get("bird_member", 0))
+		var raw_birds: Variant = photo_info.get("birds", [])
+		if raw_birds is Array:
+			for bv in (raw_birds as Array):
+				if bv is Dictionary:
+					var bd := bv as Dictionary
+					if b_uid.is_empty() or (String(bd.get("uid", "")) == b_uid and int(bd.get("member", 0)) == b_mem):
+						bird_subj = bd
+						break
+
 	var site_s := String(photo_info.get("site", "outdoors"))
-	var summary := "一起拍下了双人拍立得合照" if is_duo else "拍下了一张拍立得照片"
+	var parts: Array = [HERO]
+	var is_duo := false
+	var photo_kind := "bird" if is_bird else raw_kind
+	var summary := "拍下了一张拍立得照片"
 	var details := {
-		"is_duo_shot": is_duo,
+		"photo_kind": photo_kind,
+		"is_duo_shot": false,
 		"site": site_s,
 		"room": String(photo_info.get("room", "")),
 		"photo_file": String(photo_info.get("photo_file", "")),
 	}
+
+	if is_bird:
+		var b_kind := String(bird_subj.get("kind", "")).strip_edges()
+		var b_act := String(bird_subj.get("action", "")).strip_edges()
+		var b_name := "野鸟"
+		if not b_kind.is_empty():
+			var almanac_scr := preload("res://scripts/isle/pasture/almanac.gd")
+			if almanac_scr.BIRDS.has(b_kind):
+				b_name = String(almanac_scr.BIRDS[b_kind][0])
+			details["bird_kind"] = b_kind
+			details["bird_name"] = b_name
+		if not b_act.is_empty():
+			details["bird_action"] = b_act
+		summary = ("拍下了%s（%s）的观鸟照片" % [b_name, b_act]) if not b_act.is_empty() else ("拍下了%s的观鸟照片" % b_name)
+	else:
+		var has_subjects_key := photo_info.has("subjects") and (photo_info.get("subjects") is Array)
+		var framed_others: Array[String] = []
+		if has_subjects_key:
+			for sv in (photo_info.get("subjects", []) as Array):
+				var sid := String(sv).strip_edges().to_lower()
+				if sid.is_empty() or sid == HERO or framed_others.has(sid):
+					continue
+				if sid == MANAGER or (k.has_method("is_playable_resident") and bool(k.call("is_playable_resident", sid))):
+					framed_others.append(sid)
+		elif bool(photo_info.get("is_duo_shot", photo_info.get("is_duo", false))):
+			framed_others.append(MANAGER)
+
+		for oid in framed_others:
+			parts.append(oid)
+		is_duo = parts.size() >= 2
+		if photo_kind.is_empty():
+			photo_kind = "group" if parts.size() >= 3 else ("duo" if is_duo else "scenic")
+		details["photo_kind"] = photo_kind
+		details["is_duo_shot"] = is_duo
+		details["subjects"] = parts.duplicate()
+		if is_duo:
+			var other_names: Array[String] = []
+			for oid in framed_others:
+				var nm := ""
+				if k.has_method("get_resident_display_name"):
+					nm = String(k.call("get_resident_display_name", oid)).strip_edges()
+				if nm.is_empty():
+					nm = "搭档" if oid == MANAGER else oid
+				other_names.append(nm)
+			if parts.size() == 2:
+				summary = "与%s一起拍下了双人拍立得合照" % other_names[0]
+			else:
+				summary = "与%s一起拍下了多人拍立得合照" % "、".join(other_names)
+
 	var commit_fn := func() -> Dictionary:
 		k.villagers.life.record(k, "photo", summary, details, parts)
-		return {"ok": true, "is_duo_shot": is_duo, "participants": parts}
+		return {"ok": true, "photo_kind": photo_kind, "is_duo_shot": is_duo, "participants": parts}
 	if k.get("session") != null and k.session.has_method("commit_op"):
 		if bool(k.session.get("read_only")) or bool(k.session.get("commit_unknown_locked")) or bool(k.session.get("is_ephemeral_scene")):
 			return {"ok": false, "reason": "session_unavailable"}

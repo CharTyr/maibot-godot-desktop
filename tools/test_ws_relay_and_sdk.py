@@ -2113,6 +2113,38 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
             ],
         )
 
+    def test_mcp_distinguishes_timeout_and_refused_and_honors_timeout_env(self) -> None:
+        """B-03: MCP read-only/connect transport failures must distinguish gateway_timeout vs
+        connection_refused vs connection_lost instead of collapsing everything into
+        check_game_port_and_token_file, and must honor MAIVALLEY_TIMEOUT."""
+        slot = mcp._SingleSlot("clover", single_mode=True)
+        with mock.patch.dict(os.environ, {"MAIVALLEY_TIMEOUT": "25.5"}, clear=False):
+            self.assertAlmostEqual(slot._resolve_timeout(), 25.5)
+        with mock.patch.dict(os.environ, {"MAIVALLEY_TIMEOUT": "bad"}, clear=False):
+            self.assertAlmostEqual(slot._resolve_timeout(), mcp.DEFAULT_RPC_TIMEOUT_S)
+
+        with mock.patch.object(slot, "_open_readonly_client", side_effect=TimeoutError("rpc timed out")):
+            with mock.patch.object(slot, "_resolve_port", return_value=19780):
+                res_to = slot.resident_context()
+        self.assertFalse(res_to.get("ok"))
+        self.assertEqual(res_to.get("reason"), "gateway_timeout")
+        self.assertEqual(res_to.get("port"), 19780)
+        self.assertIn("MAIVALLEY_TIMEOUT", str(res_to.get("hint", "")))
+
+        with mock.patch.object(slot, "_open_readonly_client", side_effect=ConnectionRefusedError("refused")):
+            with mock.patch.object(slot, "_resolve_port", return_value=19781):
+                res_ref = slot.resident_context()
+        self.assertFalse(res_ref.get("ok"))
+        self.assertEqual(res_ref.get("reason"), "connection_refused")
+        self.assertEqual(res_ref.get("port"), 19781)
+
+        with mock.patch.object(slot, "_open_readonly_client", side_effect=ConnectionResetError("reset")):
+            with mock.patch.object(slot, "_resolve_port", return_value=19782):
+                res_rst = slot.resident_context()
+        self.assertFalse(res_rst.get("ok"))
+        self.assertEqual(res_rst.get("reason"), "connection_lost")
+        self.assertEqual(res_rst.get("port"), 19782)
+
 
 if __name__ == "__main__":
     unittest.main()

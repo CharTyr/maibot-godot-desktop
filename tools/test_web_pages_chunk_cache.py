@@ -184,6 +184,18 @@ function pack(parts, size = 5) {
         assert.equal(source.bodyUsed, unloadAfterInit);
         if (!unloadAfterInit) assert.equal(await source.text(), 'wasm');
     }
+    // Genuine network application/wasm Response passes through untouched (preserving response.url for V8 code cache).
+    const netWasm = new Response('wasm', {headers: {'content-type': 'application/wasm'}});
+    Object.defineProperty(netWasm, 'url', {value: 'https://example.com/chunks/index.wasm.00.abcdef123456.wasm'});
+    assert.equal(wasm(netWasm, {config: {unloadAfterInit: true}}), netWasm);
+    const wasmTracker = {};
+    assert.equal(await load(netWasm, 'index.wasm', 4, wasmTracker, true), netWasm);
+    assert.equal(wasmTracker['index.wasm'].done, true);
+    assert.equal(fallback, 0);
+    const clonedMulti = wasm(netWasm, {config: {unloadAfterInit: false}});
+    assert.notEqual(clonedMulti, netWasm);
+    assert.equal(await clonedMulti.text(), 'wasm');
+    assert.equal(await netWasm.text(), 'wasm');
     const key = 'index.pck', tracker = {};
     const buf = await load(pack([[1], [], [2,3], [4,5]]), key, 5, tracker);
     assert.deepEqual(tracker[key], {loaded: 5, done: true});
@@ -348,12 +360,13 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
             self.assertTrue((out / "work.txt").is_file())
 
     def test_01_v3_precompress_deterministic_single_part_and_headers(self) -> None:
-        """Default v3 build deterministically gzip-9 precompresses >20 MiB wasm/pck into single .gzp files."""
+        """Default v3 build deterministically gzip-9 precompresses >=24 MiB wasm and highly-compressible pck into single .gzp files."""
         with tempfile.TemporaryDirectory(prefix="mv_web_chunk_t1_") as td:
             root = Path(td)
             out_dir_a = root / "dist_v1_a"
             out_dir_b = root / "dist_v1_b"
-            wasm_bytes = _compressible_bytes(b"wasm-v1", 21 * 1024 * 1024 + 123)
+            # >=24 MiB wasm exercises the official-template gzip-9 .gzp fallback; compressible pck (>=20% savings) also uses .gzp.
+            wasm_bytes = _compressible_bytes(b"wasm-v1", 25 * 1024 * 1024 + 123)
             pck_bytes = _compressible_bytes(b"pck-v1", 20 * 1024 * 1024 + 456)
             _write_mock_export(out_dir_a, wasm_bytes, pck_bytes)
             _write_mock_export(out_dir_b, wasm_bytes, pck_bytes)
@@ -503,6 +516,38 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
                 "public, max-age=31536000, immutable",
             )
             self.assertIn("! Content-Type", headers_raw)
+
+    def test_01c_v3_direct_single_wasm_code_cache_and_low_gain_pck(self) -> None:
+        """Slim <24 MiB .wasm emits direct fingerprinted .wasm for V8 code cache; low-gain <24 MiB .pck skips DecompressionStream."""
+        with tempfile.TemporaryDirectory(prefix="mv_web_chunk_t1c_") as td:
+            out_dir = Path(td) / "dist_direct"
+            wasm_slim = _compressible_bytes(b"slim-wasm", 2 * 1024 * 1024 + 17)
+            pck_already_comp = _high_entropy_bytes(b"zstd-vorbis-pck", 2 * 1024 * 1024 + 31)
+            _write_mock_export(out_dir, wasm_slim, pck_already_comp)
+
+            manifest, (_, max_bytes, _) = bwp.finalize_web_dist(out_dir)
+            self.assertLess(max_bytes, bwp.HARD_MAX_FILE_BYTES)
+
+            w_entry = manifest["files"]["index.wasm"]
+            self.assertEqual(w_entry["encoding"], "identity")
+            self.assertEqual(w_entry["mime"], "application/wasm")
+            self.assertEqual(len(w_entry["parts"]), 1)
+            w_part = w_entry["parts"][0]
+            self.assertTrue(w_part["path"].endswith(".wasm"))
+            self.assertEqual((out_dir / w_part["path"]).read_bytes(), wasm_slim)
+
+            p_entry = manifest["files"]["index.pck"]
+            self.assertEqual(p_entry["encoding"], "identity")
+            self.assertEqual(p_entry["mime"], "application/octet-stream")
+            self.assertEqual(len(p_entry["parts"]), 1)
+            p_part = p_entry["parts"][0]
+            self.assertTrue(p_part["path"].endswith(".part"))
+            self.assertEqual((out_dir / p_part["path"]).read_bytes(), pck_already_comp)
+
+            rules = _parse_cf_headers((out_dir / "_headers").read_text(encoding="utf-8"))
+            self.assertIn("/chunks/*.wasm", rules)
+            self.assertEqual(rules["/chunks/*.wasm"]["Content-Type"], "application/wasm")
+            self.assertEqual(rules["/chunks/*.wasm"]["Cache-Control"], "public, max-age=31536000, immutable")
 
     def test_02_incremental_rollout_retains_prev_and_evicts_gen_minus_2(self) -> None:
         """Build 1 -> Build 2 (pck-only change) -> Build 3 verifies WASM reuse, prev retention & gen-2 eviction for both gzip and identity modes."""

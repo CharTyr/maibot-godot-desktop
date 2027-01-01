@@ -61,9 +61,11 @@ PRECOMPRESS_THRESHOLD_BYTES = 1 * 1024 * 1024  # 1 MiB
 PRECOMPRESS_EXTENSIONS = (".wasm", ".pck")
 GZIP_CHUNK_EXT = "gzp"
 RAW_CHUNK_EXT = "part"
+WASM_CHUNK_EXT = "wasm"
 SPLIT_THRESHOLD_BYTES = 20 * 1024 * 1024  # 20 MiB
 CHUNK_SIZE_BYTES = 18 * 1024 * 1024  # 18 MiB
 HARD_MAX_FILE_BYTES = 24 * 1024 * 1024  # 24 MiB (< 25 MiB Cloudflare Pages limit)
+PCK_MIN_GZIP_SAVINGS_RATIO = 0.20  # Skip JS DecompressionStream when gzip-9 saves < 20% on a < 24 MiB .pck
 CHUNKS_DIR_NAME = "chunks"
 CHUNK_HASH_PREFIX_LEN = 12
 DEFAULT_MAX_RETAINED_CHUNKS = 64
@@ -764,16 +766,41 @@ def _prepare_isolated_export_env(tpl_dir: Path, tpl_ver: str, iso_root: Path) ->
 
 def _patch_boot_buffers(src: str) -> str:
     """Adapt the Godot 4.7 Web preloader. Leave unfamiliar templates intact."""
-    # With unloadAfterInit the second branch of Response.clone() is never read.
-    # Keep Godot's MIME override and its reusable response for multi-init clients.
-    wasm = "const cloned = new Response(response.clone().body,"
+    # Preserve genuine network `application/wasm` Responses untouched so V8 can
+    # hit its WASM Native Code Cache when `unloadAfterInit` is enabled. Fall back
+    # to the MIME-override wrapper for synthetic Responses or multi-init clients.
+    wasm = "const cloned = new Response(response.clone().body, { 'headers': [['content-type', 'application/wasm']] });"
+    wasm_alt = "const cloned = new Response(response.clone().body,"
     if src.count(wasm) == 1:
-        src = src.replace(wasm, "const cloned = new Response((me.config.unloadAfterInit ? response : response.clone()).body,")
+        src = src.replace(
+            wasm,
+            "const cloned = (me.config.unloadAfterInit && response.url && "
+            "(response.headers.get('content-type') || '').toLowerCase().includes('application/wasm')) "
+            "? response : new Response((me.config.unloadAfterInit ? response : response.clone()).body, "
+            "{ 'headers': [['content-type', 'application/wasm']] });",
+            1,
+        )
+    elif src.count(wasm_alt) == 1:
+        src = src.replace(
+            wasm_alt,
+            "const cloned = (me.config.unloadAfterInit && response.url && "
+            "(response.headers.get('content-type') || '').toLowerCase().includes('application/wasm')) "
+            "? response : new Response((me.config.unloadAfterInit ? response : response.clone()).body,",
+            1,
+        )
 
     # Stream into one pack-sized allocation. Use the export's size only when the
     # response agrees (old cached HTML, HTTP compression and custom exports can differ).
+    # For genuine network `.wasm` responses (`raw === true`), skip getTrackedResponse's
+    # synthetic ReadableStream wrapper so WebAssembly.instantiateStreaming sees response.url.
     tracked = "const tr = getTrackedResponse(response, tracker[file]);"
-    read_pack = """if (!raw && file === 'index.pck' && response.body &&
+    read_pack = """if (raw && file.endsWith('.wasm') && response.url &&
+                    (response.headers.get('content-type') || '').toLowerCase().includes('application/wasm')) {
+                tracker[file].loaded = tracker[file].total;
+                tracker[file].done = true;
+                return Promise.resolve(response);
+            }
+            if (!raw && file === 'index.pck' && response.body &&
                     Number.isSafeInteger(fileSize) && fileSize > 0 &&
                     Number(response.headers.get('content-length')) === fileSize) {
                 return (async function (status) {
@@ -1109,11 +1136,82 @@ def _chunk_oversized_files(
             continue
 
         if should_precompress:
+            direct_single_limit = (
+                max_file_bytes
+                if (chunk_size_bytes == CHUNK_SIZE_BYTES and max_file_bytes == HARD_MAX_FILE_BYTES)
+                else chunk_size_bytes
+            )
+            # Slim `.wasm` (< 24 MiB) is served as a single fingerprinted `.wasm` with
+            # `Content-Type: application/wasm` so Cloudflare Pages applies transparent
+            # Brotli/gzip on the wire and Chromium V8 enables WASM Native Code Caching.
+            if fp.name.lower().endswith(".wasm") and size < direct_single_limit:
+                raw_sha256 = _file_sha256(fp)
+                part_rel = _fingerprinted_chunk_rel_path(rel, 0, raw_sha256, ext=WASM_CHUNK_EXT)
+                part_path = out_root / part_rel
+                part_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(fp), str(part_path))
+                current_active_paths.add(part_rel)
+                manifest_files[rel] = {
+                    "encoding": "identity",
+                    "mime": _mime_for_file(fp.name),
+                    "size": size,
+                    "totalBytes": size,
+                    "compressedBytes": size,
+                    "sha256": raw_sha256,
+                    "parts": [
+                        {
+                            "path": part_rel,
+                            "size": size,
+                            "sha256": raw_sha256,
+                        }
+                    ],
+                }
+                print(
+                    f"  [Chunk] Direct fingerprinted {rel} ({size / 1048576:.2f} MiB < "
+                    f"{direct_single_limit / 1048576:.0f} MiB) -> {part_rel} (V8 code-cache eligible)"
+                )
+                continue
+
             tmp_fd, tmp_gz_name = tempfile.mkstemp(prefix="mv_gzp_", suffix=".tmp", dir=str(out_root))
             os.close(tmp_fd)
             tmp_gz_path = Path(tmp_gz_name)
             try:
                 raw_size, raw_sha256, compressed_size = _gzip_compress_file_deterministic(fp, tmp_gz_path)
+                savings_ratio = ((raw_size - compressed_size) / raw_size) if raw_size > 0 else 0.0
+                # Already-compressed `.pck` (< 24 MiB, gzip-9 saves < 20%) skips client-side
+                # JS DecompressionStream to avoid ~35 MiB of stream buffers and warm CPU overhead.
+                if (
+                    fp.name.lower().endswith(".pck")
+                    and raw_size < direct_single_limit
+                    and savings_ratio < PCK_MIN_GZIP_SAVINGS_RATIO
+                ):
+                    part_rel = _fingerprinted_chunk_rel_path(rel, 0, raw_sha256, ext=RAW_CHUNK_EXT)
+                    part_path = out_root / part_rel
+                    part_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(fp), str(part_path))
+                    current_active_paths.add(part_rel)
+                    manifest_files[rel] = {
+                        "encoding": "identity",
+                        "mime": _mime_for_file(fp.name),
+                        "size": raw_size,
+                        "totalBytes": raw_size,
+                        "compressedBytes": raw_size,
+                        "sha256": raw_sha256,
+                        "parts": [
+                            {
+                                "path": part_rel,
+                                "size": raw_size,
+                                "sha256": raw_sha256,
+                            }
+                        ],
+                    }
+                    print(
+                        f"  [Chunk] Direct fingerprinted {rel} ({raw_size / 1048576:.2f} MiB, "
+                        f"gzip-9 only saved {savings_ratio * 100:.1f}% < {PCK_MIN_GZIP_SAVINGS_RATIO * 100:.0f}%) "
+                        f"-> {part_rel} (skips DecompressionStream)"
+                    )
+                    continue
+
                 parts: List[Dict[str, Any]] = []
                 part_idx = 0
                 with tmp_gz_path.open("rb") as gz_in:
@@ -1373,6 +1471,12 @@ def _write_cloudflare_headers(
 /chunks/*.gzp
   ! Content-Type
   Content-Type: application/octet-stream
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
+/chunks/*.wasm
+  ! Content-Type
+  Content-Type: application/wasm
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 {extra_wasm_part_rule}

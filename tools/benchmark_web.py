@@ -14,6 +14,7 @@ Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentati
 import argparse
 from base64 import b64decode
 from functools import partial
+import gzip
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
@@ -32,6 +33,34 @@ VIEWPORT = {"width": 1320, "height": 828}
 
 
 class ReleaseHandler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm"}
+    _wasm_gzip_cache = {}
+
+    def do_GET(self):
+        # Mirror Cloudflare Pages automatic wire compression for `application/wasm`
+        # while keeping `.part`/`.pck` (`application/octet-stream`) strictly raw.
+        raw_path = self.path.split("?", 1)[0]
+        if raw_path.endswith(".wasm") and "gzip" in self.headers.get("Accept-Encoding", ""):
+            fs_path = Path(self.translate_path(self.path))
+            if fs_path.is_file():
+                st = fs_path.stat()
+                key = (str(fs_path), st.st_mtime_ns, st.st_size)
+                payload = self._wasm_gzip_cache.get(key)
+                if payload is None:
+                    payload = gzip.compress(fs_path.read_bytes(), compresslevel=6, mtime=0)
+                    self._wasm_gzip_cache[key] = payload
+                cache = "public, max-age=31536000, immutable" if raw_path.startswith("/chunks/") else "no-cache"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/wasm")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", cache)
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+        super().do_GET()
+
     def end_headers(self):
         cache = "public, max-age=31536000, immutable" if self.path.startswith("/chunks/") else "no-cache"
         self.send_header("Cache-Control", cache)

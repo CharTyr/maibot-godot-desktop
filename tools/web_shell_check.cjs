@@ -156,6 +156,21 @@ async function check() {
     assert.ok(!missing.calls.includes('index.pck'));
     const valid = await boot();
     assert.deepEqual(valid.calls, ['chunks-manifest.json', 'start', entry.parts[0].path]);
+    // Single-part identity .wasm returns the exact native fetch Response untouched (preserving response.url for V8 code cache).
+    const wasmPart = new Response('wasm', {headers: {'content-type': 'application/wasm'}});
+    Object.defineProperty(wasmPart, 'url', {value: 'https://example.com/chunks/index.wasm.00.abcdef123456.wasm'});
+    const wasmEntry = {encoding: 'identity', mime: 'application/wasm', size: 4, compressedBytes: 4,
+        parts: [{path: 'chunks/index.wasm.00.abcdef123456.wasm', size: 4}]};
+    let fetchedWasmResp = null;
+    const directWasm = await boot({
+        config: {requiredChunkFiles: ['index.wasm']},
+        files: {version: 3, files: {'index.wasm': wasmEntry}},
+        part: wasmPart,
+        async start(win) { fetchedWasmResp = await win.fetch('index.wasm'); },
+    });
+    assert.equal(fetchedWasmResp, wasmPart);
+    assert.equal(fetchedWasmResp.url, 'https://example.com/chunks/index.wasm.00.abcdef123456.wasm');
+    assert.deepEqual(directWasm.calls, ['chunks-manifest.json', 'start', wasmEntry.parts[0].path]);
     const plain = await boot({config: {requiredChunkFiles: []}});
     assert.deepEqual(plain.calls, ['start', 'index.pck']);
 

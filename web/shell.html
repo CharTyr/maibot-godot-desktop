@@ -1822,7 +1822,10 @@
 			if (Object.keys(files).length !== new Set(required).size) {
 				throw new Error('分片列表与构建配置不一致');
 			}
-			if (parsed.totalCompressedBytes > 0) {
+			const allDirectSingle = Object.keys(files).every(function (k) {
+				return files[k].encoding === 'identity' && files[k].parts.length === 1;
+			});
+			if (!allDirectSingle && parsed.totalCompressedBytes > 0) {
 				wireProgressActive = true;
 				wireTotalBytes = parsed.totalCompressedBytes;
 				updateProgress(0, wireTotalBytes, '正在下载海湾与家园…');
@@ -1837,8 +1840,59 @@
 				if (method === 'GET') {
 					const relKey = resolveRelativeAssetKey(input);
 					if (relKey && Object.prototype.hasOwnProperty.call(files, relKey)) {
+						const entrySpec = files[relKey];
+						if (entrySpec && entrySpec.encoding === 'identity' && entrySpec.parts.length === 1) {
+							const partSpec = entrySpec.parts[0];
+							const partUrl = new URL(partSpec.path, pageBaseUrl).toString();
+							const isReq = (typeof Request !== 'undefined') && (input instanceof Request);
+							const directInit = {};
+							if (isReq) {
+								if (input.credentials) directInit.credentials = input.credentials;
+								if (input.signal) directInit.signal = input.signal;
+								if (input.cache) directInit.cache = input.cache;
+								if (input.mode && input.mode !== 'navigate') directInit.mode = input.mode;
+								if (input.redirect) directInit.redirect = input.redirect;
+								if (input.referrerPolicy) directInit.referrerPolicy = input.referrerPolicy;
+								if (input.headers) {
+									const hdrs = new Headers(input.headers);
+									hdrs.delete('range');
+									directInit.headers = hdrs;
+								}
+							}
+							if (init) {
+								if (init.credentials !== undefined) directInit.credentials = init.credentials;
+								if (init.signal !== undefined) directInit.signal = init.signal;
+								if (init.cache !== undefined) directInit.cache = init.cache;
+								if (init.mode !== undefined) directInit.mode = init.mode;
+								if (init.redirect !== undefined) directInit.redirect = init.redirect;
+								if (init.referrerPolicy !== undefined) directInit.referrerPolicy = init.referrerPolicy;
+								if (init.headers !== undefined) {
+									const hdrs = new Headers(init.headers);
+									hdrs.delete('range');
+									directInit.headers = hdrs;
+								}
+							}
+							return Promise.resolve().then(function () {
+								return nativeFetch(partUrl, directInit);
+							}).then(function (resp) {
+								if (!resp.ok) {
+									const err = (resp.status === 404 || resp.status === 410)
+										? new Error('资源版本已更新或分片已过期（' + partSpec.path + '，HTTP ' + resp.status + '），请点击「重新加载」刷新页面以获取最新版本。')
+										: new Error('资源分片加载失败（' + partSpec.path + '，HTTP ' + resp.status + '），请检查网络后点击「重新加载」重试。');
+									showError(err);
+									throw err;
+								}
+								if (wireProgressActive) {
+									reportWireProgress(relKey, entrySpec.expectedBytes);
+								}
+								return resp;
+							}, function (err) {
+								showError(err);
+								throw err;
+							});
+						}
 						return Promise.resolve().then(function () {
-							return createChunkedResponse(relKey, files[relKey], init, input, {
+							return createChunkedResponse(relKey, entrySpec, init, input, {
 								fetchFn: nativeFetch,
 								baseUrl: pageBaseUrl,
 								onChunkError: showError,

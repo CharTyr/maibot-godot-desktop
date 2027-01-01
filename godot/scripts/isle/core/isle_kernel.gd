@@ -22972,6 +22972,9 @@ func get_harbor_status_snapshot() -> Dictionary:
 	return {
 		"active": is_multiplayer_active(),
 		"connected": harbor_net != null and harbor_net.is_connected_online(),
+		"net_state": harbor_net.net_state if harbor_net != null else "offline",
+		"offline_reason": harbor_net.offline_reason if harbor_net != null else "",
+		"base_url_configured": harbor_net != null and not String(harbor_net.active_base_url).is_empty(),
 		"mode": harbor_net.current_mode if harbor_net != null else "auto",
 		"room_id": harbor_net.current_room_id if harbor_net != null else "",
 		"display_label": harbor_net.display_label if harbor_net != null else "单人漫步",

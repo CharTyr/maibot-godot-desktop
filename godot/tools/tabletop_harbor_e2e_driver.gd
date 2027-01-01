@@ -306,6 +306,11 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 		return {
 			"ok": conn_ok,
 			"fp_id": String(k.harbor_identity.fp_id),
+			"net_state": String(k.harbor_net.net_state),
+			"offline_reason": String(k.harbor_net.offline_reason),
+			"base_url": String(k.harbor_net.active_base_url),
+			"uploaded_blobs": int(k.harbor_net._uploaded_hashes.size()),
+			"server_errors": _server_errors_log.duplicate(true),
 			"room_id": String(k.harbor_net.current_room_id),
 			"display_label": String(k.harbor_net.display_label),
 			"zone": String(k.harbor_net.last_sent_zone),

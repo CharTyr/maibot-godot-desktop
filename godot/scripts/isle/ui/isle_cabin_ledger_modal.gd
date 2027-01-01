@@ -908,7 +908,7 @@ func _draw() -> void:
 
 	# Tab 2: Catalog (订购目录)
 	if catalog_entries.is_empty():
-		M.draw_empty_state(self, _body_rect, "package", "还没有购买过商品", "")
+		M.draw_empty_state(self, _body_rect, "package", "还没有购买过商品", "现货陈列在左右侧厅，买过的物品会收录于此")
 		M.draw_icon_keycap(self, _cta_rect, "", "暂无目录", "locked", false, false)
 		return
 

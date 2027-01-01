@@ -68,7 +68,9 @@ const MAX_BLOB_BYTES: int = 24576
 const MAX_BLUEPRINT_BLOB_BYTES: int = 8192
 const MAX_JSON_API_BYTES: int = 65536
 const MAX_BLOB_LRU: int = 128
-const HTTP_TIMEOUT_SEC: float = 8.0
+const HTTP_TIMEOUT_SEC: float = 15.0
+const WS_CONNECT_TIMEOUT_MS: int = 15000
+const WS_HANDSHAKE_TIMEOUT_MS: int = 16000
 const WS_BUFFER_BYTES: int = 1048576
 const MAX_CONCURRENT_BLOB_PUTS := 4
 const MISSING_PAGE_SIZE := 60 # POST body < 4096 bytes
@@ -1383,7 +1385,7 @@ func _start_match_request(epoch: int, mode: String, channel_id: int, passcode: S
 		if epoch != _session_epoch:
 			return
 		if result != HTTPRequest.RESULT_SUCCESS:
-			_enter_offline("server_unreachable")
+			_enter_offline("server_unreachable_net_%d" % result)
 			return
 		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 		if response_code != 200 or not (parsed is Dictionary) or not bool((parsed as Dictionary).get("ok", false)):
@@ -1454,7 +1456,11 @@ func _close_socket_immediately(send_code: bool = true) -> void:
 
 
 func _enter_offline(reason: String) -> void:
+	var prev_base := active_base_url
+	var prev_room := current_room_id
 	offline_reason = reason
+	if not reason.is_empty() and reason != "no_server_configured":
+		push_warning("IsleHarborNetClient: fallback to offline reason=%s base=%s room=%s" % [reason, prev_base, prev_room])
 	_grace_deadline_ms = 0
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
@@ -1521,7 +1527,7 @@ func _process(delta: float) -> void:
 	_ws.poll()
 	var st := _ws.get_ready_state()
 	if st == WebSocketPeer.STATE_CONNECTING:
-		if Time.get_ticks_msec() - _connect_started_ms > 9000:
+		if Time.get_ticks_msec() - _connect_started_ms > WS_CONNECT_TIMEOUT_MS:
 			_handle_unexpected_disconnect("connect_timeout")
 		return
 	if st == WebSocketPeer.STATE_OPEN:
@@ -1533,7 +1539,7 @@ func _process(delta: float) -> void:
 			if _ping_acc >= PING_INTERVAL_SEC:
 				_ping_acc = 0.0
 				_send_raw_text(PING_REQUEST_FRAME)
-		elif net_state == STATE_HANDSHAKING and Time.get_ticks_msec() - _connect_started_ms > 11000:
+		elif net_state == STATE_HANDSHAKING and Time.get_ticks_msec() - _connect_started_ms > WS_HANDSHAKE_TIMEOUT_MS:
 			_handle_unexpected_disconnect("handshake_timeout")
 		return
 	if st == WebSocketPeer.STATE_CLOSING:

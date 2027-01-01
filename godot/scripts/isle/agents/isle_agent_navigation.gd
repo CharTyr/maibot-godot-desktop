@@ -481,7 +481,16 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: Stri
 					if space != null and not ValleyPhysicsContract._is_capsule_free_at(space, k.tile_map.cell_center_world(cand.x, cand.y), 0.42, 1.76):
 						continue
 					var ring := maxi(absi(dx), absi(dz))
-					var ring_pen := 0.0 if (absi(dx) + absi(dz) == 1) else (3.0 if ring == 1 else 6.0)
+					# Prefer E/W side-by-side cells so the -28.5° oblique camera avoids N/S body occlusion.
+					var ring_pen := 0.0
+					if absi(dx) == 1 and dz == 0:
+						ring_pen = 0.0
+					elif ring == 1 and absi(dx) == 1:
+						ring_pen = 1.5
+					elif dx == 0 and absi(dz) == 1:
+						ring_pen = 4.5
+					else:
+						ring_pen = 6.0 if absi(dx) >= 1 else 8.5
 					manager_cands.append({"cell": cand, "bias": ring_pen})
 			var multi_res: Dictionary = k.tile_nav.find_path_to_any_cell(here, manager_cands)
 			if bool(multi_res.get("ok", false)):

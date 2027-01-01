@@ -83,6 +83,8 @@ var _ctx_btn: MBtn
 var _nearby_btns: Array[MBtn] = []
 var _nearby_entries: Array[Dictionary] = []
 var _nearby_sig: String = ""
+var _nearby_primary_key: String = ""
+var _nearby_slot0_guard_until_ms: int = 0
 var _last_minimap_drawn: bool = false
 const MAX_NEARBY_BTNS: int = 6
 var _decor_btn: MBtn
@@ -655,6 +657,8 @@ func _ready() -> void:
 		nb.visible = false
 		var idx_cap := ni
 		nb.pressed.connect(func() -> void:
+			if idx_cap == 0 and Time.get_ticks_msec() < _nearby_slot0_guard_until_ms:
+				return
 			if idx_cap < _nearby_entries.size():
 				var btn_ref := _nearby_btns[idx_cap]
 				nearby_entry_pressed.emit(idx_cap, Vector2(btn_ref.position.x, btn_ref.position.y + 4.0))
@@ -1125,8 +1129,15 @@ func set_nearby_entries(entries: Array[Dictionary]) -> void:
 		])
 	var next_sig := ";".join(sig_parts)
 	var next_primary := String(filtered[0].get("label", "")) if not filtered.is_empty() else ""
+	var next_primary_key := String(filtered[0].get("key", "")) if not filtered.is_empty() else ""
 	if next_sig == _nearby_sig and context_prompt_label == next_primary:
 		return
+	# Prevent accidental misclick when a time-sensitive fishing reel prompt disappears and another action takes slot 0.
+	if _nearby_primary_key == "reel_fish" and not next_primary_key.is_empty() and next_primary_key != "reel_fish":
+		_nearby_slot0_guard_until_ms = Time.get_ticks_msec() + 500
+	elif next_primary_key == "reel_fish" or next_primary_key.is_empty():
+		_nearby_slot0_guard_until_ms = 0
+	_nearby_primary_key = next_primary_key
 	_nearby_sig = next_sig
 	_nearby_entries = filtered
 	context_prompt_label = next_primary

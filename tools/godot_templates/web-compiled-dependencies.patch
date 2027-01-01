@@ -1211,7 +1211,7 @@ index 496bf89..a5e27ac 100644
  #endif
  }
 diff --git a/drivers/gles3/storage/render_scene_buffers_gles3.cpp b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
-index 296206a..4a9cba1 100644
+index 296206ae..397eefe9 100644
 --- a/drivers/gles3/storage/render_scene_buffers_gles3.cpp
 +++ b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
 @@ -461,6 +461,10 @@ void RenderSceneBuffersGLES3::_clear_intermediate_buffers() {
@@ -1225,3 +1225,226 @@ index 296206a..4a9cba1 100644
  	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
  
  	// Setup our back buffer
+@@ -643,6 +647,7 @@ GLuint RenderSceneBuffersGLES3::get_render_fbo() {
+ 	_check_render_buffers();
+ 
+ 	if (msaa3d.check_fbo_cache) {
++		texture_storage->render_target_ensure_depth(render_target);
+ 		GLuint color = texture_storage->render_target_get_color(render_target);
+ 		GLuint depth = texture_storage->render_target_get_depth(render_target);
+ 
+@@ -658,6 +663,7 @@ GLuint RenderSceneBuffersGLES3::get_render_fbo() {
+ 		// We have an internal buffer, render to our internal buffer!
+ 		return internal3d.fbo;
+ 	} else {
++		texture_storage->render_target_ensure_depth(render_target);
+ 		rt_fbo = texture_storage->render_target_get_fbo(render_target);
+ 	}
+ 
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+index 3b570522..83884717 100644
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -2231,7 +2231,7 @@ void RasterizerCanvasGLES3::canvas_begin(RID p_to_render_target, bool p_to_backb
+ 		const Color &col = render_target->clear_color;
+ 		glClearColor(col.r, col.g, col.b, render_target->is_transparent ? col.a : 1.0f);
+ 
+-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
++		glClear(GL_COLOR_BUFFER_BIT | (render_target->depth != 0 ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : 0));
+ 		render_target->clear_requested = false;
+ 	}
+ 
+diff --git a/drivers/gles3/rasterizer_scene_gles3.cpp b/drivers/gles3/rasterizer_scene_gles3.cpp
+index bf410127..4ed46e14 100644
+--- a/drivers/gles3/rasterizer_scene_gles3.cpp
++++ b/drivers/gles3/rasterizer_scene_gles3.cpp
+@@ -3028,6 +3028,9 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 	if (view_count == 1) {
+ 		// Resolve if needed.
+ 		if (fbo_msaa_3d != 0 && msaa3d_needs_resolve) {
++			if (fbo_int == 0) {
++				texture_storage->render_target_ensure_depth(render_target);
++			}
+ 			// We can use blit to copy things over
+ 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_msaa_3d);
+ 
+@@ -3070,6 +3073,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 					srgb_white, 0, false, bcs_spec_constants, p_render_data->render_buffers->scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
+ 
+ 			// Copy depth buffer
++			texture_storage->render_target_ensure_depth(render_target);
+ 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_int);
+ 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo_rt);
+ 			glBlitFramebuffer(0, 0, internal_size.x, internal_size.y, 0, 0, target_size.x, target_size.y, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+@@ -3093,6 +3097,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 				write_depth = rb->get_internal_depth();
+ 			} else {
+ 				write_color = texture_storage->render_target_get_color(render_target);
++				texture_storage->render_target_ensure_depth(render_target);
+ 				write_depth = texture_storage->render_target_get_depth(render_target);
+ 			}
+ 
+@@ -3145,6 +3150,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 			}
+ 
+ 			// Copy depth
++			texture_storage->render_target_ensure_depth(render_target);
+ 			GLuint write_depth = texture_storage->render_target_get_depth(render_target);
+ 
+ 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
+diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
+index 83f8e898..c98b21a2 100644
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -2621,40 +2621,50 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
+ 		}
+ 
+ 		// depth
+-		if (rt->overridden.depth.is_valid()) {
+-			texture = get_texture(rt->overridden.depth);
+-			ERR_FAIL_NULL(texture);
+-
+-			rt->depth = texture->tex_id;
+-			rt->depth_has_stencil = rt->overridden.depth_has_stencil;
+-		} else {
+-			glGenTextures(1, &rt->depth);
+-			glBindTexture(texture_target, rt->depth);
++		bool attach_depth_now = true;
++#ifdef WEB_ENABLED
++		if (!rt->overridden.is_overridden && rt->overridden.depth.is_null()) {
++			rt->depth = 0;
++			rt->depth_has_stencil = false;
++			attach_depth_now = false;
++		}
++#endif
++		if (attach_depth_now) {
++			if (rt->overridden.depth.is_valid()) {
++				texture = get_texture(rt->overridden.depth);
++				ERR_FAIL_NULL(texture);
+ 
+-			if (use_multiview) {
+-				glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				rt->depth = texture->tex_id;
++				rt->depth_has_stencil = rt->overridden.depth_has_stencil;
+ 			} else {
+-				glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+-			}
++				glGenTextures(1, &rt->depth);
++				glBindTexture(texture_target, rt->depth);
++
++				if (use_multiview) {
++					glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				} else {
++					glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				}
+ 
+-			glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+-			glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+-			glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-			glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++				glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++				glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++				glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++				glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+ 
+-			rt->depth_has_stencil = true;
++				rt->depth_has_stencil = true;
+ 
+-			GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
+-		}
++				GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
++			}
+ 
+ #ifndef IOS_ENABLED
+-		if (use_multiview) {
+-			glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
+-		} else {
++			if (use_multiview) {
++				glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
++			} else {
+ #else
+-		{
++			{
+ #endif
+-			glFramebufferTexture2D(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, texture_target, rt->depth, 0);
++				glFramebufferTexture2D(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, texture_target, rt->depth, 0);
++			}
+ 		}
+ 
+ 		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+@@ -2663,7 +2673,7 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
+ 			if (rt->overridden.color.is_null()) {
+ 				GLES3::Utilities::get_singleton()->texture_free_data(rt->color);
+ 			}
+-			if (rt->overridden.depth.is_null()) {
++			if (rt->overridden.depth.is_null() && rt->depth != 0) {
+ 				GLES3::Utilities::get_singleton()->texture_free_data(rt->depth);
+ 			}
+ 			rt->fbo = 0;
+@@ -3331,6 +3341,54 @@ GLuint TextureStorage::render_target_get_color(RID p_render_target) const {
+ 	}
+ }
+ 
++void TextureStorage::render_target_ensure_depth(RID p_render_target) {
++	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
++	ERR_FAIL_NULL(rt);
++	if (rt->direct_to_screen || rt->depth != 0 || rt->fbo == 0 || rt->size.x <= 0 || rt->size.y <= 0 || rt->overridden.depth.is_valid()) {
++		return;
++	}
++
++	Config *config = Config::get_singleton();
++	bool use_multiview = rt->view_count > 1 && config->multiview_supported;
++	GLenum texture_target = use_multiview ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
++
++	glActiveTexture(GL_TEXTURE0);
++	glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
++	glGenTextures(1, &rt->depth);
++	glBindTexture(texture_target, rt->depth);
++	if (use_multiview) {
++		glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++	} else {
++		glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++	}
++	glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++	glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++	glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++	glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++	rt->depth_has_stencil = true;
++	GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
++
++#ifndef IOS_ENABLED
++	if (use_multiview) {
++		glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
++	} else {
++#else
++	{
++#endif
++		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, texture_target, rt->depth, 0);
++	}
++
++	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++	if (status != GL_FRAMEBUFFER_COMPLETE) {
++		GLES3::Utilities::get_singleton()->texture_free_data(rt->depth);
++		rt->depth = 0;
++		rt->depth_has_stencil = false;
++		WARN_PRINT("Could not attach render target depth texture, status: " + get_framebuffer_error(status));
++	}
++	glBindTexture(texture_target, 0);
++	glBindFramebuffer(GL_FRAMEBUFFER, system_fbo);
++}
++
+ GLuint TextureStorage::render_target_get_depth(RID p_render_target) const {
+ 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+ 	ERR_FAIL_NULL_V(rt, 0);
+diff --git a/drivers/gles3/storage/texture_storage.h b/drivers/gles3/storage/texture_storage.h
+index 2f98843a..7ff6210a 100644
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -711,6 +711,7 @@ public:
+ 
+ 	GLuint render_target_get_fbo(RID p_render_target) const;
+ 	GLuint render_target_get_color(RID p_render_target) const;
++	void render_target_ensure_depth(RID p_render_target);
+ 	GLuint render_target_get_depth(RID p_render_target) const;
+ 	bool render_target_get_depth_has_stencil(RID p_render_target) const;
+ 	void render_target_set_reattach_textures(RID p_render_target, bool p_reattach_textures) const;

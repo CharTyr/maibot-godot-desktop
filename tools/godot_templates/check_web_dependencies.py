@@ -19,6 +19,7 @@ import build_web_pages as web
 LIBRARY = """extends RefCounted
 signal delivered(amount: int)
 
+enum Mode {{ CALM = 3, BREEZE = 9 }}
 const VALUE = 7
 var received := 0
 
@@ -88,7 +89,24 @@ static func run(tree: SceneTree) -> Array:
     var result: int = Lib.typed()
     var nested := Lib.Nested.new()
     var delayed: int = await Lib.delayed(tree)
-    return [result, Lib.typed(4), nested.value(), Lib.compact(), Lib.inferred(), Lib.closure(), delayed, Lib.final_member()]
+    var enum_sum: int = Lib.Mode.CALM + Lib.Mode.BREEZE + int(HORIZONTAL_ALIGNMENT_CENTER) + int(OK)
+    return [result, Lib.typed(4), nested.value(), Lib.compact(), Lib.inferred(), Lib.closure(), delayed, Lib.final_member(), enum_sum]
+"""
+
+UNCOMPILED_DEP = """extends RefCounted
+enum Tag { A = 2, B = 5 }
+static func with_lambda(base: int) -> int:
+    var f := func(x: int) -> int:
+        return x + Tag.B
+    return f.call(base)
+static func untyped_dep():
+    return Tag.A * 4
+"""
+
+UNCOMPILED_CALLER = """extends RefCounted
+const UDep = preload("res://uncompiled_dep.gd")
+static func check() -> Array:
+    return [UDep.with_lambda(10), UDep.untyped_dep(), UDep.Tag.B]
 """
 
 MAIN = """extends Node
@@ -213,8 +231,17 @@ func _ready() -> void:
         push_error("Binary token mismatch")
         return
     var values = await caller.run(get_tree())
-    if values != [14, 8, 7, 3, 5, 9, 11, 13]:
+    if values != [14, 8, 7, 3, 5, 9, 11, 13, 13]:
         push_error("Unexpected function results %s" % [values])
+        return
+    # Exercise uncompiled .gdc dependency view (caller loaded before dep) + lambda/enum/untyped mix.
+    var ucaller = load("res://uncompiled_caller.gd")
+    if ucaller == null or not ucaller.can_instantiate() or ucaller.check() != [15, 8, 5]:
+        push_error("Uncompiled dependency view mismatch")
+        return
+    # Exercise reload() fallback after release binary_tokens.clear().
+    if pin.reload(true) != OK or pin.typed(3) != 6:
+        push_error("Post-clear reload fallback failed")
         return
     var pins := []
     for path in SCRIPT_PATHS:
@@ -249,7 +276,13 @@ def main():
         (project / "probe.tscn").write_text(
             '[gd_scene format=3]\n[ext_resource type="Script" path="res://probe.gd" id="1"]\n'
             '[node name="Probe" type="Node"]\nscript = ExtResource("1")\n')
-        for name, src in [("dep", LIBRARY), ("caller", CALLER), ("probe", MAIN.replace("SCRIPT_PATHS", json.dumps(paths)))]:
+        for name, src in [
+            ("dep", LIBRARY),
+            ("caller", CALLER),
+            ("uncompiled_dep", UNCOMPILED_DEP),
+            ("uncompiled_caller", UNCOMPILED_CALLER),
+            ("probe", MAIN.replace("SCRIPT_PATHS", json.dumps(paths))),
+        ]:
             (project / (name + ".gd")).write_text(src)
         target = dist / "index.html"
         templates = web.ensure_web_templates(

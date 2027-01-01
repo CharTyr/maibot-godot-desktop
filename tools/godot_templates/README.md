@@ -1,6 +1,6 @@
 # MaiValley 自定义精简 Godot 4.7.2 导出模板
 
-Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom.py`](./custom.py) 模块裁剪，通过 `build_profile=` 应用 [`web_build_profile.gdbuild`](./web_build_profile.gdbuild) Web 类级裁剪（剔除 335 个运行期零引用的 2D 游戏节点、骨骼/IK/动画状态机、3D 刚体/载具/GI/粒子、闲置高级控件及 WebGL2 端未使用的 `RenderingDevice` / `RD*` 绑定），并叠加 [依赖解析补丁](./web-compiled-dependencies.patch)。首次编译仍分析完整脚本。再次读取已编译且二进制内容相同的依赖时，解析器保留函数签名和默认参数，跳过有显式返回类型的顶层多行函数体。含协程或匿名函数、需要推断返回类型的函数仍按原流程解析。这样可减少加载大型脚本时同时驻留的语法树。
+Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom.py`](./custom.py) 模块裁剪，通过 `build_profile=` 应用 [`web_build_profile.gdbuild`](./web_build_profile.gdbuild) Web 类级裁剪（剔除 335 个运行期零引用的 2D 游戏节点、骨骼/IK/动画状态机、3D 刚体/载具/GI/粒子、闲置高级控件及 WebGL2 端未使用的 `RenderingDevice` / `RD*` 绑定），并叠加 [依赖解析与内存优化补丁](./web-compiled-dependencies.patch)。在非编辑器构建中，`GDScriptCache::get_parser()` 仅提供浅层类声明与依赖视图（`GDScript::reload()` 始终在独立局部解析器中完整编译可执行字节码），跳过 `.gdc` 依赖视图中有显式返回类型的顶层多行函数体（允许内部匿名函数，遇到 `await`、`class`、推断返回类型、嵌套类、单行函数或边界不明时走完整解析）；`GDScript::reload()` 作用域化释放 AST 后再执行 `_static_init()`，编译成功后立即释放常驻 `binary_tokens` 缓冲（保留哈希及按需回读）；同时将 `GDScriptParser::DataType::enum_values` 改为 4 字节懒分配写时拷贝包装、紧缩标志位、为 AST 节点启用 64 KiB Bump Arena 块池，并将仅调试器读取的 `GDScriptFunction::constant_map` / `stack_debug` 收进 `DEBUG_ENABLED`。
 
 补丁还将语法节点类型中的方法签名副本限定在编辑器构建中，供代码补全使用。Web 导出保留编译后的方法参数、默认值和信号定义。下方浏览器回归会调用带默认参数的方法、连接并触发信号，并通过 `get_method_list()` 和 `get_signal_list()` 检查运行时签名。
 

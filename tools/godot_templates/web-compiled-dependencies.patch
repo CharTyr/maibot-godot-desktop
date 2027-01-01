@@ -1,61 +1,365 @@
+diff --git a/modules/gdscript/gdscript.cpp b/modules/gdscript/gdscript.cpp
+index f9f9567..c230661 100644
+--- a/modules/gdscript/gdscript.cpp
++++ b/modules/gdscript/gdscript.cpp
+@@ -788,7 +788,9 @@ Error GDScript::reload(bool p_keep_state) {
+ 				if (parser_ref.is_valid()) {
+ 					uint32_t source_hash;
+ 					if (!binary_tokens.is_empty()) {
+-						source_hash = hash_djb2_buffer(binary_tokens.ptr(), binary_tokens.size());
++						source_hash = binary_tokens_hash ? binary_tokens_hash : hash_djb2_buffer(binary_tokens.ptr(), binary_tokens.size());
++					} else if (binary_tokens_hash != 0) {
++						source_hash = binary_tokens_hash;
+ 					} else {
+ 						source_hash = source.hash();
+ 					}
+@@ -809,75 +811,94 @@ Error GDScript::reload(bool p_keep_state) {
+ #endif
+ 
+ 	valid = false;
+-	GDScriptParser parser;
+-	Error err;
+-	if (!binary_tokens.is_empty()) {
+-		err = parser.parse_binary(binary_tokens, path);
+-	} else {
+-		err = parser.parse(source, path, false);
+-	}
+-	if (err) {
+-		if (EngineDebugger::is_active()) {
+-			GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
++	Error err = OK;
++	{
++		// Scope parser, depended parsers, analyzer and compiler so all AST memory
++		// is freed before _static_init() runs.
++		GDScriptParser parser;
++#ifndef TOOLS_ENABLED
++		Vector<uint8_t> reload_tokens;
++		if (binary_tokens.is_empty() && source.is_empty() && binary_tokens_hash != 0 && !path.is_empty()) {
++			String remapped_path = ResourceLoader::path_remap(path);
++			if (remapped_path.has_extension("gdc")) {
++				reload_tokens = GDScriptCache::get_binary_tokens(remapped_path);
++			}
++		}
++		const Vector<uint8_t> &active_tokens = !binary_tokens.is_empty() ? binary_tokens : reload_tokens;
++#else
++		const Vector<uint8_t> &active_tokens = binary_tokens;
++#endif
++		if (!active_tokens.is_empty()) {
++			err = parser.parse_binary(active_tokens, path);
++		} else {
++			err = parser.parse(source, path, false);
++		}
++		if (err) {
++			if (EngineDebugger::is_active()) {
++				GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
++			}
++			// TODO: Show all error messages.
++			_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), parser.get_errors().front()->get().start_line, ("Parse Error: " + parser.get_errors().front()->get().message).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
++			reloading = false;
++			return ERR_PARSE_ERROR;
+ 		}
+-		// TODO: Show all error messages.
+-		_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), parser.get_errors().front()->get().start_line, ("Parse Error: " + parser.get_errors().front()->get().message).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
+-		reloading = false;
+-		return ERR_PARSE_ERROR;
+-	}
+ 
+-	GDScriptAnalyzer analyzer(&parser);
+-	err = analyzer.analyze();
++		GDScriptAnalyzer analyzer(&parser);
++		err = analyzer.analyze();
+ 
+-	if (err) {
+-		if (EngineDebugger::is_active()) {
+-			GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
+-		}
++		if (err) {
++			if (EngineDebugger::is_active()) {
++				GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
++			}
+ 
+-		const List<GDScriptParser::ParserError>::Element *e = parser.get_errors().front();
+-		while (e != nullptr) {
+-			_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), e->get().start_line, ("Parse Error: " + e->get().message).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
+-			e = e->next();
++			const List<GDScriptParser::ParserError>::Element *e = parser.get_errors().front();
++			while (e != nullptr) {
++				_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), e->get().start_line, ("Parse Error: " + e->get().message).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
++				e = e->next();
++			}
++			reloading = false;
++			return ERR_PARSE_ERROR;
+ 		}
+-		reloading = false;
+-		return ERR_PARSE_ERROR;
+-	}
+ 
+-	can_run = ScriptServer::is_scripting_enabled() || parser.is_tool();
++		can_run = ScriptServer::is_scripting_enabled() || parser.is_tool();
+ 
+-	GDScriptCompiler compiler;
+-	err = compiler.compile(&parser, this, p_keep_state);
++		GDScriptCompiler compiler;
++		err = compiler.compile(&parser, this, p_keep_state);
+ 
+-	if (err) {
+-		// TODO: Provide the script function as the first argument.
+-		_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), compiler.get_error_line(), ("Compile Error: " + compiler.get_error()).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
+-		if (can_run) {
+-			if (EngineDebugger::is_active()) {
+-				GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), compiler.get_error_line(), "Parser Error: " + compiler.get_error());
++		if (err) {
++			// TODO: Provide the script function as the first argument.
++			_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), compiler.get_error_line(), ("Compile Error: " + compiler.get_error()).utf8().get_data(), false, ERR_HANDLER_SCRIPT);
++			if (can_run) {
++				if (EngineDebugger::is_active()) {
++					GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), compiler.get_error_line(), "Parser Error: " + compiler.get_error());
++				}
++				reloading = false;
++				return ERR_COMPILATION_FAILED;
++			} else {
++				reloading = false;
++				return err;
+ 			}
+-			reloading = false;
+-			return ERR_COMPILATION_FAILED;
+-		} else {
+-			reloading = false;
+-			return err;
+ 		}
+-	}
+ 
+ #ifdef TOOLS_ENABLED
+-	// Done after compilation because it needs the GDScript object's inner class GDScript objects,
+-	// which are made by calling make_scripts() within compiler.compile() above.
+-	GDScriptDocGen::generate_docs(this, parser.get_tree());
++		// Done after compilation because it needs the GDScript object's inner class GDScript objects,
++		// which are made by calling make_scripts() within compiler.compile() above.
++		GDScriptDocGen::generate_docs(this, parser.get_tree());
++#else
++		// Release templates never hot-reload bytecode from memory; free the raw .gdc buffer.
++		binary_tokens.clear();
+ #endif
+ 
+ #ifdef DEBUG_ENABLED
+-	for (const GDScriptWarning &warning : parser.get_warnings()) {
+-		if (EngineDebugger::is_active()) {
+-			Vector<ScriptLanguage::StackInfo> si;
+-			// TODO: Provide the script function as the first argument.
+-			EngineDebugger::get_script_debugger()->send_error("GDScript::reload", get_script_path(), warning.start_line, warning.get_name(), warning.get_message(), false, ERR_HANDLER_WARNING, si);
++		for (const GDScriptWarning &warning : parser.get_warnings()) {
++			if (EngineDebugger::is_active()) {
++				Vector<ScriptLanguage::StackInfo> si;
++				// TODO: Provide the script function as the first argument.
++				EngineDebugger::get_script_debugger()->send_error("GDScript::reload", get_script_path(), warning.start_line, warning.get_name(), warning.get_message(), false, ERR_HANDLER_WARNING, si);
++			}
+ 		}
+-	}
+ #endif
++	}
+ 
+ 	if (can_run) {
+ 		err = _static_init();
+@@ -1164,6 +1185,7 @@ Error GDScript::load_source_code(const String &p_path) {
+ 
+ void GDScript::set_binary_tokens_source(const Vector<uint8_t> &p_binary_tokens) {
+ 	binary_tokens = p_binary_tokens;
++	binary_tokens_hash = p_binary_tokens.is_empty() ? 0 : hash_djb2_buffer(p_binary_tokens.ptr(), p_binary_tokens.size());
+ }
+ 
+ const Vector<uint8_t> &GDScript::get_binary_tokens_source() const {
+diff --git a/modules/gdscript/gdscript.h b/modules/gdscript/gdscript.h
+index b88596b..d3b362e 100644
+--- a/modules/gdscript/gdscript.h
++++ b/modules/gdscript/gdscript.h
+@@ -178,6 +178,7 @@ private:
+ 	//exported members
+ 	String source;
+ 	Vector<uint8_t> binary_tokens;
++	uint32_t binary_tokens_hash = 0;
+ 	String path;
+ 	bool path_valid = false; // False if using default path.
+ 	StringName local_name; // Inner class identifier or `class_name`.
+@@ -306,6 +307,7 @@ public:
+ 
+ 	void set_binary_tokens_source(const Vector<uint8_t> &p_binary_tokens);
+ 	const Vector<uint8_t> &get_binary_tokens_source() const;
++	uint32_t get_binary_tokens_hash() const { return binary_tokens_hash; }
+ 	Vector<uint8_t> get_as_binary_tokens() const;
+ 
+ 	bool get_property_default_value(const StringName &p_property, Variant &r_value) const override;
+diff --git a/modules/gdscript/gdscript_analyzer.cpp b/modules/gdscript/gdscript_analyzer.cpp
+index 1973bfe..b81085c 100644
+--- a/modules/gdscript/gdscript_analyzer.cpp
++++ b/modules/gdscript/gdscript_analyzer.cpp
+@@ -88,7 +88,9 @@ static GDScriptParser::DataType make_callable_type(const MethodInfo &p_info) {
+ 	type.kind = GDScriptParser::DataType::BUILTIN;
+ 	type.builtin_type = Variant::CALLABLE;
+ 	type.is_constant = true;
++#ifdef TOOLS_ENABLED
+ 	type.method_info = p_info;
++#endif
+ 	return type;
+ }
+ 
+@@ -98,7 +100,9 @@ static GDScriptParser::DataType make_signal_type(const MethodInfo &p_info) {
+ 	type.kind = GDScriptParser::DataType::BUILTIN;
+ 	type.builtin_type = Variant::SIGNAL;
+ 	type.is_constant = true;
++#ifdef TOOLS_ENABLED
+ 	type.method_info = p_info;
++#endif
+ 	return type;
+ }
+ 
+diff --git a/modules/gdscript/gdscript_byte_codegen.cpp b/modules/gdscript/gdscript_byte_codegen.cpp
+index 1b5da0e..eac6a0c 100644
+--- a/modules/gdscript/gdscript_byte_codegen.cpp
++++ b/modules/gdscript/gdscript_byte_codegen.cpp
+@@ -200,9 +200,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 		for (const KeyValue<Variant, int> &K : constant_map) {
+ 			function->constants.write[K.value] = K.key;
+ 		}
++#ifdef DEBUG_ENABLED
+ 		for (const KeyValue<StringName, int> &K : local_constants) {
+ 			function->constant_map.insert(K.key, function->constants[K.value]);
+ 		}
++#endif
+ 	} else {
+ 		function->_constants_ptr = nullptr;
+ 		function->_constant_count = 0;
+@@ -395,9 +397,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 		function->_lambdas_count = 0;
+ 	}
+ 
++#ifdef DEBUG_ENABLED
+ 	if (GDScriptLanguage::get_singleton()->should_track_locals()) {
+ 		function->stack_debug = stack_debug;
+ 	}
++#endif
+ 	function->_stack_size = GDScriptFunction::FIXED_ADDRESSES_MAX + max_locals + temporaries.size();
+ 	function->_instruction_args_size = instr_args_max;
+ 
+diff --git a/modules/gdscript/gdscript_cache.cpp b/modules/gdscript/gdscript_cache.cpp
+index efa4ff3..c4f6e1f 100644
 --- a/modules/gdscript/gdscript_cache.cpp
 +++ b/modules/gdscript/gdscript_cache.cpp
-@@ -84,7 +84,11 @@
+@@ -84,7 +84,17 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
  				if (remapped_path.has_extension("gdc")) {
  					Vector<uint8_t> tokens = GDScriptCache::get_binary_tokens(remapped_path);
  					source_hash = hash_djb2_buffer(tokens.ptr(), tokens.size());
 -					result = get_parser()->parse_binary(tokens, path);
-+					// Only a dependency view of an already compiled, byte-identical script.
-+					// GDScript::reload always parses the full program separately.
++					// GDScriptCache::get_parser() only serves shallow class discovery and
++					// analyzer dependency views; GDScript::reload() always parses full bytecode
++					// in a separate stack-local parser. In non-editor builds, skip top-level
++					// typed non-coroutine bodies in .gdc dependency views even before reload.
++#ifndef TOOLS_ENABLED
++					const bool skip_dep_bodies = true;
++#else
 +					const Ref<GDScript> cached = GDScriptCache::get_cached_script(path);
-+					const bool compiled = cached.is_valid() && cached->is_valid() && cached->get_binary_tokens_source() == tokens;
-+					result = get_parser()->parse_binary(tokens, path, compiled);
++					const bool skip_dep_bodies = cached.is_valid() && cached->is_valid() && cached->get_binary_tokens_source() == tokens;
++#endif
++					result = get_parser()->parse_binary(tokens, path, skip_dep_bodies);
  				} else {
  					String source = GDScriptCache::get_source_code(remapped_path);
  					source_hash = source.hash();
---- a/modules/gdscript/gdscript_parser.h
-+++ b/modules/gdscript/gdscript_parser.h
-@@ -135,7 +135,10 @@
- 		String script_path;
- 		ClassNode *class_type = nullptr;
+diff --git a/modules/gdscript/gdscript_editor.cpp b/modules/gdscript/gdscript_editor.cpp
+index b29b1ce..5e79b4f 100644
+--- a/modules/gdscript/gdscript_editor.cpp
++++ b/modules/gdscript/gdscript_editor.cpp
+@@ -340,6 +340,7 @@ void GDScriptLanguage::debug_get_stack_level_locals(int p_level, List<String> *p
+ 	List<Pair<StringName, int>> locals;
  
-+		// Only editor completion reads the signature stored on a DataType.
-+#ifdef TOOLS_ENABLED
- 		MethodInfo method_info; // For callable/signals.
-+#endif
- 		HashMap<StringName, int64_t> enum_values; // For enums.
+ 	f->debug_get_stack_member_state(*cl->line, &locals);
++#ifdef DEBUG_ENABLED
+ 	for (const Pair<StringName, int> &E : locals) {
+ 		p_locals->push_back(E.first);
  
- 		_FORCE_INLINE_ bool is_set() const { return kind != RESOLVING && kind != UNRESOLVED; }
-@@ -246,7 +249,9 @@
- 			script_type = p_other.script_type;
- 			script_path = p_other.script_path;
- 			class_type = p_other.class_type;
-+#ifdef TOOLS_ENABLED
- 			method_info = p_other.method_info;
-+#endif
- 			enum_values = p_other.enum_values;
- 			container_element_types = p_other.container_element_types;
+@@ -349,6 +350,7 @@ void GDScriptLanguage::debug_get_stack_level_locals(int p_level, List<String> *p
+ 			p_values->push_back(cl->stack[E.second]);
  		}
-@@ -1393,6 +1398,7 @@
- #endif // DEBUG_ENABLED
+ 	}
++#endif
+ }
  
- 	GDScriptTokenizer *tokenizer = nullptr;
-+	bool compiled_dependency = false;
- 	GDScriptTokenizer::Token previous;
- 	GDScriptTokenizer::Token current;
+ void GDScriptLanguage::debug_get_stack_level_members(int p_level, List<String> *p_members, List<Variant> *p_values, int p_max_subitems, int p_max_depth) {
+diff --git a/modules/gdscript/gdscript_function.cpp b/modules/gdscript/gdscript_function.cpp
+index 2925e2d..da9a83a 100644
+--- a/modules/gdscript/gdscript_function.cpp
++++ b/modules/gdscript/gdscript_function.cpp
+@@ -177,6 +177,9 @@ struct _GDFKCS {
+ };
  
-@@ -1630,7 +1636,7 @@
+ void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<StringName, int>> *r_stackvars) const {
++#ifndef DEBUG_ENABLED
++	return;
++#else
+ 	int oc = 0;
+ 	HashMap<StringName, _GDFKC> sdmap;
+ 	for (const StackDebug &sd : stack_debug) {
+@@ -221,6 +224,7 @@ void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<String
+ 		p.second = E.pos;
+ 		r_stackvars->push_back(p);
+ 	}
++#endif
+ }
  
- public:
- 	Error parse(const String &p_source_code, const String &p_script_path, bool p_for_completion, bool p_parse_body = true);
--	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path);
-+	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false);
- 	ClassNode *get_tree() const { return head; }
- 	bool is_tool() const { return _is_tool; }
- 	Ref<GDScriptParserRef> get_depended_parser_for(const String &p_path);
+ GDScriptFunction::GDScriptFunction() {
+diff --git a/modules/gdscript/gdscript_function.h b/modules/gdscript/gdscript_function.h
+index 8171a0f..24b55f7 100644
+--- a/modules/gdscript/gdscript_function.h
++++ b/modules/gdscript/gdscript_function.h
+@@ -361,12 +361,16 @@ private:
+ 	SelfList<GDScriptFunction> function_list{ this };
+ 	mutable Variant nil;
+ 	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
++#ifdef DEBUG_ENABLED
+ 	List<StackDebug> stack_debug;
++#endif
+ 
+ 	Vector<int> code;
+ 	Vector<int> default_arguments;
+ 	Vector<Variant> constants;
++#ifdef DEBUG_ENABLED
+ 	HashMap<StringName, Variant> constant_map;
++#endif
+ 	Vector<StringName> global_names;
+ 	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
+ 	Vector<Variant::ValidatedSetter> setters;
+diff --git a/modules/gdscript/gdscript_parser.cpp b/modules/gdscript/gdscript_parser.cpp
+index 9037df6..34554e8 100644
 --- a/modules/gdscript/gdscript_parser.cpp
 +++ b/modules/gdscript/gdscript_parser.cpp
-@@ -527,7 +527,7 @@
+@@ -214,15 +214,26 @@ GDScriptParser::GDScriptParser() {
+ #endif // TOOLS_ENABLED
+ }
+ 
+-GDScriptParser::~GDScriptParser() {
++void GDScriptParser::_free_nodes() {
+ 	while (list != nullptr) {
+ 		Node *element = list;
+ 		list = list->next;
+-		memdelete(element);
++		element->~Node();
++	}
++	for (int i = 0; i < node_arenas.size(); i++) {
++		memfree(node_arenas[i]);
+ 	}
++	node_arenas.clear();
++	arena_cur = nullptr;
++	arena_end = nullptr;
++}
++
++GDScriptParser::~GDScriptParser() {
++	_free_nodes();
+ }
+ 
+ void GDScriptParser::clear() {
++	_free_nodes();
+ 	GDScriptParser tmp;
+ 	tmp = *this;
+ 	*this = GDScriptParser();
+@@ -527,7 +538,7 @@ Error GDScriptParser::parse(const String &p_source_code, const String &p_script_
  	}
  }
  
@@ -64,7 +368,7 @@
  	GDScriptTokenizerBuffer *buffer_tokenizer = memnew(GDScriptTokenizerBuffer);
  	Error err = buffer_tokenizer->set_code_buffer(p_binary);
  
-@@ -537,6 +537,7 @@
+@@ -537,6 +548,7 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
  	}
  
  	tokenizer = buffer_tokenizer;
@@ -72,7 +376,7 @@
  
  	script_path = p_script_path.simplify_path();
  
-@@ -560,6 +561,7 @@
+@@ -560,6 +572,7 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
  
  	memdelete(buffer_tokenizer);
  	tokenizer = nullptr;
@@ -80,7 +384,7 @@
  
  	if (errors.is_empty()) {
  		return OK;
-@@ -1822,6 +1824,16 @@
+@@ -1822,6 +1835,16 @@ GDScriptParser::FunctionNode *GDScriptParser::parse_function(bool p_is_static) {
  		reset_extents(body, current);
  		complete_extents(body);
  		function->body = body;
@@ -97,63 +401,205 @@
  	} else {
  		function->body = parse_suite("function declaration", body);
  	}
---- a/modules/gdscript/gdscript_analyzer.cpp
-+++ b/modules/gdscript/gdscript_analyzer.cpp
-@@ -88,7 +88,9 @@
- 	type.kind = GDScriptParser::DataType::BUILTIN;
- 	type.builtin_type = Variant::CALLABLE;
- 	type.is_constant = true;
-+#ifdef TOOLS_ENABLED
- 	type.method_info = p_info;
-+#endif
- 	return type;
- }
+diff --git a/modules/gdscript/gdscript_parser.h b/modules/gdscript/gdscript_parser.h
+index f93c77f..5db0964 100644
+--- a/modules/gdscript/gdscript_parser.h
++++ b/modules/gdscript/gdscript_parser.h
+@@ -100,9 +100,70 @@ public:
  
-@@ -98,7 +100,9 @@
- 	type.kind = GDScriptParser::DataType::BUILTIN;
- 	type.builtin_type = Variant::SIGNAL;
- 	type.is_constant = true;
-+#ifdef TOOLS_ENABLED
- 	type.method_info = p_info;
-+#endif
- 	return type;
- }
- 
---- a/modules/gdscript/gdscript_tokenizer_buffer.h
-+++ b/modules/gdscript/gdscript_tokenizer_buffer.h
-@@ -49,7 +49,15 @@
- 	Vector<int> continuation_lines;
- 	HashMap<int, int> token_lines;
- 	HashMap<int, int> token_columns;
--	Vector<Token> tokens;
-+	// Materialize the Variant only when scan() consumes this token. The
-+	// dependency parser can skip a compiled body using just kind and line.
-+	struct BinaryToken {
-+		uint32_t encoded;
-+		uint32_t line;
+ 	class DataType {
+ 	public:
++		// Lazy copy-on-write wrapper around HashMap<StringName, int64_t> so non-enum
++		// AST nodes pay 4 bytes instead of an inline HashMap.
++		class EnumValuesMap {
++			struct Shared {
++				uint32_t refcount = 1;
++				HashMap<StringName, int64_t> map;
++			};
++			Shared *shared = nullptr;
 +
-+		Token::Type type() const { return Token::Type(encoded & TOKEN_MASK); }
-+	};
-+	Vector<BinaryToken> tokens;
- 	int current = 0;
- 	uint32_t current_line = 1;
++			static const HashMap<StringName, int64_t> &_empty() {
++				static const HashMap<StringName, int64_t> empty;
++				return empty;
++			}
++			void _unref() {
++				if (shared && --shared->refcount == 0) {
++					memdelete(shared);
++				}
++				shared = nullptr;
++			}
++			void _detach() {
++				if (!shared) {
++					shared = memnew(Shared);
++				} else if (shared->refcount > 1) {
++					Shared *copy = memnew(Shared);
++					copy->map = shared->map;
++					shared->refcount--;
++					shared = copy;
++				}
++			}
++
++		public:
++			EnumValuesMap() = default;
++			EnumValuesMap(const EnumValuesMap &p_other) : shared(p_other.shared) {
++				if (shared) {
++					shared->refcount++;
++				}
++			}
++			~EnumValuesMap() { _unref(); }
++			EnumValuesMap &operator=(const EnumValuesMap &p_other) {
++				if (shared != p_other.shared) {
++					if (p_other.shared) {
++						p_other.shared->refcount++;
++					}
++					_unref();
++					shared = p_other.shared;
++				}
++				return *this;
++			}
++			int64_t &operator[](const StringName &p_key) {
++				_detach();
++				return shared->map[p_key];
++			}
++			const int64_t &operator[](const StringName &p_key) const {
++				return (shared ? shared->map : _empty())[p_key];
++			}
++			bool has(const StringName &p_key) const { return shared && shared->map.has(p_key); }
++			bool is_empty() const { return !shared || shared->map.is_empty(); }
++			HashMap<StringName, int64_t>::ConstIterator begin() const { return (shared ? shared->map : _empty()).begin(); }
++			HashMap<StringName, int64_t>::ConstIterator end() const { return (shared ? shared->map : _empty()).end(); }
++		};
++
+ 		Vector<DataType> container_element_types;
  
-@@ -64,10 +72,11 @@
- #endif // TOOLS_ENABLED
+-		enum Kind {
++		enum Kind : uint8_t {
+ 			BUILTIN,
+ 			NATIVE,
+ 			SCRIPT,
+@@ -114,7 +175,7 @@ public:
+ 		};
+ 		Kind kind = UNRESOLVED;
  
- 	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
--	Token _binary_to_token(const uint8_t *p_buffer);
-+	Token _binary_to_token(const BinaryToken &p_token);
+-		enum TypeSource {
++		enum TypeSource : uint8_t {
+ 			UNDETECTED, // Can be any type.
+ 			INFERRED, // Has inferred type, but still dynamic.
+ 			ANNOTATED_EXPLICIT, // Has a specific type annotated.
+@@ -122,11 +183,11 @@ public:
+ 		};
+ 		TypeSource type_source = UNDETECTED;
+ 
+-		bool is_constant = false;
+-		bool is_read_only = false;
+-		bool is_meta_type = false;
+-		bool is_pseudo_type = false; // For global names that can't be used standalone.
+-		bool is_coroutine = false; // For function calls.
++		bool is_constant : 1;
++		bool is_read_only : 1;
++		bool is_meta_type : 1;
++		bool is_pseudo_type : 1; // For global names that can't be used standalone.
++		bool is_coroutine : 1; // For function calls.
+ 
+ 		Variant::Type builtin_type = Variant::NIL;
+ 		StringName native_type;
+@@ -135,8 +196,11 @@ public:
+ 		String script_path;
+ 		ClassNode *class_type = nullptr;
+ 
++		// Only editor completion reads the signature stored on a DataType.
++#ifdef TOOLS_ENABLED
+ 		MethodInfo method_info; // For callable/signals.
+-		HashMap<StringName, int64_t> enum_values; // For enums.
++#endif
++		EnumValuesMap enum_values; // For enums.
+ 
+ 		_FORCE_INLINE_ bool is_set() const { return kind != RESOLVING && kind != UNRESOLVED; }
+ 		_FORCE_INLINE_ bool is_resolving() const { return kind == RESOLVING; }
+@@ -246,12 +310,14 @@ public:
+ 			script_type = p_other.script_type;
+ 			script_path = p_other.script_path;
+ 			class_type = p_other.class_type;
++#ifdef TOOLS_ENABLED
+ 			method_info = p_other.method_info;
++#endif
+ 			enum_values = p_other.enum_values;
+ 			container_element_types = p_other.container_element_types;
+ 		}
+ 
+-		DataType() = default;
++		DataType() : is_constant(false), is_read_only(false), is_meta_type(false), is_pseudo_type(false), is_coroutine(false) {}
+ 
+ 		DataType(const DataType &p_other) {
+ 			*this = p_other;
+@@ -1357,6 +1423,27 @@ private:
+ 
+ 	ClassNode *head = nullptr;
+ 	Node *list = nullptr;
++	static constexpr size_t NODE_ARENA_CHUNK_SIZE = 65536;
++	Vector<uint8_t *> node_arenas;
++	uint8_t *arena_cur = nullptr;
++	uint8_t *arena_end = nullptr;
++
++	void *_alloc_node_mem(size_t p_size, size_t p_align) {
++		uintptr_t cur = reinterpret_cast<uintptr_t>(arena_cur);
++		uintptr_t aligned = (cur + (p_align - 1)) & ~(p_align - 1);
++		if (!arena_cur || aligned + p_size > reinterpret_cast<uintptr_t>(arena_end)) {
++			size_t chunk_sz = (p_size + p_align > NODE_ARENA_CHUNK_SIZE) ? (p_size + p_align) : NODE_ARENA_CHUNK_SIZE;
++			uint8_t *chunk = static_cast<uint8_t *>(memalloc(chunk_sz));
++			node_arenas.push_back(chunk);
++			arena_cur = chunk;
++			arena_end = chunk + chunk_sz;
++			cur = reinterpret_cast<uintptr_t>(arena_cur);
++			aligned = (cur + (p_align - 1)) & ~(p_align - 1);
++		}
++		arena_cur = reinterpret_cast<uint8_t *>(aligned + p_size);
++		return reinterpret_cast<void *>(aligned);
++	}
++	void _free_nodes();
+ 	List<ParserError> errors;
+ 
+ #ifdef DEBUG_ENABLED
+@@ -1393,6 +1480,7 @@ private:
+ #endif // DEBUG_ENABLED
+ 
+ 	GDScriptTokenizer *tokenizer = nullptr;
++	bool compiled_dependency = false;
+ 	GDScriptTokenizer::Token previous;
+ 	GDScriptTokenizer::Token current;
+ 
+@@ -1470,7 +1558,7 @@ private:
+ 
+ 	template <typename T>
+ 	T *alloc_node() {
+-		T *node = memnew(T);
++		T *node = memnew_placement(_alloc_node_mem(sizeof(T), alignof(T)), T);
+ 
+ 		node->next = list;
+ 		list = node;
+@@ -1485,7 +1573,7 @@ private:
+ 	// Such nodes don't track their extents as they don't relate to actual tokens.
+ 	template <typename T>
+ 	T *alloc_recovery_node() {
+-		T *node = memnew(T);
++		T *node = memnew_placement(_alloc_node_mem(sizeof(T), alignof(T)), T);
+ 		node->next = list;
+ 		list = node;
+ 
+@@ -1630,7 +1718,7 @@ private:
  
  public:
- 	Error set_code_buffer(const Vector<uint8_t> &p_buffer);
-+	bool skip_compiled_body();
- 	static Vector<uint8_t> parse_code_string(const String &p_code, CompressMode p_compress_mode);
- 
- 	virtual int get_cursor_line() const override;
+ 	Error parse(const String &p_source_code, const String &p_script_path, bool p_for_completion, bool p_parse_body = true);
+-	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path);
++	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false);
+ 	ClassNode *get_tree() const { return head; }
+ 	bool is_tool() const { return _is_tool; }
+ 	Ref<GDScriptParserRef> get_depended_parser_for(const String &p_path);
+diff --git a/modules/gdscript/gdscript_tokenizer_buffer.cpp b/modules/gdscript/gdscript_tokenizer_buffer.cpp
+index 01ea731..8c95e61 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.cpp
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-@@ -85,18 +85,11 @@
+@@ -85,18 +85,11 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
  	return token_len;
  }
  
@@ -176,7 +622,7 @@
  	token.end_line = token.start_line;
  
  	token.literal = token.get_name();
-@@ -220,15 +213,13 @@
+@@ -220,15 +213,13 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
  
  	tokens.resize(token_count);
  	for (uint32_t i = 0; i < token_count; i++) {
@@ -197,12 +643,10 @@
  		total_len -= token_len;
  	}
  
-@@ -409,6 +400,52 @@
- 	ERR_FAIL_COND(indent_stack_stack.is_empty());
- 	indent_stack = indent_stack_stack.back()->get();
+@@ -411,6 +402,52 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
  	indent_stack_stack.pop_back();
-+}
-+
+ }
+ 
 +// Called just after the newline following a top-level function signature.
 +// Inspect without consuming so coroutines and nested functions use the normal
 +// parser. Column 1 inside a multiline expression is not a member boundary.
@@ -219,7 +663,7 @@
 +			break;
 +		}
 +		switch (tokens[end].type()) {
-+			case Token::FUNC:
++			case Token::CLASS:
 +			case Token::AWAIT:
 +				return false;
 +			case Token::PARENTHESIS_OPEN:
@@ -247,10 +691,12 @@
 +	pending_indents = 0;
 +	indent_stack.clear();
 +	return true;
- }
- 
++}
++
  GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
-@@ -488,6 +525,5 @@
+ 	// Add final newline.
+ 	if (current >= tokens.size() && !last_token_was_newline) {
+@@ -488,6 +525,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  
  	last_token_was_newline = false;
  
@@ -258,3 +704,37 @@
 -	return token;
 +	return _binary_to_token(tokens[current++]);
  }
+diff --git a/modules/gdscript/gdscript_tokenizer_buffer.h b/modules/gdscript/gdscript_tokenizer_buffer.h
+index 4c2a9f3..c2c5f81 100644
+--- a/modules/gdscript/gdscript_tokenizer_buffer.h
++++ b/modules/gdscript/gdscript_tokenizer_buffer.h
+@@ -49,7 +49,15 @@ public:
+ 	Vector<int> continuation_lines;
+ 	HashMap<int, int> token_lines;
+ 	HashMap<int, int> token_columns;
+-	Vector<Token> tokens;
++	// Materialize the Variant only when scan() consumes this token. The
++	// dependency parser can skip a compiled body using just kind and line.
++	struct BinaryToken {
++		uint32_t encoded;
++		uint32_t line;
++
++		Token::Type type() const { return Token::Type(encoded & TOKEN_MASK); }
++	};
++	Vector<BinaryToken> tokens;
+ 	int current = 0;
+ 	uint32_t current_line = 1;
+ 
+@@ -64,10 +72,11 @@ public:
+ #endif // TOOLS_ENABLED
+ 
+ 	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
+-	Token _binary_to_token(const uint8_t *p_buffer);
++	Token _binary_to_token(const BinaryToken &p_token);
+ 
+ public:
+ 	Error set_code_buffer(const Vector<uint8_t> &p_buffer);
++	bool skip_compiled_body();
+ 	static Vector<uint8_t> parse_code_string(const String &p_code, CompressMode p_compress_mode);
+ 
+ 	virtual int get_cursor_line() const override;

@@ -537,6 +537,12 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 
 	# 0.5 Non-fish creatures (all 30 bugs & all 32 sea creatures) -> Procedural 3D sculpted ArrayMesh models!
 	var cat_s := db.get_item_category(item_id) if db != null else ""
+	if item_id == "farm_frame":
+		_build_keepsake_frame(root, "furn_keepsake_photo_frame")
+		return root
+	if item_id.begins_with("farm_") or item_id.begins_with("dish_farm_"):
+		root.add_child(preload("res://scripts/isle/pasture/sculpt.gd").new().prop(catalog, item_id))
+		return root
 	if cat_s == "bug" or item_id.begins_with("bug_"):
 		var bdef := db.get_bug(item_id) if db != null else {}
 		var b3d = Bug3DScript.build_bug_node(item_id, bdef, catalog, true, spawn_lights)

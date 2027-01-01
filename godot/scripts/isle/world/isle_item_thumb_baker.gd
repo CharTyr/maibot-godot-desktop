@@ -93,8 +93,7 @@ func trim_for_low_memory() -> int:
 func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 	db = p_db
 	catalog = p_catalog
-	# Classic 2:1 pixel-art isometric yaw (45 deg) so rectangular furniture edges form clean pixel staircases!
-	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(45.0), 0.0))
+	_cam_basis = studio_basis()
 	var u_args := OS.get_cmdline_user_args()
 	_persist_enabled = (DisplayServer.get_name() != "headless") and not OS.has_feature("web") and not ("--volatile-world" in u_args)
 
@@ -542,8 +541,8 @@ func _bake_grid_internal(batch: Array[Dictionary], cols: int) -> void:
 		var anchor := _cam_basis.x * cx + _cam_basis.y * cy
 
 		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, {}, false)
-		_apply_thumb_showcase_pose(model, iid)
-		var aabb := _compute_aabb(model)
+		apply_thumb_showcase_pose(model, iid)
+		var aabb := compute_model_bounds(model)
 		var center := aabb.position + aabb.size * 0.5
 		var half_m := _compute_ortho_half_extent(aabb)
 		var fit := FIT_HALF / half_m
@@ -661,15 +660,26 @@ func _ensure_studio() -> void:
 		return
 	_vp = SubViewport.new()
 	_vp.name = "IsleThumbStudioVP"
-	_vp.own_world_3d = true
-	_vp.transparent_bg = true
-	_vp.msaa_3d = Viewport.MSAA_DISABLED
-	_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
-	_vp.use_taa = false
-	_vp.positional_shadow_atlas_size = 0
-	_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_cam = configure_studio(_vp)
 	add_child(_vp)
+	_stage = Node3D.new()
+	_vp.add_child(_stage)
+
+
+static func studio_basis() -> Basis:
+	# 2:1 isometric view shared by static icons and the workbench turntable.
+	return Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(45.0), 0.0))
+
+
+static func configure_studio(vp: SubViewport) -> Camera3D:
+	vp.own_world_3d = true
+	vp.transparent_bg = true
+	vp.msaa_3d = Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.use_taa = false
+	vp.positional_shadow_atlas_size = 0
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
@@ -680,23 +690,21 @@ func _ensure_studio() -> void:
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	var we := WorldEnvironment.new()
 	we.environment = env
-	_vp.add_child(we)
+	vp.add_child(we)
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-38.0, -34.0, 0.0)
 	sun.light_color = Color("#FFF4E2")
 	sun.light_energy = 0.94
 	sun.shadow_enabled = false
-	_vp.add_child(sun)
+	vp.add_child(sun)
 
-	_cam = Camera3D.new()
-	_cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	_cam.near = 0.5
-	_cam.far = 120.0
-	_vp.add_child(_cam)
-
-	_stage = Node3D.new()
-	_vp.add_child(_stage)
+	var cam := Camera3D.new()
+	cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	cam.near = 0.5
+	cam.far = 120.0
+	vp.add_child(cam)
+	return cam
 
 
 func _teardown_studio() -> void:
@@ -717,7 +725,7 @@ func ensure_baked() -> void:
 		await bake_idle
 
 
-static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
+static func apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 	## Iconic 3/4 diagonal showcase poses for 3D voxel tools & critters in the 128x128 -> 32x32 studio baker
 	## so every silhouette fills the 32x32 pixel icon boldly and unmistakably!
 	if model != null and model.has_meta("voxel_tool_mat"):
@@ -784,13 +792,13 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 		model.rotation_degrees = Vector3(-6.0, -14.0, 0.0)
 
 
-func _compute_aabb(node: Node3D) -> AABB:
+static func compute_model_bounds(node: Node3D) -> AABB:
 	var state := {"has_any": false, "acc": AABB(Vector3(-0.25, 0.0, -0.25), Vector3(0.5, 0.5, 0.5))}
 	_accumulate_aabb(node, Transform3D.IDENTITY, state)
 	return state["acc"] as AABB
 
 
-func _accumulate_aabb(cur: Node, parent_xf: Transform3D, state: Dictionary) -> void:
+static func _accumulate_aabb(cur: Node, parent_xf: Transform3D, state: Dictionary) -> void:
 	var xf := parent_xf
 	if cur is Node3D:
 		var n3 := cur as Node3D

@@ -956,6 +956,21 @@ func _run_all() -> void:
 
 
 func _test_window_metrics() -> void:
+	var ui := preload("res://scripts/isle/ui/isle_ui_root.gd").new()
+	ui._ui_origin = Vector2(12, 0)
+	for physical: Vector2 in [Vector2(2688, 1216), Vector2(2340, 1080), Vector2(1280, 720), Vector2(2048, 1536)]:
+		var root_scale := clampf(floorf(physical.y / 360.0), 1.0, 3.0)
+		var available := physical / root_scale - ui._ui_origin * 2.0
+		var previous := 0.0
+		for preset in 3:
+			ui.ui_pixel_scale = ui.touch_pixel_scale(available, root_scale, preset)
+			var logical := available / ui.ui_pixel_scale
+			var key := logical - Vector2(40, 24)
+			_check(ui.ui_pixel_scale >= previous and logical.x >= 479.99 and logical.y >= 275.99
+				and ui.screen_to_ui(ui.ui_to_screen(key)).is_equal_approx(key),
+				"touch_scale_%d_%d_and_safe_area_hit" % [int(physical.y), preset])
+			previous = ui.ui_pixel_scale
+	ui.free()
 	root.size = Vector2i(1320, 828)
 	var game := DisplayProbe.new()
 	root.add_child(game)

@@ -1587,6 +1587,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 						"has_attachment": has_att,
 					})
 				isle_obs["mailbox"] = mail_list
+			if isle_kernel.get("wildlife")!=null and not isle_kernel.is_home_multiplayer():
+				isle_obs["pasture"]=isle_kernel.wildlife.info()
 		if cid == "clover" or is_mgr_obs:
 			var obs_ren_home: Variant = isle_kernel.call("get_resident_home", cid) if isle_kernel.has_method("get_resident_home") else isle_kernel.home
 			if obs_ren_home == null:
@@ -2061,6 +2063,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 					return k.hero_life.cast(k, Vector2i(water.cx, water.cz), false)
 			"tend":
 				if args.get("pid") is String and args.get("task", "") is String:
+					if k.farming.ranch.data.houses.has(args.pid) or k.farming.ranch.data.stock.has(args.pid):
+						return k.wildlife.agent_tend(args.pid,args.get("task",""))
 					return k.hero_life.work(k, args.pid, false, args.get("task", ""))
 		return {"ok": false, "reason": "invalid_params"}
 	, _commit_req_id_for(cid, ctx), payload)
@@ -2133,7 +2137,11 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				k._sync_player_handheld_prop()
 			k.ui_root.refresh_all_views()
 		elif verb == "tend":
-			k.hero_life.feedback(k, args.pid, result)
+			if result.get("pasture",false):
+				k.play_actor_interaction(k.player_actor,"interact_touch",k.tile_map.cell_center_world(result.target[0],result.target[1]))
+				k.ui_root.refresh_all_views()
+			else:
+				k.hero_life.feedback(k, args.pid, result)
 		elif verb in ["propose_renovation", "contribute_renovation"]:
 			if k.ui_root != null:
 				k.ui_root.refresh_all_views()

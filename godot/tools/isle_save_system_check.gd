@@ -66,6 +66,17 @@ static func _count_world_roots(sub_vp: SubViewport) -> int:
 	return cnt
 
 
+func _click_settings_return(settings: IsleSettingsModal) -> void:
+	var point: Vector2 = settings.get_global_transform_with_canvas() * settings._return_rect.get_center()
+	for pressed in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.position = point
+		click.global_position = point
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = pressed
+		settings.get_viewport().push_input(click, true)
+
+
 func _initialize() -> void:
 	call_deferred("_run_all")
 
@@ -240,10 +251,28 @@ func _run_all() -> void:
 	_assert(k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.active_slot_id == slot_b, "3.8 Launching 'saves' from NookPhone opens Save Manager on active slot")
 
 	# 4. Return to Startup Save Selection & verify 3D portraits, metadata, and live biome preview morphing
-	k.request_return_to_startup()
+	k.ui_root.open_settings()
+	await process_frame
+	var settings: IsleSettingsModal = k.ui_root.settings_modal
+	k.session.commit_unknown_locked = true
+	_click_settings_return(settings)
+	_assert(k.is_inside_tree() and settings._return_pending, "Settings defers the return until after input dispatch")
+	await process_frame
+	_assert(game.isle_kernel == k and settings.is_open and not settings._return_pending and settings._return_error == "进度未保存", "A blocked save keeps settings open and allows retry")
+	k.session.commit_unknown_locked = false
+	k.save_store._test_fail_before_rename = true
+	_click_settings_return(settings)
+	_assert(settings._return_pending and settings._return_error.is_empty(), "Retry clears the previous save warning")
+	await process_frame
+	_assert(game.isle_kernel == k and settings.is_open and not settings._return_pending and settings._return_error == "进度未保存", "Failed writes prevent leaving the active game via settings")
+	k.save_store._test_fail_before_rename = false
+	settings.set_active_tab(1)
+	_click_settings_return(settings)
+	_click_settings_return(settings)
 	await process_frame
 	k = game.isle_kernel as IsleKernelScript
 	var sm: IsleSaveManagerModal = k.ui_root.save_manager_modal
+	_assert(k._startup_select_mode and sm.get_selected_slot_id() == slot_b, "Settings returns from the companion tab with the current slot selected")
 	var occupied_4: Array[Dictionary] = []
 	for sl4 in sm.slots:
 		if bool((sl4 as Dictionary).get("exists", false)):

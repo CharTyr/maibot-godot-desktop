@@ -433,7 +433,13 @@ func _compute_layout() -> void:
 		pill_gap_top = 4.0
 		pill_gap_bot = 4.0 if vs.y < 320.0 else 8.0
 
+	# On short Android screens, keep two full rows of labels above the pager.
+	var touch_pager := OS.has_feature("android") and vs.y < 360.0
+	if touch_pager:
+		total_h = minf(344.0, vs.y - 8.0)
 	var top_h := floorf((total_h - hinge_h) * 0.5)
+	if touch_pager:
+		top_h = minf(top_h, total_h - hinge_h - 144.0)
 	var bot_h := total_h - hinge_h - top_h
 	var sum_h := top_h + hinge_h + bot_h
 	var px := roundf((vs.x - pw) * 0.5)
@@ -466,6 +472,8 @@ func _compute_layout() -> void:
 	var pad_x := M.SP_16 if _bot_lcd.size.x >= 300.0 else M.SP_12
 	var pad_top := M.SP_4
 	var grid_h := _bot_lcd.size.y - pad_top - pager_h - pager_bot - pager_gap
+	if touch_pager:
+		grid_h = _bot_lcd.size.y - pad_top * 2.0
 	var cell_w := floorf((_bot_lcd.size.x - pad_x * 2.0) / float(GRID_COLS))
 	var cell_h := floorf(grid_h / float(GRID_ROWS))
 	# Switch to side-by-side icon and label before stacked captions would
@@ -498,13 +506,43 @@ func _compute_layout() -> void:
 	var dot_step := dots_span / float(maxi(1, p_cnt_pages))
 	for pi in range(p_cnt_pages):
 		_page_dot_rects.append(Rect2(roundf(dot_area_x + float(pi) * dot_step), py_pg, roundf(dot_step), pager_h))
+	if touch_pager:
+		_page_prev_rect = Rect2(lcd_x, py_b, 36, pill_h)
+		_page_next_rect = Rect2(_bot_lcd.end.x - 36.0, py_b, 36, pill_h)
+		_page_dot_rects[0] = Rect2(_page_prev_rect.end.x + 6.0, py_b, 22, pill_h)
+		_page_dot_rects[1] = Rect2(_page_next_rect.position.x - 28.0, py_b, 22, pill_h)
 	_layout_vp_size = vs
+
+
+var _app_touch_index := -1
+var _app_touch_start := Vector2.ZERO
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	var clicked := _kstate.update_click(self, event, _collect_hit_rects())
+	if OS.has_feature("android") and event is InputEventScreenTouch:
+		if event.pressed:
+			for rect in _app_rects:
+				if rect.has_point(event.position):
+					_app_touch_index = event.index
+					_app_touch_start = event.position
+					break
+		elif event.index == _app_touch_index:
+			_app_touch_index = -1
+			var swipe: Vector2 = event.position - _app_touch_start
+			if not event.canceled:
+				if absf(swipe.x) >= 32.0 and absf(swipe.x) > absf(swipe.y):
+					_set_page(_page + (1 if swipe.x < 0 else -1))
+				elif swipe.length() < 12.0:
+					for i in _app_rects.size():
+						if _app_rects[i].has_point(_app_touch_start):
+							_focus_idx = _page * APPS_PER_PAGE + i
+							_launch_idx(_focus_idx)
+							break
+			accept_event()
+		return
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
 		var hi := -1
@@ -577,6 +615,9 @@ func _gui_input(event: InputEvent) -> void:
 		var p_start_c := _page * APPS_PER_PAGE
 		for li in range(_app_rects.size()):
 			if _app_rects[li].has_point(mb.position):
+				if OS.has_feature("android") and mb.device == InputEvent.DEVICE_ID_EMULATION:
+					accept_event()
+					return
 				var gi := p_start_c + li
 				_focus_idx = gi
 				_launch_idx(gi)

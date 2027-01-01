@@ -105,6 +105,91 @@ func check_cabin_floor() -> void:
 		check(mat.get_shader_parameter("indoor_win_count") == 1 and lights[0].y == 0.0, "hall uses ambient light without side-room windows")
 
 
+func check_counter_sale(ledger: IsleCabinLedgerModal) -> void:
+	var stage := k.interior_stage
+	var counter: Vector3 = stage.get_furniture_entry("counter").world_pos
+	var ray := Vector3(0, -tan(deg_to_rad(28.5)), -1).normalized()
+	var top := counter + Vector3.UP * 0.9
+	var hit := {"ok": true, "indoor": true, "pos": top - ray * (top.y / ray.y), "ray_origin": top - ray * 12.0, "ray_dir": ray}
+	var hover := k.resolve_world_actions(hit, true)
+	check(hover.size() == 1 and hover[0].label == "出售物品", "counter hover advertises selling", hover)
+	var before := k.wallet.pocket_bells
+	k._on_world_left_clicked(Vector2(330, 207), hit)
+	check(ledger.is_open and ledger.active_tab == "sell" and ledger._selected_sell_slots.is_empty() and not k.ui_root.context_menu.is_open and not k.player_controller.is_moving(), "one counter click opens the sell tab without a walk or menu")
+	check(k.wallet.pocket_bells == before, "opening the counter does not sell anything")
+	ledger.close_modal()
+	var partner_pos := Vector3(-0.25, 0, -2.75)
+	stage.spawn_indoor_npc("starter_uchi", partner_pos, Vector2.DOWN, {}, "青禾")
+	var head := partner_pos + Vector3.UP * 1.9
+	var partner_hit := {"ok": true, "indoor": true, "pos": head - ray * (head.y / ray.y), "ray_origin": head - ray * 12.0, "ray_dir": ray}
+	var talk := k.resolve_world_actions(partner_hit)
+	check(not talk.is_empty() and talk[0].kind == "partner_chat", "partner above the counter is still clickable", talk)
+	var sell := k.resolve_world_actions(hit)
+	check(sell.size() == 1 and sell[0].kind == "cabin_sell", "counter remains clickable with the partner behind it", sell)
+	stage.remove_indoor_npcs_except([])
+
+
+func click_ledger(ledger: IsleCabinLedgerModal, rect: Rect2) -> void:
+	for down in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = down
+		click.position = rect.get_center()
+		ledger._gui_input(click)
+
+
+func select_sale_item(ledger: IsleCabinLedgerModal, id: String) -> void:
+	for page in ledger._total_pages:
+		ledger._page = page
+		ledger._compute_layout()
+		for card in ledger._card_rects:
+			if card.entry.id == id:
+				click_ledger(ledger, card.rect)
+				return
+	check(false, "missing sale item", id)
+
+
+func check_partial_sale(ledger: IsleCabinLedgerModal) -> void:
+	k.pockets.add_item("tree_branch", 14)
+	k.pockets.add_item("stone", 5)
+	var stones := k.pockets.count_item("stone")
+	var balance := k.wallet.pocket_bells
+	var branch_price := CabinUi.Shop.quote_single_unit_sell({"id": "tree_branch", "qty": 1}, k.db, k.onboarding.native_fruit)
+	var stone_price := CabinUi.Shop.quote_single_unit_sell({"id": "stone", "qty": 1}, k.db, k.onboarding.native_fruit)
+	CabinUi.list_items(k, true)
+	select_sale_item(ledger, "tree_branch")
+	check(ledger._qty_input.visible and ledger._selected_sell_payout().units == 1, "stack starts at one unit")
+	click_ledger(ledger, ledger._qty_buttons.all)
+	click_ledger(ledger, ledger._qty_buttons.plus)
+	check(ledger._selected_sell_payout().units == 14, "all and plus respect available quantity")
+	click_ledger(ledger, ledger._qty_buttons.minus)
+	check(ledger._selected_sell_payout().units == 13, "minus updates the stack subtotal")
+	for down in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = down
+		click.position = ledger._qty_input.get_global_rect().get_center()
+		ledger.get_viewport().push_input(click, true)
+	check(ledger._qty_input.has_focus() and ledger._qty_input.get_selected_text() == "13", "clicking the amount selects the previous number", [ledger._qty_input.get_global_rect(), ledger.get_viewport().gui_get_focus_owner()])
+	for digit in [KEY_1, KEY_2]:
+		var event := InputEventKey.new()
+		event.keycode = digit
+		event.unicode = digit
+		event.pressed = true
+		ledger.get_viewport().push_input(event, true)
+	await process_frame # LineEdit coalesces text_changed until the end of input dispatch.
+	check(ledger._selected_sell_payout().units == 12, "direct numeric entry replaces the selection")
+	select_sale_item(ledger, "stone")
+	click_ledger(ledger, ledger._qty_buttons.plus)
+	var expected := 12 * branch_price + 2 * stone_price
+	var pay := ledger._selected_sell_payout()
+	check(pay.units == 14 and pay.total == expected and pay.entries.size() == 2, "batch preview sums two partial stacks", pay)
+	click_ledger(ledger, ledger._cta_rect)
+	check(k.pockets.count_item("tree_branch") == 2 and k.pockets.count_item("stone") == stones - 2 and k.wallet.pocket_bells == balance + expected, "partial batch retains unsold units and credits the displayed total")
+	check(ledger._selected_sell_slots.is_empty() and not ledger._qty_input.visible, "remaining stacks are unselected after sale")
+	ledger.close_modal()
+
+
 func check_displays(expected: int) -> void:
 	var stage := k.interior_stage
 	var reachable := 0
@@ -325,6 +410,7 @@ func _run() -> void:
 		ledger._gui_input(click_ro)
 	check(k.wallet.pocket_bells == 20200 and k.villagers.cabin.warehouse.size() == 9, "ledger is read only")
 	ledger.close_modal()
+	check_counter_sale(ledger)
 	through("left")
 	check_displays(20)
 	var entry = k.interior_stage.get_furniture_entry(uid)
@@ -505,18 +591,11 @@ func _run() -> void:
 	var branch_quote := CabinUi.Shop.quote_single_unit_sell({"id": "tree_branch", "qty": 1}, k.db, k.onboarding.native_fruit)
 	CabinUi.list_items(k, true)
 	check(ledger.is_open and ledger.active_tab == "sell" and not k.ui_root.dialogue.is_open, "sell opens in ledger drawer without dialogue trap")
-	for se in ledger.sell_entries:
-		if se.id == "tree_branch":
-			ledger._selected_sell_slots[int(se.slot)] = true
-			break
-	ledger._compute_layout()
-	var sell_click := InputEventMouseButton.new()
-	sell_click.button_index = MOUSE_BUTTON_LEFT
-	sell_click.pressed = true
-	sell_click.position = ledger._cta_rect.get_center()
-	ledger._gui_input(sell_click)
+	select_sale_item(ledger, "tree_branch")
+	click_ledger(ledger, ledger._cta_rect)
 	ledger.close_modal()
 	check(k.pockets.count_item("tree_branch") == 0 and k.wallet.pocket_bells == pre_sell_bells + branch_quote, "sell tab batch sells selected pocket slot")
+	await check_partial_sale(ledger)
 	k.hero_life.tick(k, 1.1) # End the player priority interval after the last display click.
 	check(not submit(manager, "buy_display", tee, "wrong").ok, "manager cannot spend hero funds")
 	check(submit(hero, "buy_display", tee, "remote").get("reason") == "wrong_shop_room", "cannot shop from outside")

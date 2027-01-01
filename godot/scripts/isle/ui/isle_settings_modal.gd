@@ -15,6 +15,11 @@ const IsleAgentHandoffScript = preload("res://scripts/isle/agents/isle_agent_han
 const IsleMaiBotClientScript = preload("res://scripts/isle/agents/isle_maibot_client.gd")
 
 signal quality_mode_changed(mode_id: String)
+signal touch_size_changed(preset: int)
+
+var touch_size := 1
+var _touch_size_rect := Rect2()
+const TOUCH_LABELS := ["紧凑", "标准", "放大"]
 signal reduced_motion_changed(enabled: bool)
 signal audio_settings_changed(ambience_level: String, sfx_level: String)
 signal free_wardrobe_toggled(enabled: bool)
@@ -23,6 +28,7 @@ signal gateway_token_issued(resident_id: String)
 signal gateway_token_revoked(resident_id: String)
 signal companion_chat_requested()
 signal companion_desktop_pet_requested()
+signal return_to_startup_requested()
 signal closed()
 
 const SETTINGS_FILE_PATH := "user://audio_settings.json"
@@ -61,6 +67,9 @@ var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
+var _return_rect: Rect2 = Rect2()
+var _return_pending := false
+var _return_error := ""
 var _tab_general_rect: Rect2 = Rect2()
 var _tab_maibot_rect: Rect2 = Rect2()
 var _body_rect: Rect2 = Rect2()
@@ -321,6 +330,7 @@ func _on_maibot_screen_changed(_en: Variant = null, _rd: Variant = null, err_tex
 
 func open_modal(initial_tab: String = "", play_open_sound: bool = true) -> void:
 	_ensure_maibot_inputs()
+	_return_error = ""
 	_load_saved_settings(false)
 	_sync_from_live_theme()
 	_feedback_text = ""
@@ -395,6 +405,7 @@ func close_modal() -> void:
 	if not _vol_drag.is_empty():
 		_preview_volume(_vol_drag, _vol_drag_origin)
 		_vol_drag = ""
+	_return_pending = false
 	_kstate.reset(self)
 	if _host_edit != null:
 		_host_edit.release_focus()
@@ -409,6 +420,34 @@ func close_modal() -> void:
 	)
 
 
+func queue_return_to_startup(request: Callable) -> void:
+	if not is_open or _return_pending:
+		return
+	_return_pending = true
+	_return_error = ""
+	_kstate.reset(self)
+	queue_redraw()
+	_dispatch_return.call_deferred(request)
+
+
+func _dispatch_return(request: Callable) -> void:
+	# Switching kernels removes the SubViewport that dispatched the click.
+	if OS.has_feature("web"):
+		await RenderingServer.frame_post_draw
+		if not is_inside_tree():
+			return
+		await get_tree().process_frame
+	if not is_inside_tree() or not _return_pending:
+		return
+	var result: Dictionary = request.call()
+	if not is_inside_tree():
+		return
+	_return_pending = false
+	if not result.get("ok", false):
+		_return_error = "返回失败" if result.get("reason") == "host_startup_unavailable" else "进度未保存"
+	queue_redraw()
+
+
 func get_panel_rect() -> Rect2:
 	_compute_layout()
 	return _panel_rect
@@ -420,8 +459,12 @@ func get_layout_audit() -> Dictionary:
 	var vp := size
 	if _panel_rect.position.x < 0.0 or _panel_rect.position.y < 0.0 or _panel_rect.end.x > vp.x + 0.5 or _panel_rect.end.y > vp.y + 0.5:
 		issues.append("panel_overflow:%s_in_%s" % [str(_panel_rect), str(vp)])
-	var check_rects: Array[Rect2] = [_close_rect, _tab_general_rect, _tab_maibot_rect, _body_rect]
-	var overlap_rects: Array[Rect2] = [_close_rect, _tab_general_rect, _tab_maibot_rect]
+	var check_rects: Array[Rect2] = [_close_rect, _return_rect, _tab_general_rect, _tab_maibot_rect, _body_rect]
+	var overlap_rects: Array[Rect2] = [_close_rect, _return_rect, _tab_general_rect, _tab_maibot_rect]
+	if _touch_size_rect.has_area():
+		check_rects.append(_touch_size_rect)
+		overlap_rects.append(_touch_size_rect)
+	var header_count := overlap_rects.size()
 	if _active_tab == 0:
 		for a in _amb_rects:
 			check_rects.append(a["rect"] as Rect2)
@@ -450,7 +493,7 @@ func get_layout_audit() -> Dictionary:
 		if r.has_area():
 			if r.position.x < _panel_rect.position.x - 0.5 or r.position.y < _panel_rect.position.y - 0.5 or r.end.x > _panel_rect.end.x + 0.5 or r.end.y > _panel_rect.end.y + 0.5:
 				issues.append("child_overflow:%s" % str(r))
-	for r in overlap_rects.slice(3):
+	for r in overlap_rects.slice(header_count):
 		if r.has_area() and not _body_rect.encloses(r):
 			issues.append("body_overflow:%s" % str(r))
 	var overlaps := 0
@@ -1074,9 +1117,12 @@ func _toggle_maibot_connection() -> void:
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"close": _close_rect,
+		"return_to_startup": _return_rect,
 		"tab_general": _tab_general_rect,
 		"tab_maibot": _tab_maibot_rect,
 	}
+	if _touch_size_rect.has_area() and _return_error.is_empty():
+		hits["touch_size"] = _touch_size_rect
 	if _active_tab == 0:
 		for a in _amb_rects:
 			hits["amb_%s" % String(a["id"])] = a["rect"] as Rect2
@@ -1171,6 +1217,11 @@ func _compute_layout() -> void:
 	var tab_gen_w := 48.0 if is_ultra_compact else (54.0 if not is_large else 60.0)
 	_tab_maibot_rect = Rect2(_close_rect.position.x - (M.SP_4 if is_ultra_compact else M.SP_8) - tab_mb_w, hdr_y, tab_mb_w, hdr_h)
 	_tab_general_rect = Rect2(_tab_maibot_rect.position.x - M.SP_4 - tab_gen_w, hdr_y, tab_gen_w, hdr_h)
+	var return_w := 96.0 if not is_large else 108.0
+	_return_rect = Rect2(_tab_general_rect.position.x - M.SP_12 - return_w, hdr_y, return_w, hdr_h)
+	if OS.has_feature("android"):
+		var left := px + pad + 20.0
+		_touch_size_rect = Rect2(left, hdr_y, minf(118.0, _return_rect.position.x - left - 6.0), hdr_h)
 
 	var body_y := hdr_y + hdr_h + (M.SP_4 if is_ultra_compact else (M.SP_8 if not is_large else M.SP_12))
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, py + ph - pad - body_y)
@@ -1491,6 +1542,17 @@ func _gui_input(event: InputEvent) -> void:
 		if not clicked:
 			accept_event()
 			return
+		if _touch_size_rect.has_point(mp) and _return_error.is_empty():
+			touch_size = (touch_size + 1) % TOUCH_LABELS.size()
+			touch_size_changed.emit(touch_size)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			accept_event()
+			return
+		if _return_rect.has_point(mp):
+			accept_event()
+			return_to_startup_requested.emit()
+			return
 		if _tab_general_rect.has_point(mp):
 			set_active_tab(0)
 			accept_event()
@@ -1705,12 +1767,19 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 
-	# Clean Header: Rainbow emblem + 8px gap + title + [常规][麦麦接入] tabs + close button on ONE centerline
+	# Keep the return action accessible from both settings tabs.
 	var hdr_y := py + pad
 	var hdr_h := _close_rect.size.y
 	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
-	M.draw_text(self, f, Vector2(px + pad + ew + M.SP_8, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var title := "系统设置" if _return_error.is_empty() else _return_error
+	var title_color := M.COL_INK_DEEP if _return_error.is_empty() else M.COL_DANGER
+	if _touch_size_rect.has_area() and _return_error.is_empty():
+		var label := ("界面大小 · " if _touch_size_rect.size.x >= 100.0 else "界面 · ") + String(TOUCH_LABELS[touch_size])
+		M.draw_icon_keycap(self, _touch_size_rect, "", label, "mint", _kstate.is_pressed("touch_size"), _kstate.is_hovered("touch_size"))
+	else:
+		M.draw_text(self, f, Vector2(px + pad + ew + M.SP_8, M.text_baseline_y(hdr_y, hdr_h, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, title_color, true)
+	M.draw_icon_keycap(self, _return_rect, "logout", "正在返回" if _return_pending else "返回主界面", "locked" if _return_pending else "normal", _kstate.is_pressed("return_to_startup"), _kstate.is_hovered("return_to_startup"))
 	M.draw_icon_keycap(self, _tab_general_rect, "", "常规", "mint" if _active_tab == 0 else "normal", _kstate.is_pressed("tab_general"), _kstate.is_hovered("tab_general"))
 	var mb_ready := maibot_companion != null and bool(maibot_companion.call("is_ready"))
 	M.draw_icon_keycap(self, _tab_maibot_rect, "chat", "麦麦接入", "mint" if _active_tab == 1 else "normal", _kstate.is_pressed("tab_maibot"), _kstate.is_hovered("tab_maibot"))

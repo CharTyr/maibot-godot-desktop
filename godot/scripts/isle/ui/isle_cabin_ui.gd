@@ -155,7 +155,10 @@ static func enter(k: Node) -> void:
 
 static func actions(room: String, item: Dictionary, name: String, stand: Vector3, face: Vector3) -> Array[Dictionary]:
 	if item.uid == "counter":
-		return []
+		if room != "main":
+			return []
+		return [{"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "immediate": true,
+			"stand_pos": stand, "face_pos": face}]
 	if bool(item.get("fitting_room", false)):
 		return [{"kind": "cabin_fitting_room", "uid": String(item.uid), "label": "进入试衣间",
 			"icon": "shirt", "stand_pos": stand, "face_pos": face}]

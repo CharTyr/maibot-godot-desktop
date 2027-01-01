@@ -1278,7 +1278,7 @@ func _apply_continuous_lighting_to_mat(mat: ShaderMaterial, slot_kind: String, g
 
 	if slot_kind == "foliage":
 		# Materials are pooled across scenes. Restore wind on the way back out.
-		mat.set_shader_parameter("wind_sway", not is_indoor)
+		mat.set_shader_parameter("wind_sway", not is_indoor and not OS.has_feature("android"))
 		if is_indoor:
 			mat.set_shader_parameter("wind_amp", 0.0)
 		elif is_rainy_out:

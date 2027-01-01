@@ -147,7 +147,7 @@ var _last_mouse_pos: Vector2 = Vector2.ZERO
 var _is_compact: bool = false
 var _is_tiny_window: bool = false
 var _host_window_size: Vector2 = Vector2(1320.0, 828.0)
-var _ui_pixel_scale: int = 1
+var _ui_pixel_scale: float = 1.0
 var _last_layout_size: Vector2 = Vector2.ZERO
 var _last_draw_sig: int = -1
 var _last_applied_chrome_alpha: float = -1.0
@@ -380,9 +380,9 @@ func get_offscreen_safe_rect() -> Rect2:
 	return Rect2(roundf(pad_x), roundf(pad_top), roundf(w), roundf(h))
 
 
-func set_host_window_size(win_sz: Vector2, px_scale: int) -> void:
+func set_host_window_size(win_sz: Vector2, px_scale: float) -> void:
 	_host_window_size = win_sz
-	_ui_pixel_scale = maxi(1, px_scale)
+	_ui_pixel_scale = maxf(1.0, px_scale)
 	_is_tiny_window = (win_sz.x <= 760.0 or win_sz.y <= 480.0)
 
 
@@ -402,6 +402,8 @@ func set_mouse_outside_window(outside: bool) -> void:
 
 
 func _is_pixel_desktop() -> bool:
+	if OS.has_feature("android"):
+		return size.x >= 480.0
 	return _ui_pixel_scale >= 2 and size.x >= 580.0 and not _is_tiny_window
 
 
@@ -1144,6 +1146,9 @@ func _layout_controls() -> void:
 	var phone_unlocked := onboarding == null or onboarding.phone_unlocked
 	_phone_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
 	var in_h := M.H_KEY_SM if px_desk else (M.H_KEY_MD if _is_compact else M.H_KEY_LG)
+	var touch := OS.has_feature("android")
+	if touch:
+		in_h = 34.0
 	var sq_w := in_h
 	var pill_w := 60.0 if px_desk else (sq_w if _is_compact else 68.0)
 	var in_y := roundf(m)
@@ -1259,15 +1264,18 @@ func _layout_controls() -> void:
 		_pockets_btn.icon_only = false
 		_tools_btn.icon_only = false
 		var bw_d := 64.0
-		var bh_d := M.H_KEY_SM
+		var bh_d := 34.0 if touch else M.H_KEY_SM
 		var pair_w_d := bw_d * 2.0 + M.SP_4 # 132px unified column width flush with minimap!
 		var mm_bot_d := vs.y - m - bh_d - M.SP_8
 		var mm_max_h_d := maxf(76.0, floorf(mm_bot_d - (vs.y * 0.5 + 52.0)))
+		if touch:
+			pair_w_d = 92.0
+			mm_max_h_d = 80.0
 		var mm_h_d := minf(_minimap_frame_height_for_width(pair_w_d, 4.0), mm_max_h_d)
 		_tools_btn.set_key_size(Vector2(bw_d, bh_d))
 		_pockets_btn.set_key_size(Vector2(bw_d, bh_d))
 		_tools_btn.position = Vector2(vs.x - m - bw_d, vs.y - m - bh_d)
-		_pockets_btn.position = Vector2(vs.x - m - pair_w_d, vs.y - m - bh_d)
+		_pockets_btn.position = Vector2(vs.x - m - bw_d * 2.0 - M.SP_4, vs.y - m - bh_d)
 		_minimap_rect = Rect2(vs.x - m - pair_w_d, mm_bot_d - mm_h_d, pair_w_d, mm_h_d)
 	elif _is_compact:
 		_pockets_btn.icon_only = true
@@ -1296,6 +1304,8 @@ func _layout_controls() -> void:
 	var stack_bottom_y := (_minimap_rect.position.y - M.SP_12) if draw_mm else (_pockets_btn.position.y - M.SP_12)
 	var stack_top_limit := m + (M.SP_32 if px_desk else M.SP_48)
 	var n_ch := M.H_KEY_SM if px_desk else (M.H_KEY_MD if _is_compact else M.H_KEY_LG)
+	if touch:
+		n_ch = 30.0
 	var n_gap := M.SP_4
 	var n_min_w := 76.0 if px_desk else (84.0 if _is_compact else 102.0)
 	var n_max_w := 148.0 if px_desk else (136.0 if _is_compact else 182.0)
@@ -1627,13 +1637,13 @@ func _project_hero_to_hud() -> Dictionary:
 		if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("screen_to_ui"):
 			hud_pt = ui_root_ref.call("screen_to_ui", scr_pt) as Vector2
 		else:
-			hud_pt = scr_pt / float(maxi(1, _ui_pixel_scale))
+			hud_pt = scr_pt / _ui_pixel_scale
 	elif game_ref.has_method("sub_vp_to_screen"):
 		var scr_pt2: Vector2 = game_ref.call("sub_vp_to_screen", cam.unproject_position(world_p)) as Vector2
 		if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("screen_to_ui"):
 			hud_pt = ui_root_ref.call("screen_to_ui", scr_pt2) as Vector2
 		else:
-			hud_pt = scr_pt2 / float(maxi(1, _ui_pixel_scale))
+			hud_pt = scr_pt2 / _ui_pixel_scale
 	else:
 		var vp_pt := cam.unproject_position(world_p)
 		var cam_vp := cam.get_viewport()

@@ -137,6 +137,8 @@ func _ready() -> void:
 	_mark_boot_stage("main_ready")
 	if Engine.has_meta(&"mv_web_boot_pins"):
 		Engine.remove_meta(&"mv_web_boot_pins")
+	if OS.has_feature("android"):
+		get_tree().quit_on_go_back = false
 	var u_args_init := OS.get_cmdline_user_args()
 	_detect_dev_mode_flags(u_args_init)
 
@@ -166,7 +168,7 @@ func _ready() -> void:
 
 
 func _use_staged_selector(args: PackedStringArray) -> bool:
-	if not OS.has_feature("web") or (("--isle-save-select" not in args) and ("--isle-title" not in args)):
+	if not (OS.has_feature("web") or OS.has_feature("android")) or (("--isle-save-select" not in args) and ("--isle-title" not in args)):
 		return false
 	for arg in args:
 		if arg.begins_with("--isle-slot=") or arg in ["--no-startup-save-select", "--isle-from-save-select"]:
@@ -177,6 +179,8 @@ func _use_staged_selector(args: PackedStringArray) -> bool:
 func _start_with_selector(args: PackedStringArray) -> void:
 	# Mount the actual startup controls first. They keep their viewport, focus, import
 	# callbacks and validated summaries while the island is assembled behind them.
+	if OS.has_feature("android"):
+		_refresh_window_metrics()
 	_sync_root_content_scale()
 	_apply_saved_audio_settings()
 	_mark_boot_stage("selector_begin")
@@ -1200,7 +1204,7 @@ func _build_environment_and_lights() -> void:
 	sun_light.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
 	sun_light.light_color = Color("#FFF4EA")
 	sun_light.light_energy = 1.04
-	sun_light.shadow_enabled = true
+	sun_light.shadow_enabled = _use_sun_shadows()
 	sun_light.shadow_bias = 0.024
 	sun_light.shadow_normal_bias = 0.92
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -1338,6 +1342,7 @@ static func _build_meadow_noise_lut() -> ImageTexture:
 func _build_shared_ground_material_only() -> void:
 	mat_ground_shared = ShaderMaterial.new()
 	mat_ground_shared.shader = load("res://shaders/meadow_grass.gdshader")
+	mat_ground_shared.set_shader_parameter("stable_ground", OS.has_feature("android"))
 	mat_ground_shared.set_shader_parameter("meadow_noise_lut", _build_meadow_noise_lut())
 	mat_ground_shared.set_shader_parameter("has_noise_lut", true)
 
@@ -1702,6 +1707,14 @@ func _notice(message: String, reason: String) -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and OS.has_feature("android"):
+		# Reuse the active modal's cancel handler. Never quit or discard a save on a swipe.
+		for down in [true, false]:
+			var back := InputEventKey.new()
+			back.keycode = KEY_ESCAPE
+			back.pressed = down
+			get_viewport().push_input(back)
+		return
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		ValleyPocketUiTheme.set_background_companion_mode(false)
 		var was_throttled: bool = _unfocused_fps_throttled
@@ -1904,6 +1917,11 @@ func set_world_ambient_energy(energy: float) -> void:
 	world_env.environment.ambient_light_energy = energy * 0.05 if separate_pass else energy
 
 
+func _use_sun_shadows() -> bool:
+	# Avoid flickering self-shadows on Android. Keep the ground contact shading.
+	return performance_tier == "quality" and not OS.has_feature("android")
+
+
 func set_performance_tier(tier: String) -> void:
 	var clean_t: String = "turbo" if tier.strip_edges().to_lower() == "turbo" else "quality"
 	performance_tier = clean_t
@@ -1917,7 +1935,7 @@ func set_performance_tier(tier: String) -> void:
 		world_env.environment.glow_enabled = (not is_turbo) and uses_forward_plus()
 		set_world_ambient_energy(_ambient_energy)
 	if sun_light != null:
-		sun_light.shadow_enabled = not is_turbo
+		sun_light.shadow_enabled = _use_sun_shadows()
 
 
 func reset_free_cam_zoom() -> void:

@@ -442,6 +442,8 @@ static func _public_fields(k) -> Dictionary:
 		index.notes.append(pick(n,"note_id author_fp"))
 	var hall := {"stage":k.town_hall.stage,"active_ordinance":k.town_hall.active_ordinance,"tune":Array(k.town_hall.tune),"flag_hex":k.town_hall.encode_flag_hex()}
 	var inside := {"home":home,"cabin":cabin,"town_hall":hall,"bulletin_notes":notes,"weather_seed":k.session.world_seed,"timezone_offset_sec":k.clock.timezone_offset_sec,"fixed_offset_sec":k.clock.fixed_offset_sec,"cleared":k.rocks_dig.cleared_ambient_flora.keys()}
+	if k.farming!=null and not k.farming.ranch.data.stock.is_empty():
+		inside.herd=preload("res://scripts/isle/pasture/visiting_herd.gd").public_herd(k.farming.ranch)
 	for pos in k.designs.ground:
 		var did = k.designs.ground[pos]
 		if did is String:

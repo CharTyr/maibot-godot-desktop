@@ -135,6 +135,8 @@ func install(k, data: Dictionary) -> bool:
 		if not k.designs.validate_state().is_empty():
 			return false
 	tm.write_fence = true
+	var herd=interior.get("herd",[])
+	set_meta("visiting_herd",herd.slice(0,28) if herd is Array else [])
 	_manifest = data.manifest
 	_blueprints = data.assets.blueprints
 	placement_patched = false

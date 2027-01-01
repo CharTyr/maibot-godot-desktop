@@ -34,17 +34,7 @@ uniform float cam_zoom_scale = 1.0;
 uniform bool hd2d_enabled = true;
 uniform bool turbo_mode = false;
 
-uniform bool xray_active = false;
-uniform vec3 xray_focus_world = vec3(0.0, 0.0, 0.0);
-uniform int xray_extra_count = 0;
-uniform vec3 xray_focus_world_1 = vec3(0.0, 0.0, 0.0);
-uniform vec3 xray_focus_world_2 = vec3(0.0, 0.0, 0.0);
-uniform vec3 xray_focus_world_3 = vec3(0.0, 0.0, 0.0);
-uniform vec3 xray_cam_fwd = vec3(0.0, -0.47, -0.88);
-uniform float xray_radius_m = 2.15;
-uniform float xray_floor_y = 0.0;
-uniform bool xray_front_cutaway = false;
-uniform float xray_front_z = 999.0;
+#include "res://shaders/xray_cutaway.gdshaderinc"
 
 const vec2 HALO_RING_8[8] = {
 	vec2( 2.2173,  0.9184),
@@ -110,44 +100,7 @@ bool is_depth_edge(vec3 normal, vec3 delta, float eff_thresh) {
 	return -delta.z > eff_thresh && abs(dot(normal, delta)) > 0.015 + 0.01 * abs(delta.z);
 }
 
-bool is_in_single_xray_cone(vec3 world_p, vec3 focus_p, vec3 cam_f) {
-	vec3 rel = world_p - focus_p;
-	float depth_ahead = -dot(rel, cam_f);
-	if (depth_ahead > 0.40) {
-		vec3 ortho_v = rel + cam_f * depth_ahead;
-		float radial_m = length(vec3(ortho_v.x, ortho_v.y * 0.82, ortho_v.z));
-		if (radial_m < xray_radius_m * 1.12) {
-			return true;
-		}
-	}
-	return false;
-}
-
-bool is_world_pos_in_xray_occluder_zone(vec3 world_p, vec3 cam_f) {
-	if ((!xray_active && !xray_front_cutaway) || world_p.y <= xray_floor_y + 0.22) {
-		return false;
-	}
-	if (xray_active) {
-		if (is_in_single_xray_cone(world_p, xray_focus_world, cam_f)) {
-			return true;
-		}
-		if (xray_extra_count >= 1 && is_in_single_xray_cone(world_p, xray_focus_world_1, cam_f)) {
-			return true;
-		}
-		if (xray_extra_count >= 2 && is_in_single_xray_cone(world_p, xray_focus_world_2, cam_f)) {
-			return true;
-		}
-		if (xray_extra_count >= 3 && is_in_single_xray_cone(world_p, xray_focus_world_3, cam_f)) {
-			return true;
-		}
-	}
-	if (xray_front_cutaway && world_p.z > xray_front_z - 0.04 && world_p.y > xray_floor_y + 0.48) {
-		return true;
-	}
-	return false;
-}
-
-float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view, float max_dz, bool has_xray, vec3 cam_f) {
+float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, float max_dz) {
 	if (abs(p_s.z - p_c.z) > max_dz) {
 		return 0.0;
 	}
@@ -163,12 +116,6 @@ float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view
 	float plane_angle = 1.0 - clamp(dot(n_c, n_s), -1.0, 1.0);
 	if (plane_angle < 0.14) {
 		return 0.0;
-	}
-	if (has_xray) {
-		vec3 w_s = (inv_view * vec4(p_s, 1.0)).xyz;
-		if (is_world_pos_in_xray_occluder_zone(w_s, cam_f)) {
-			return 0.0;
-		}
 	}
 	float dist = sqrt(d2);
 	float concave = raw_conc / dist;
@@ -250,8 +197,6 @@ void fragment() {
 	vec3 p_scale = vec3(INV_PROJECTION_MATRIX[0][0], INV_PROJECTION_MATRIX[1][1], INV_PROJECTION_MATRIX[2][2]);
 	vec3 p_bias = vec3(INV_PROJECTION_MATRIX[3][0], INV_PROJECTION_MATRIX[3][1], INV_PROJECTION_MATRIX[3][2]);
 	bool has_xray = xray_active || xray_front_cutaway;
-	float fwd_len = length(xray_cam_fwd);
-	vec3 cam_fwd = (fwd_len > 0.001) ? (xray_cam_fwd / fwd_len) : vec3(0.0, -0.47, -0.88);
 
 	vec3 p_c = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 	float z_c = -p_c.z;
@@ -284,15 +229,21 @@ void fragment() {
 		bool flat_surface = (max_dz4 < eff_depth_threshold * 0.5) && (ddx < 0.0015) && (ddy < 0.0015);
 
 		if (!flat_surface) {
+			// A cutaway dot sits between gaps in the 2x2 pattern. A solid character
+			// inside the same cone still needs ink along its one-sided depth edges.
+			bool gap_x = min(z_l, z_r) - z_c > eff_depth_threshold;
+			bool gap_y = min(z_u, z_d) - z_c > eff_depth_threshold;
+			bool cutaway_dot = false;
+			if (has_xray && (gap_x || gap_y)) {
+				int rank = mv_xray_rank(world_c, -INV_VIEW_MATRIX[2].xyz);
+				// The sparse ranks leave isolated dots. Only the outer band has single-axis gaps.
+				bool matches_gaps = rank == 1 || (gap_x && gap_y);
+				cutaway_dot = rank > 0 && matches_gaps && !mv_xray_discard(rank, ivec2(FRAGCOORD.xy));
+			}
 			if (turbo_mode) {
-				int t_bg_cards = int(z_l - z_c > eff_depth_threshold) + int(z_r - z_c > eff_depth_threshold)
-					+ int(z_u - z_c > eff_depth_threshold) + int(z_d - z_c > eff_depth_threshold);
-				bool t_xray_skip = has_xray && (t_bg_cards >= 3 || is_world_pos_in_xray_occluder_zone(world_c, cam_fwd));
-				if (!t_xray_skip) {
+				if (!cutaway_dot) {
 					vec3 nt = reconstruct_view_normal(p_c, p_l, p_r, p_u, p_d);
-					bool t_thin = ((z_l - z_c > eff_depth_threshold) && (z_r - z_c > eff_depth_threshold))
-						|| ((z_u - z_c > eff_depth_threshold) && (z_d - z_c > eff_depth_threshold));
-					is_silhouette = t_thin
+					is_silhouette = gap_x || gap_y
 						|| is_depth_edge(nt, p_l - p_c, eff_depth_threshold * 1.12)
 						|| is_depth_edge(nt, p_r - p_c, eff_depth_threshold * 1.12)
 						|| is_depth_edge(nt, p_u - p_c, eff_depth_threshold * 1.12)
@@ -356,7 +307,7 @@ void fragment() {
 					+ int(abs(z_u2 - z_c) < eff_depth_threshold)
 					+ int(abs(z_d2 - z_c) < eff_depth_threshold);
 				bool is_dither_checker = (near_bg_cardinals >= 3) && (same_fg_diags >= 2) && (same_fg_step2 >= 2);
-				bool is_xray_dither_dot = ((has_xray && (near_bg_cardinals >= 3)) || is_dither_checker || (has_xray && is_world_pos_in_xray_occluder_zone(world_c, cam_fwd)));
+				bool is_xray_dither_dot = cutaway_dot || is_dither_checker;
 
 				bool pinhole_l = (abs(z_l2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold);
 				bool pinhole_r = (abs(z_r2 - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
@@ -399,10 +350,10 @@ void fragment() {
 					if (cavity_ao_strength > 0.01 && crease_has_support && z_c < 160.0) {
 						vec3 n_r = reconstruct_view_normal(p_r, p_c, p_r2, p_ur, p_dr);
 						vec3 n_d = reconstruct_view_normal(p_d, p_dl, p_dr, p_c, p_d2);
-						cav += eval_cavity_analytic(p_c, n_c, p_l, n_l, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
-						cav += eval_cavity_analytic(p_c, n_c, p_r, n_r, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
-						cav += eval_cavity_analytic(p_c, n_c, p_u, n_u, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
-						cav += eval_cavity_analytic(p_c, n_c, p_d, n_d, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);
+						cav += eval_cavity_analytic(p_c, n_c, p_l, n_l, eff_depth_threshold);
+						cav += eval_cavity_analytic(p_c, n_c, p_r, n_r, eff_depth_threshold);
+						cav += eval_cavity_analytic(p_c, n_c, p_u, n_u, eff_depth_threshold);
+						cav += eval_cavity_analytic(p_c, n_c, p_d, n_d, eff_depth_threshold);
 						cav *= cavity_ao_strength * 1.42 * (1.0 - bfade * 0.65);
 					}
 

@@ -10,7 +10,7 @@ class_name IsleOutdoorDecorUi
 ## - Press-hold-drag (0.14s / 8px) direct repositioning of placed furniture with 0.24s conflict auto-revert shake
 ## - Top-right 4-time visual light preview [晨/昼/暮/夜] (non-mutating) + multi-step [撤销] + [完成]
 ## - Centered bottom owned Pocket Furniture Shelf w/ category tabs, 3D thumbnails, count badges & pagination
-## - Middle-drag camera pan, Right-drag oblique peek, Q/E camera peek, WASD fine nudge (or camera pan when idle)
+## - WASD / middle-drag pan the camera, right-drag / Q/E peek, arrows nudge the selected item or pan when idle
 ## - Zero pure black, crisp pixel-stepped Millennium chrome, 1320x828 (660x414 @2x) & 540x360 zero-overflow!
 
 const Infra = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
@@ -475,17 +475,18 @@ func _process(delta: float) -> void:
 		_drag_press_sec += delta
 		if _drag_press_sec >= 0.14:
 			_activate_furniture_drag()
-	# Allow WASD / Arrow camera pan smoothly when browsing without an active ghost (guarded against text input & double pan)!
+	# WASD always pans. Only the arrow keys switch to nudging the selected item.
 	var text_focused := _has_text_input_focus()
 	var pc_already_panning := player_controller != null and (not bool(player_controller.get("input_blocked")) or bool(player_controller.get("camera_framing_only")))
-	if _mode == "none" and player_controller != null and not text_focused and not pc_already_panning:
+	if player_controller != null and not text_focused and not pc_already_panning:
 		var crig: Variant = player_controller.get("camera_rig")
 		if crig != null:
+			var pan_with_arrows := _mode == "none"
 			var cam_pan := Vector2.ZERO
-			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): cam_pan.x -= 1.0
-			if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): cam_pan.x += 1.0
-			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): cam_pan.y -= 1.0
-			if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): cam_pan.y += 1.0
+			if Input.is_key_pressed(KEY_A) or (pan_with_arrows and Input.is_key_pressed(KEY_LEFT)): cam_pan.x -= 1.0
+			if Input.is_key_pressed(KEY_D) or (pan_with_arrows and Input.is_key_pressed(KEY_RIGHT)): cam_pan.x += 1.0
+			if Input.is_key_pressed(KEY_W) or (pan_with_arrows and Input.is_key_pressed(KEY_UP)): cam_pan.y -= 1.0
+			if Input.is_key_pressed(KEY_S) or (pan_with_arrows and Input.is_key_pressed(KEY_DOWN)): cam_pan.y += 1.0
 			if cam_pan.length_squared() > 0.001:
 				crig.call("pan_by_input", cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
 	if _shake_t > 0.0:
@@ -1181,7 +1182,7 @@ func _ui_to_screen(pt: Vector2) -> Vector2:
 func _ui_pixel_scale() -> float:
 	var ur := _resolve_ui_root()
 	if ur != null and ur.get("ui_pixel_scale") != null:
-		return float(maxi(1, int(ur.get("ui_pixel_scale"))))
+		return maxf(1.0, float(ur.get("ui_pixel_scale")))
 	return 1.0
 
 
@@ -1650,23 +1651,23 @@ func _unhandled_input(event: InputEvent) -> void:
 				if _mode != "none":
 					_try_commit()
 					get_viewport().set_input_as_handled()
-			KEY_W, KEY_UP:
+			KEY_UP:
 				if _mode != "none":
 					_cand_cell.y = maxi(0, _cand_cell.y - 1)
 					_sync_rot_pivot(); _revalidate(); _sync_ghost_transform(); queue_redraw()
 					get_viewport().set_input_as_handled()
-			KEY_S, KEY_DOWN:
+			KEY_DOWN:
 				if _mode != "none":
 					var fp_s := _get_tile_footprint(_rot_deg)
 					_cand_cell.y = mini(IsleTileMapScript.HEIGHT - fp_s.y, _cand_cell.y + 1)
 					_sync_rot_pivot(); _revalidate(); _sync_ghost_transform(); queue_redraw()
 					get_viewport().set_input_as_handled()
-			KEY_A, KEY_LEFT:
+			KEY_LEFT:
 				if _mode != "none":
 					_cand_cell.x = maxi(0, _cand_cell.x - 1)
 					_sync_rot_pivot(); _revalidate(); _sync_ghost_transform(); queue_redraw()
 					get_viewport().set_input_as_handled()
-			KEY_D, KEY_RIGHT:
+			KEY_RIGHT:
 				if _mode != "none":
 					var fp_d := _get_tile_footprint(_rot_deg)
 					_cand_cell.x = mini(IsleTileMapScript.WIDTH - fp_d.x, _cand_cell.x + 1)

@@ -646,10 +646,27 @@ func _unhandled_input(event: InputEvent) -> void:
 			return
 
 
+var _shelf_swipe := -1
+var _swipe_start := Vector2.ZERO
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
+	if OS.has_feature("android") and event is InputEventScreenTouch:
+		if event.pressed and _shelf_rect.has_point(event.position):
+			_shelf_swipe = event.index
+			_swipe_start = event.position
+		elif not event.pressed and event.index == _shelf_swipe:
+			_shelf_swipe = -1
+			var swipe: Vector2 = event.position - _swipe_start
+			if not event.canceled and absf(swipe.x) >= 36.0 and absf(swipe.x) > absf(swipe.y):
+				var page := _page + (1 if swipe.x < 0 else -1)
+				if page >= 0 and page < _total_pages:
+					_select_index(page * _per_page())
+				accept_event()
+		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if _tray_mode == "pricing":
@@ -720,7 +737,7 @@ func _gui_input(event: InputEvent) -> void:
 			var cr := _cubby_rects[ci]["rect"] as Rect2
 			if cr.has_point(mp):
 				var idx := int(_cubby_rects[ci]["idx"])
-				if idx == selected_index and mb.double_click:
+				if idx == selected_index and mb.double_click and not OS.has_feature("android"):
 					_trigger_buy_selected()
 				else:
 					selected_index = idx

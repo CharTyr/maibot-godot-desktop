@@ -1,5 +1,13 @@
 # MaiValley 角色接入包
 
+[Android 测试包](../../README.md#android-测试包)中的回环地址指向手机本机。在电脑上运行的 Agent 无法通过电脑自己的 `127.0.0.1` 直接连接手机游戏。
+
+鹈鹕「吃不下」属于野鸟自主行为，不占用角色控制权，不要求 Agent 停止行走或执行喂食。
+
+牧场的自动路线只在本地自主生活时运行。串门抚摸是访客本地互动，不授予远程代管权限。单人远行的观鸟记录归玩家，Agent 无权代为指认。拍照时的特写只改变预览，麦麦自主抓拍仍需玩家指认。
+
+[家园牧场](../../docs/pasture-and-birds.md) 通过 `look` 中的 `pasture` 返回棚舍、位置和住户。走到目标附近后用 `tend`。棚舍 `pid` 支持 `feed`、`clean`、`recall`、`release`，动物 `pid` 支持 `pet`、`brush`、`collect`。例如 `{"pid":"animal_1","task":"collect"}`。照料与收取遵循托管权限，添料仅使用专用库存。
+
 在运行游戏的电脑上使用 Python 3.9 及以上版本（仅依赖标准库），走本机回环 TCP 与 MCP stdio（`serverInfo.version = "1.4.0"`）。支持单角色隔离模式（`clover`、`starter_uchi` 或家园中新建的常驻居民 ID 如 `res_000001`）以及单进程双初始角色模式（`MAIVALLEY_RESIDENT=both`）。
 
 打包清单（`python3 tools/build_resident_agent.py` → `dist/MaiValley-Agent.zip`）：`mai_valley_mcp.py`、`mai_valley_resident_sdk.py`、`mai_valley_ws_relay.py`、`README.md`、`mcp.example.json`（均扁平放在 `MaiValley-Agent/` 下，不含任何凭证或存档）。

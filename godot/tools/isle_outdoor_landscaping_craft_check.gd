@@ -49,27 +49,61 @@ func _run() -> void:
 	print("OUTDOOR_C pass=", passed, " fail=", failed)
 	quit(0 if failed == 0 else 1)
 
+func _press_key(ui: Board, key: Key) -> void:
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = key
+		event.pressed = pressed
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		if pressed:
+			ui._process(0.05)
+
+func _check_workbench_pan(ui: Board, rig: IsleCameraRig) -> void:
+	var cell := ui._cand_cell
+	var directions := {KEY_W: Vector3.FORWARD, KEY_A: Vector3.LEFT, KEY_S: Vector3.BACK, KEY_D: Vector3.RIGHT}
+	for key in directions:
+		var before := rig.desired_target_pos
+		_press_key(ui, key)
+		var delta := rig.desired_target_pos - before
+		check(delta.dot(directions[key]) > 0.0 and ui._cand_cell == cell,
+			"%s pans the camera without moving the item in %s mode" % [OS.get_keycode_string(key), ui._mode])
+
 func _tables() -> void:
 	var ui := Board.new()
 	root.add_child(ui)
-	ui.setup(null, catalog, db, tm, null, null, null, null, bag)
+	var ctrl := IslePlayerController.new()
+	ui.add_child(ctrl)
+	ctrl.input_blocked = true
+	ctrl.camera_rig = IsleCameraRig.new()
+	ctrl.add_child(ctrl.camera_rig)
+	ui.setup(null, catalog, db, tm, null, ctrl, null, null, bag)
 	ui.home = home
 	home.storage_items.append({"id": "furn_open_market_stall", "qty": 1, "meta": {}})
 	home.storage_items.append({"id": "furn_dining_table", "qty": 1, "meta": {"locked": true}})
 	bag.add_item("furn_desk_lamp", 2)
 	ui.open_workbench()
 	check(ui.is_open and Board.SHELF_TABS.size() == 5 and ui._shelf_entries.size() == 2, "workbench excludes locked stock")
+	_check_workbench_pan(ui, ctrl.camera_rig)
 	ui.commit_place_requested.connect(func(i: int, c: Vector2i, r: int) -> void:
 		ui.notify_outdoor_op_result("place", trees.place_furniture_from_pocket(i, Vector2i.ZERO, Vector2i.ZERO, r, c, [], home, catalog))
 	)
 	var cell := Vector2i(25, 25)
 	ui.begin_place_from_pocket(bag.slots.size(), "furn_open_market_stall")
+	_check_workbench_pan(ui, ctrl.camera_rig)
 	ui._cand_cell = cell
 	ui._try_commit()
 	var host := tm.get_placement_at(25, 25)
 	check(not host.is_empty() and home.storage_items.size() == 1 and ui._undo_stack.size() == 1, "place market from storage via UI")
 	if host.is_empty():
 		return
+	ui.begin_edit_existing(host.id)
+	_check_workbench_pan(ui, ctrl.camera_rig)
+	var camera_before := ctrl.camera_rig.desired_target_pos
+	_press_key(ui, KEY_RIGHT)
+	check(ui._cand_cell == cell + Vector2i.RIGHT and ctrl.camera_rig.desired_target_pos == camera_before,
+		"right arrow nudges only the selected item")
+	_press_key(ui, KEY_ESCAPE)
 	for dx in 2:
 		var res := trees.place_furniture_from_pocket(dx, Vector2i.ZERO, Vector2i.ZERO, 0, cell + Vector2i(dx, 0), [], home, catalog)
 		check(res.ok and res.entry.meta.surface_slot == dx and not res.entry.blocking, "market slot %d" % dx)

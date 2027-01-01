@@ -127,6 +127,9 @@ func _load_current_page() -> void:
 		_nameplate_fg = Color("#FAF8F0")
 	_full_text = "" if _menu_mode else String(pg.get("text", ""))
 	_tokens = M.tokenize_rich_text(_full_text)
+	# Wrapping omits newlines and leading spaces. Keep their time in the reveal sequence.
+	for i in _tokens.size():
+		_tokens[i]["reveal_index"] = i
 	_shown_chars = float(_tokens.size()) if _menu_mode else 0.0
 	_text_done = _menu_mode or _tokens.is_empty()
 	_choices = (pg.get("choices", []) as Array).duplicate(true)
@@ -441,6 +444,15 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
+func _visible_line(line: Array) -> Array:
+	if line.is_empty() or _text_done:
+		return line
+	var count := int(_shown_chars) - int(line[0].reveal_index)
+	if count <= 0:
+		return []
+	return line if count >= line.size() else line.slice(0, count)
+
+
 func _draw() -> void:
 	if not is_open:
 		return
@@ -546,16 +558,17 @@ func _draw() -> void:
 	var line_h := 34.0 if is_hi_raw else (19.0 if is_desk else 18.0)
 	var max_lines := 3 if is_hi_raw else 4
 	var max_w := lcd_r.size.x - pad_x * 2.0 - 22.0
-	var shown_n := clampi(int(_shown_chars), 0, _tokens.size())
-	var wrap_k := "%d|%d|%d|%d" % [_page_idx, shown_n, int(max_w), fsz]
+	var wrap_k := "%d|%d|%d" % [_page_idx, int(max_w), fsz]
 	if wrap_k != _cached_wrap_key:
 		_cached_wrap_key = wrap_k
-		var vis_tokens: Array = _tokens.slice(0, shown_n)
-		_cached_rich_lines = M.wrap_rich_tokens(vis_tokens, max_w, fsz)
+		_cached_rich_lines = M.wrap_rich_tokens(_tokens, max_w, fsz)
 	var use_f := M.get_bold_font() if fsz >= 24 else f
 	for i in range(mini(_cached_rich_lines.size(), max_lines)):
+		var line := _visible_line(_cached_rich_lines[i])
+		if line.is_empty():
+			continue
 		var ty := roundf(lcd_r.position.y + pad_top + float(i) * line_h + use_f.get_ascent(fsz))
-		M.draw_rich_text_line(self, use_f, Vector2(roundf(lcd_r.position.x + pad_x), ty), _cached_rich_lines[i] as Array, fsz, M.COL_SCREEN_INK)
+		M.draw_rich_text_line(self, use_f, Vector2(roundf(lcd_r.position.x + pad_x), ty), line, fsz, M.COL_SCREEN_INK)
 
 	# Page counter & bouncing Coral continuation pixel triangle
 	if _pages.size() > 1:

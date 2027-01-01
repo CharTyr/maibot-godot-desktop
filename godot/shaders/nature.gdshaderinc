@@ -3,6 +3,17 @@ global uniform vec4 mv_climate;
 // xyz: unit vector pointing toward sun, w: Lake District alpine mountain shadow strength (0.0 on Ocean Island / indoors / night)
 global uniform vec4 mv_lake_shadow;
 
+// Stable procedural cell seeds for mobile grass roots and river features.
+// Quantize the decimal offsets before mixing so small differences in floating
+// point evaluation never get amplified by fract() of a large product.
+vec2 mv_cell_noise(vec2 p) {
+	ivec2 cell = ivec2(floor(p * 10.0 + 0.5));
+	uint seed = uint(cell.x) * 374761393u + uint(cell.y) * 668265263u + 1013904223u;
+	seed = (seed ^ (seed >> 13u)) * 1274126177u;
+	seed = seed ^ (seed >> 16u);
+	return vec2(float(seed & 65535u), float(seed >> 16u)) * (1.0 / 65536.0);
+}
+
 vec3 mv_srgb_to_lin(vec3 c) {
 	vec3 cl = max(c, vec3(0.0));
 	return mix(cl / 12.92, pow((cl + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), cl));
@@ -78,6 +89,16 @@ float valley_cloud(vec2 p) {
 	s += 0.23 * mv_fast_sin(q.y * 1.23 - q.x * 0.55);
 	float edge = smoothstep(0.49, 1.33, s);
 	return mix(edge * 0.55, 1.0, mv_climate.x) * mv_climate.z;
+}
+
+// Keep the ordered pattern attached to the map. Fade each dot in/out as
+// the cloud crosses it, so a moving edge cannot toggle a full color step.
+float mv_cloud_dots(float cloud, float bayer) {
+	return smoothstep(0.33, 0.55, cloud + bayer * 0.15);
+}
+
+float mv_coast_pulse(vec2 wp, float t) {
+	return sin(t * 0.78 + wp.x * 0.032 + wp.y * 0.048);
 }
 
 // Synchronized Ocean Island beach wave run-up & receding wet-sand memory (shared by acnh_water & meadow_grass!).

@@ -48,6 +48,7 @@ uniform vec2 mouse_world_xz = vec2(9999.0, 9999.0);
 uniform sampler2D meadow_noise_lut : filter_nearest, repeat_enable;
 uniform bool has_noise_lut = false;
 uniform bool turbo_mode = false;
+uniform bool stable_ground = false;
 
 uniform bool show_build_grid = false;
 uniform bool grid_mode = false;
@@ -88,12 +89,14 @@ float bayer2x2_norm(ivec2 sp) {
 }
 
 float hash21(vec2 p) {
+	if (stable_ground) return mv_cell_noise(p).x;
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
 	return fract((p3.x + p3.y) * p3.z);
 }
 
 vec2 hash22(vec2 p) {
+	if (stable_ground) return mv_cell_noise(p);
 	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
 	p3 += dot(p3, p3.yzx + 33.33);
 	return fract((p3.xx + p3.yz) * p3.zy);
@@ -154,6 +157,9 @@ vec3 evalPixelBaseWind(vec2 worldXZ) {
 	);
 }
 
+// Mobile uses the same map-space light direction for eaves and canopies.
+const vec2 CAST_OFFSET = vec2(-0.98, 0.64);
+
 float evalSingleBldgBoxD(vec2 world_xz, vec4 br, vec2 axis) {
 	vec2 delta = world_xz - br.xy;
 	if (dot(delta, delta) > 256.0) {
@@ -163,15 +169,16 @@ float evalSingleBldgBoxD(vec2 world_xz, vec4 br, vec2 axis) {
 	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
 }
 
-vec2 sampleBuildingChemistry(vec2 world_xz, out vec4 out_br0, out vec2 out_ax0, out vec4 out_br1, out vec2 out_ax1) {
+vec3 sampleBuildingChemistry(vec2 world_xz, out vec4 out_br0, out vec2 out_ax0, out vec4 out_br1, out vec2 out_ax1) {
 	out_br0 = vec4(0.0);
 	out_ax0 = vec2(1.0, 0.0);
 	out_br1 = vec4(0.0);
 	out_ax1 = vec2(1.0, 0.0);
 	int b_cnt = min(bldg_count, 8);
 	if (b_cnt <= 0) {
-		return vec2(0.0);
+		return vec3(0.0);
 	}
+	float shadow = 0.0;
 	float chem = 0.0;
 	float inside = 0.0;
 	float best_d0 = 1e6;
@@ -204,8 +211,13 @@ vec2 sampleBuildingChemistry(vec2 world_xz, out vec4 out_br0, out vec2 out_ax0, 
 			inside = 1.0;
 		}
 		chem = max(chem, 1.0 - smoothstep(-0.1, 1.45, box_d));
+		if (stable_ground) {
+			vec2 cast_delta = delta - CAST_OFFSET;
+			vec2 roof = abs(vec2(dot(cast_delta, axis), dot(cast_delta, vec2(-axis.y, axis.x)))) - br.zw;
+			shadow = max(shadow, 1.0 - smoothstep(0.12, 0.52, length(max(roof, vec2(0.0)))));
+		}
 	}
-	return vec2(chem, inside);
+	return vec3(chem, inside, shadow);
 }
 
 vec2 sampleBuildingPairChemistry(vec2 world_xz, vec4 br0, vec2 ax0, vec4 br1, vec2 ax1) {
@@ -320,9 +332,13 @@ vec4 sampleTreeChemistry(ivec2 cell, vec2 world_xz, float world_y, vec2 wp, out 
 			if (dapple < 0.0) {
 				dapple = 0.66 + 0.34 * smoothstep(0.30, 0.72, vnoise(wp * 0.14 + vec2(4.7, -9.2)));
 			}
-			vec2 dt_can = dt - vec2(-0.16, -0.32) * r_sc;
+			vec2 dt_can = dt - (stable_ground ? CAST_OFFSET : vec2(-0.16, -0.32)) * r_sc;
 			float can_rad = ((style == 0) ? 2.45 : ((style == 1) ? 2.22 : ((style == 2) ? 1.95 : 2.18))) * r_sc;
 			float c_sh = (1.0 - smoothstep(can_rad * 0.24, can_rad, length(dt_can) + org_r * 0.82)) * dapple;
+			if (stable_ground) {
+				float radius = min(can_rad * 0.82, 3.15 - length(CAST_OFFSET) * r_sc);
+				c_sh = (1.0 - smoothstep(radius * 0.58, radius, length(dt_can) + org_r)) * dapple;
+			}
 			canopy_shade = max(canopy_shade, c_sh);
 
 			float sw_rad = ((style == 1) ? 1.56 : 1.10) * r_sc;
@@ -658,7 +674,21 @@ vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY, vec2
 	if (worldY < -0.195) {
 		vec3 dampCol = mv_srgb_lit(vec3(0.812, 0.716, 0.545)); // warm honey damp foreshore sand
 		vec3 wetCol  = mv_srgb_lit(vec3(0.735, 0.634, 0.470)); // glistening saturated wet sand left behind receding waves
-		if (oceanSwash) {
+		if (oceanSwash && stable_ground) {
+			// The wet edge and foam share the ocean's fixed grid and slow pulse.
+			float effY = worldY + bayer * 0.012 + (vnoise(p * 0.14) - 0.5) * 0.022;
+			if (effY < -0.32) {
+				vec3 aqua = mv_srgb_lit(vec3(0.555, 0.855, 0.862));
+				vec3 white = mv_srgb_lit(vec3(0.955, 0.980, 0.965));
+				float pulse = mv_coast_pulse(wp, TIME);
+				col = mix(wetCol, aqua, effY < -0.39 ? 1.0 : 0.65 + 0.04 * pulse);
+				if (effY > -0.342 || (effY > -0.365 && hash21(floor(p * 0.5)) > 0.74)) {
+					col = mix(col, white, 0.78 + 0.045 * pulse);
+				}
+			} else if (effY < -0.205) {
+				col = effY < -0.265 ? wetCol : dampCol;
+			}
+		} else if (oceanSwash) {
 			vec2 q_xz = (p + 0.5) / vec2(16.0, 8.0);
 			vec3 sw = eval_beach_swash(q_xz, TIME);
 			float surge01 = sw.x;
@@ -699,7 +729,7 @@ vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY, vec2
 				col = dampCol;
 			}
 		} else {
-			float swashPulse = sin(TIME * 1.35 + p.x * 0.02 + p.y * 0.025) * 0.010;
+			float swashPulse = stable_ground ? 0.0 : sin(TIME * 1.35 + p.x * 0.02 + p.y * 0.025) * 0.010;
 			float effY = worldY + swashPulse + bayer * 0.008;
 			if (effY < -0.245) {
 				col = (effY < -0.335) ? wetCol : dampCol;
@@ -753,7 +783,10 @@ void vertex() {
 }
 
 void fragment() {
-	vec2 wp = floor(v_world_pos.xz * vec2(16.0, 8.0)) + 0.5;
+	// On odd viewport widths a whole row of pixel centers can land exactly on
+	// integer texel boundaries. Resolve sub-texel interpolation error consistently.
+	vec2 ground_px = v_world_pos.xz * vec2(16.0, 8.0);
+	vec2 wp = floor(ground_px + (stable_ground ? 0.00390625 : 0.0)) + 0.5;
 	v_mtn_sh = valley_mountain_shadow(v_world_pos);
 
 	// Evaluate grid bounds & far_apron first to skip building, tree and shelter checks beyond the map.
@@ -775,13 +808,16 @@ void fragment() {
 	float treeRootSoil = 0.0;
 	float treeContactAO = 0.0;
 	float treeCanopyShade = 0.0;
+	float roofShade = 0.0;
 	float treeSnowShelter = 0.0;
 	float eaveShelter = 0.0;
 	if (!far_apron) {
-		vec2 bldg_chem = sampleBuildingChemistry(v_world_pos.xz, near_bldg_r0, near_bldg_a0, near_bldg_r1, near_bldg_a1);
+		vec2 groundXZ = stable_ground ? wp / vec2(16.0, 8.0) : v_world_pos.xz;
+		vec3 bldg_chem = sampleBuildingChemistry(groundXZ, near_bldg_r0, near_bldg_a0, near_bldg_r1, near_bldg_a1);
+		roofShade = bldg_chem.z;
 		chemNear = bldg_chem.x;
 		insideBldg = (bldg_chem.y > 0.5);
-		vec4 treeChem = sampleTreeChemistry(tc, v_world_pos.xz, v_world_pos.y, wp, treeStyle, treeRimLush);
+		vec4 treeChem = sampleTreeChemistry(tc, groundXZ, v_world_pos.y, wp, treeStyle, treeRimLush);
 		treeRootSoil = treeChem.x;
 		treeContactAO = treeChem.y;
 		treeCanopyShade = treeChem.z;
@@ -794,6 +830,11 @@ void fragment() {
 
 	// 1. Velvet meadow turf base (1-tap prebaked 256x256 RGBA8 LUT over 512 wp = 32m period, matching original wavelengths)
 	vec4 lutSample = has_noise_lut ? textureLod(meadow_noise_lut, wp * (1.0 / 512.0), 0.0) : vec4(0.0);
+	bool use_baked_noise = stable_ground && has_noise_lut;
+	if (use_baked_noise) {
+		// Use the same integer texel for both terrain and snow, including negative XZ.
+		lutSample = texelFetch(meadow_noise_lut, ivec2(floor(wp * 0.5)) & ivec2(255), 0);
+	}
 	float macroPatch = has_noise_lut ? lutSample.r : fbm2(wp * 0.010);
 	float midPatch   = has_noise_lut ? lutSample.g : vnoise(wp * 0.042 + vec2(31.4, 12.8));
 	float bayer      = bayer2x2_norm(ivec2(floor(wp)));
@@ -830,8 +871,13 @@ void fragment() {
 
 	// Crisp 3-band pixel-art velvet meadow pools with tight 1-2px 2x2 Bayer transition (matches toon_palette_opaque!)
 	float tierLift = clamp(v_world_pos.y * 0.042, 0.0, 0.12);
-	float turfVal = clamp(macroPatch * 0.66 + midPatch * 0.22 + breezeSwell * 0.12 + tierLift - 0.04, 0.0, 1.0) + bayer * 0.042;
+	// Keep the palette boundaries fixed. Apply the breeze as a small continuous
+	// change in luminance instead of switching whole patches between shades.
+	float turfVal = clamp(macroPatch * 0.66 + midPatch * 0.22 + (stable_ground ? 0.5 : breezeSwell) * 0.12 + tierLift - 0.04, 0.0, 1.0) + bayer * 0.042;
 	vec3 baseTurf = (turfVal > 0.64) ? turfWarm : ((turfVal > 0.30) ? turfMid : turfDeep);
+	if (stable_ground) {
+		baseTurf *= 1.0 + (breezeSwell - 0.5) * 0.04 * (1.0 - snow_cover);
+	}
 	baseTurf *= mix(1.0, 0.89, localWet * 0.55);
 
 	// 2. Single-pass 3x3 Grid Cell Register Cache
@@ -1178,17 +1224,20 @@ void fragment() {
 	float snowMask = 0.0;
 	if (snow_cover > 0.01 && !(onConstructed && isLegacyStream)) {
 		// World-locked, irregular wind ridges instead of a periodic diagonal screen-wide stripe.
-		float driftWave = vnoise(vec2(wp.x + wp.y * 0.45, wp.y - wp.x * 0.3) * vec2(0.026, 0.068));
-		float moundVal = vnoise(wp * 0.085 + vec2(11.3, 4.7)) * 0.62 + vnoise(wp * 0.18 + vec2(3.1, 17.9)) * 0.38;
+		// On mobile use the precomputed noise octaves rather than feeding
+		// per-fragment floating point hashes into discrete snow color thresholds.
+		float driftWave = use_baked_noise ? lutSample.b : vnoise(vec2(wp.x + wp.y * 0.45, wp.y - wp.x * 0.3) * vec2(0.026, 0.068));
+		float moundVal = use_baked_noise ? texelFetch(meadow_noise_lut, ivec2(floor(wp)) & ivec2(255), 0).g
+			: vnoise(wp * 0.085 + vec2(11.3, 4.7)) * 0.62 + vnoise(wp * 0.18 + vec2(3.1, 17.9)) * 0.38;
 		float driftVal = macroPatch * 0.38 + midPatch * 0.22 + moundVal * 0.26 + driftWave * 0.14;
 		float shelterCut = eaveShelter * 0.58 + treeSnowShelter * 0.50 + (insideBldg ? 0.90 : 0.0);
 		float pathThin = onConstructed ? 0.36 : 0.0;
-		float peekCut = smoothstep(0.68, 0.90, vnoise(wp * 0.045 + vec2(52.1, 19.4))) * 0.34;
+		float peekCut = smoothstep(0.68, 0.90, use_baked_noise ? 1.0 - lutSample.b : vnoise(wp * 0.045 + vec2(52.1, 19.4))) * 0.34;
 		float snowSignal = driftVal + snow_cover * 0.44 - shelterCut - pathThin - peekCut + bayer * 0.055;
 		snowMask = step(0.36, snowSignal) * snow_cover;
 		if (snowMask > 0.01) {
 			float ridgeLit = smoothstep(0.28, 0.78, driftWave * 0.62 + moundVal * 0.38);
-			float sBand = clamp(driftVal * 1.12 - 0.10 + ridgeLit * 0.22 + tierLift * 0.85, 0.0, 1.0) + bayer * 0.045;
+			float sBand = clamp(driftVal * 1.12 - 0.10 + ridgeLit * 0.22 + tierLift * 0.85, 0.0, 1.0) + bayer * (stable_ground ? 0.085 : 0.045);
 			vec3 snowDeep   = mv_srgb_lit(vec3(0.665, 0.728, 0.848)); // Crisp shaded blue-lavender snow trough
 			vec3 snowHollow = mv_srgb_lit(vec3(0.758, 0.806, 0.892)); // Cool periwinkle wind-shadow slope
 			vec3 snowPowder = mv_srgb_lit(vec3(0.845, 0.868, 0.905)); // Soft powder mid-tone
@@ -1197,7 +1246,7 @@ void fragment() {
 			if (treeCanopyShade > 0.18 || treeRootSoil > 0.18) {
 				if (treeRootSoil + bayer * 0.06 > 0.36) {
 					snowCol = snowDeep;
-				} else if (treeCanopyShade + bayer * 0.06 > 0.32) {
+				} else if (treeCanopyShade + bayer * (stable_ground ? 0.18 : 0.06) > 0.32) {
 					snowCol = snowHollow;
 				}
 			}
@@ -1264,7 +1313,9 @@ void fragment() {
 		vec2 mouse_wp = mouse_world_xz * vec2(16.0, 8.0);
 		bool hasNearbyMouse = dot(wp - mouse_wp, wp - mouse_wp) < 260.0;
 		float spawnThresh = 0.86 - effGrassDens * 0.44;
-		vec3 pixelBaseWind = evalPixelBaseWind(v_world_pos.xz);
+		// One-pixel blades otherwise blink in and out against bright snow.
+		// Keep touch and foot interaction independent of ambient wind.
+		vec3 pixelBaseWind = stable_ground ? vec3(0.0) : evalPixelBaseWind(v_world_pos.xz);
 		vec2 cellFracPx = wp - vec2(baseCell) * CELL;
 		int dx_min = -1;
 		int dx_max = 1;
@@ -1293,7 +1344,8 @@ void fragment() {
 					continue;
 				}
 
-				float rootClumpBase = has_noise_lut ? textureLod(meadow_noise_lut, root * (1.0 / 512.0), 0.0).b : fbm2(root * 0.017 + vec2(5.2, -9.4));
+				float rootClumpBase = use_baked_noise ? texelFetch(meadow_noise_lut, ivec2(floor(root * 0.5)) & ivec2(255), 0).b
+					: (has_noise_lut ? textureLod(meadow_noise_lut, root * (1.0 / 512.0), 0.0).b : fbm2(root * 0.017 + vec2(5.2, -9.4)));
 				float subClump = hash21(cf + vec2(13.1, 29.7));
 				float approxDensity = rootClumpBase * 0.74 + subClump * 0.26;
 				if (approxDensity + densityMargin < spawnThresh) {
@@ -1505,17 +1557,26 @@ void fragment() {
 		}
 	}
 
+	if (stable_ground) {
+		// A single coverage mask avoids double-darkening overlapping shadows.
+		float coverage = max(treeCanopyShade, roofShade);
+		float cast = floor(coverage * 3.0 + 0.5 + bayer) / 3.0;
+		grassCol *= mix(vec3(1.0), vec3(0.61, 0.69, 0.83), cast * (0.58 + 0.42 * sunnyDayLift));
+	}
 	// 4. Drifting cloud shadows (crisp 2-step toon cloud veil matching trees & buildings!) & subtle sunlight lift
 	float nightApprox = clamp((time_shade_bias - 0.55) * 1.6, 0.0, 1.0);
 	float cloudMask = 0.0;
 	if (cloud_shadow_strength > 0.005 && nightApprox < 0.95) {
 		float rawCloud = valley_cloud(v_world_pos.xz) * mix(min(1.0, cloud_shadow_strength * 2.2), 1.0, mv_climate.x);
-		cloudMask = step(0.44, rawCloud + bayer * 0.06) * 0.52;
-		if (cloudMask > 0.01) {
+		cloudMask = (stable_ground ? mv_cloud_dots(rawCloud, bayer) : step(0.44, rawCloud + bayer * 0.06)) * 0.52;
+		if (cloudMask > 0.01 || stable_ground) {
 			grassCol = mix(grassCol, grassCol * vec3(0.80, 0.86, 0.95), cloudMask);
 		}
 	}
-	if (sunnyDayLift > 0.02 && cloudMask < 0.01) {
+	if (stable_ground) {
+		sunnyDayLift *= 1.0 - cloudMask / 0.52;
+	}
+	if (sunnyDayLift > 0.02 && (stable_ground || cloudMask < 0.01)) {
 		float lumD = dot(grassCol, vec3(0.299, 0.587, 0.114));
 		float hiProt = (1.0 - smoothstep(0.70, 0.90, lumD) * 0.80) * (1.0 - snow_cover * 0.65);
 		grassCol = grassCol * mix(vec3(1.0), vec3(1.035, 1.022, 0.975), sunnyDayLift * hiProt * (1.0 - v_mtn_sh));

@@ -164,6 +164,7 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 				c_arrival_steps_by_id[ag_id] = ag
 
 	var c_recipes: Array = diy_doc.get("recipes", []) as Array if (diy_doc.get("recipes") is Array) else []
+	preload("res://scripts/isle/pasture/almanac.gd").register(c_items,c_recipes)
 	var c_recipes_by_id: Dictionary = {}
 	for r in c_recipes:
 		if r is Dictionary:
@@ -500,7 +501,7 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 			var tags: Array = d.get("tags", []) as Array if (d.get("tags") is Array) else []
 			if cat == "furniture":
 				# S1-P1-15: Exclude unsellable/no_sell/keepsake/exhibition/creel + AI UGC + M5-M8 exclusives from ordinary furniture drop pool!
-				if not (tags.has("unsellable") or tags.has("no_sell") or tags.has("keepsake") or tags.has("exhibition") or tags.has("creel") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event")):
+				if not (tags.has("ranch") or tags.has("unsellable") or tags.has("no_sell") or tags.has("keepsake") or tags.has("exhibition") or tags.has("creel") or tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event")):
 					c_furn_pool.append(k_id)
 			elif cat == "shell":
 				c_shell_pool.append(k_id)

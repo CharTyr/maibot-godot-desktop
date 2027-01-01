@@ -17,6 +17,7 @@ const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 
 signal closed()
+signal birds_requested()
 
 const SILHOUETTE_MODULATE: Color = Color(0.26, 0.21, 0.19, 0.44)
 
@@ -24,6 +25,7 @@ const TABS: Array[Dictionary] = [
 	{"id": "fish", "label": "鱼类", "icon": "fish"},
 	{"id": "bug", "label": "昆虫", "icon": "butterfly"},
 	{"id": "sea", "label": "海产", "icon": "snorkel"},
+	{"id":"birds","label":"鸟类","icon":"leaf"},
 ]
 
 const HABITAT_ZH := {
@@ -150,7 +152,38 @@ func setup(p_db: IsleContentDBScript, p_critterpedia: IsleCritterpediaScript, p_
 	thumb_baker = p_baker
 
 
+var journal
+
+func get_journal():
+	if journal==null:
+		journal=preload("res://scripts/isle/pasture/journal.gd").new()
+		add_child(journal)
+		journal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		journal.closed.connect(func():
+			is_open=false
+			hide()
+			z_index=0
+			closed.emit()
+		)
+	return journal
+
+func reading_journal()->bool:
+	return journal!=null and journal.is_open
+
+func show_journal(controller,page,pid,aid,data):
+	IsleMotionScript.cancel_motion(self)
+	scale=Vector2.ONE
+	is_open=true
+	show()
+	z_index=1
+	# The album can be open below the loupe. Match pointer order to draw order.
+	move_to_front()
+	set_process(false)
+	get_journal().open(controller,page,pid,aid,data)
+	queue_redraw()
+
 func open_modal(initial_tab: String = "fish") -> void:
+	if reading_journal(): journal.close_modal()
 	_tab_id = initial_tab if initial_tab in ["fish", "bug", "sea"] else "fish"
 	is_open = true
 	visible = true
@@ -170,6 +203,9 @@ func open_modal(initial_tab: String = "fish") -> void:
 
 
 func close_modal() -> void:
+	if reading_journal():
+		journal.close_modal()
+		return
 	if not is_open:
 		return
 	is_open = false
@@ -303,7 +339,7 @@ func _compute_layout() -> void:
 	_tab_rects.clear()
 	var tx := px + pad
 	var ty := hdr_y + hdr_h + tab_gap_y
-	var tw := 106.0 if _is_compact else 112.0
+	var tw := minf(106.0 if _is_compact else 112.0, floorf((pw-pad*2.-18.)/4.))
 	var th := 22.0 if not is_large else 28.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
@@ -392,6 +428,10 @@ func _gui_input(event: InputEvent) -> void:
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
 				var next_id := String(TABS[ti]["id"])
+				if next_id=="birds":
+					birds_requested.emit()
+					accept_event()
+					return
 				if next_id != _tab_id:
 					_tab_id = next_id
 					_page = 0
@@ -454,6 +494,7 @@ func _has_morph(collected: Array, keys: Array) -> bool:
 
 
 func _draw() -> void:
+	if reading_journal(): return
 	if (not is_open and not IsleMotionScript.is_closing(self)) or db == null or critterpedia == null:
 		return
 	if _layout_dirty or _layout_vp_size != size:
@@ -487,7 +528,8 @@ func _draw() -> void:
 		var active := (tid == _tab_id)
 		var tk := "tab_%d" % ti
 		var tot := db.fish.size() if tid == "fish" else (db.bugs.size() if tid == "bug" else db.sea_creatures.size())
-		var got := critterpedia.count_caught_in_category(tid)
+		if tid=="birds": tot=0
+		var got := critterpedia.count_caught_in_category(tid) if tid!="birds" else 0
 		var lbl := "%s %d/%d" % [String(TABS[ti]["label"]), got, tot] if tot > 0 else String(TABS[ti]["label"])
 		M.draw_icon_keycap(
 			self,

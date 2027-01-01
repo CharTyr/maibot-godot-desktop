@@ -105,6 +105,8 @@ var _page_prev_rect: Rect2 = Rect2()
 var _page_next_rect: Rect2 = Rect2()
 
 # Lightbox hitboxes
+var bird_photo: Callable
+var _bird_image := Rect2()
 var _lb_frame_rect: Rect2 = Rect2()
 var _lb_prev_rect: Rect2 = Rect2()
 var _lb_frame_btn_rect: Rect2 = Rect2()
@@ -1012,6 +1014,16 @@ func _gui_input(event: InputEvent) -> void:
 				_sync_kstate()
 				_request_redraw()
 			return
+		if _selected_idx>=0 and _selected_idx<_photos.size() and not _confirm_delete and _bird_image.has_point(mb.position) and mb.button_index in [MOUSE_BUTTON_LEFT,MOUSE_BUTTON_WHEEL_UP]:
+			var path: String = _photos[_selected_idx].path
+			var tex := _get_or_request_photo_texture(path)
+			var uv: Vector2 = (mb.position - _bird_image.position) / _bird_image.size
+			if tex != null:
+				var crop := _compute_aspect_crop_src(tex, _bird_image)
+				uv = (crop.position + uv * crop.size) / tex.get_size()
+			if bird_photo.is_valid() and bird_photo.call(path, uv, mb.button_index == MOUSE_BUTTON_WHEEL_UP):
+				accept_event()
+				return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			var step := -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1
 			if _selected_idx >= 0 and _selected_idx < _photos.size():
@@ -1347,6 +1359,7 @@ func _draw() -> void:
 					cap_txt = M.fit_text_px(caption_s, cap_max_w - tail_w, 12) + tail_s
 				else:
 					cap_txt = M.fit_text_px("%s  %s" % [date_short_s, idx_tag], cap_max_w, 12)
+		_bird_image=photo_r
 		var lb_chin_y := M.text_baseline_y(photo_r.end.y, _lb_frame_rect.end.y - photo_r.end.y, 12)
 		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 8.0, lb_chin_y), M.fit_text_px(cap_txt, cap_max_w, 12), HORIZONTAL_ALIGNMENT_CENTER, cap_max_w, 12, M.COL_INK_DEEP)
 

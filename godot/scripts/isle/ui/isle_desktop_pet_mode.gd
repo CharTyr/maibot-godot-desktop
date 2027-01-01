@@ -758,6 +758,11 @@ func _is_graphical_host() -> bool:
 	return DisplayServer.get_name() != "headless"
 
 
+func _can_manage_native_window() -> bool:
+	# Embedded runs render the pet inside the editor. The host owns window geometry and input.
+	return _is_graphical_host() and not Engine.is_embedded_in_editor()
+
+
 func _compute_screen_scale_for_screen(screen_idx: int) -> int:
 	if not _is_graphical_host():
 		return 1
@@ -946,22 +951,24 @@ func enter_mode(target_cid: String = "") -> Dictionary:
 	var pet_nm := get_pet_resident_name().strip_edges()
 
 	root_win.title = pet_nm if not pet_nm.is_empty() else "MaiValley"
-	root_win.content_scale_size = Vector2i.ZERO
-	root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
-	root_win.content_scale_factor = 1.0
+	if _can_manage_native_window():
+		root_win.content_scale_size = Vector2i.ZERO
+		root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+		root_win.content_scale_factor = 1.0
 	_pending_fullscreen_apply = false
 	_windowed_timeout = 0.0
 	_pending_pet_sz = pet_sz
 	_pending_pet_pos = target_pos
 
 	# Step out of Fullscreen / Exclusive Fullscreen / Maximized cleanly before applying transparent borderless flags
-	if root_win.mode != Window.MODE_WINDOWED:
+	if not _can_manage_native_window():
+		Engine.max_fps = PET_MAX_FPS
+	elif root_win.mode != Window.MODE_WINDOWED:
 		root_win.mode = Window.MODE_WINDOWED
-		if _is_graphical_host():
-			_pending_fullscreen_apply = true
-			_windowed_timeout = 3.0
-			Engine.max_fps = PET_MAX_FPS
-	elif _is_graphical_host():
+		_pending_fullscreen_apply = true
+		_windowed_timeout = 3.0
+		Engine.max_fps = PET_MAX_FPS
+	else:
 		_apply_pet_window_flags(root_win, pet_sz, target_pos)
 
 	if not root_win.focus_exited.is_connected(_on_root_focus_exited):
@@ -1029,7 +1036,7 @@ func enter_mode(target_cid: String = "") -> Dictionary:
 
 
 func _apply_pet_window_flags(root_win: Window, pet_sz: Vector2i, target_pos: Vector2i) -> void:
-	if root_win == null or not _is_graphical_host():
+	if root_win == null or not _can_manage_native_window():
 		return
 	root_win.borderless = true
 	root_win.always_on_top = true
@@ -1046,7 +1053,7 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 		_free_standby_source_actor()
 		return {"ok": true, "already_inactive": true}
 	var root_win := _get_root_window()
-	if is_active and _is_graphical_host() and root_win != null and not _pending_fullscreen_apply:
+	if is_active and _can_manage_native_window() and root_win != null and not _pending_fullscreen_apply:
 		_remembered_pet_pos = root_win.position
 		_has_remembered_pet_pos = true
 
@@ -1092,9 +1099,9 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 		var win_focused_now: bool = root_win.has_focus() if _is_graphical_host() else not _is_game_unfocused_throttled()
 		if root_win.focus_exited.is_connected(_on_root_focus_exited):
 			root_win.focus_exited.disconnect(_on_root_focus_exited)
-		root_win.mouse_passthrough_polygon = PackedVector2Array()
 		last_passthrough_polygon = PackedVector2Array()
-		if _is_graphical_host() and not _saved_win.is_empty():
+		if _can_manage_native_window() and not _saved_win.is_empty():
+			root_win.mouse_passthrough_polygon = PackedVector2Array()
 			var prev_mode := int(_saved_win.get("mode", Window.MODE_WINDOWED))
 			root_win.mouse_passthrough = bool(_saved_win.get("mouse_passthrough", false))
 			root_win.transparent_bg = bool(_saved_win.get("transparent_bg", false))
@@ -1179,7 +1186,7 @@ func _restore_window_mode_deferred(target_mode: int) -> void:
 	if is_active:
 		return
 	var root_win := _get_root_window()
-	if root_win != null and _is_graphical_host():
+	if root_win != null and _can_manage_native_window():
 		root_win.mode = target_mode
 
 
@@ -1203,7 +1210,7 @@ func step_zoom(delta_step: int) -> bool:
 		_chat_shrink_pending = false
 	var next_compact_sz := _resolve_pet_window_size(zoom_index, scr)
 	var next_sz := _resolve_active_window_size(next_compact_sz)
-	if root_win != null and _is_graphical_host():
+	if root_win != null and _can_manage_native_window():
 		var old_sz := root_win.size
 		var delta_sz := old_sz - next_sz
 		var anchored_pos := root_win.position + Vector2i(delta_sz.x / 2, delta_sz.y)
@@ -1379,7 +1386,7 @@ func _resize_for_chat_drawer_toggle() -> void:
 	var scr := root_win.current_screen if (root_win != null and _is_graphical_host()) else 0
 	var compact_sz := _compact_pet_sz if (_compact_pet_sz.x >= 160 and _compact_pet_sz.y >= 200) else _resolve_pet_window_size(zoom_index, scr)
 	var next_sz := _resolve_active_window_size(compact_sz)
-	if root_win != null and _is_graphical_host() and not _pending_fullscreen_apply:
+	if root_win != null and _can_manage_native_window() and not _pending_fullscreen_apply:
 		var old_pos := root_win.position
 		root_win.size = next_sz
 		root_win.position = _clamp_window_pos_to_screen(old_pos, next_sz, old_pos + next_sz / 2)
@@ -2280,7 +2287,7 @@ func _finish_pointer_release(allow_click: bool) -> void:
 	_pet_presenter.set_dragging(false)
 	var root_win := _get_root_window()
 	if was_dragging:
-		if root_win != null and _is_graphical_host():
+		if root_win != null and _can_manage_native_window():
 			_remembered_pet_pos = root_win.position
 			_has_remembered_pet_pos = true
 			if OS.get_name() != "Windows" and not last_passthrough_polygon.is_empty():
@@ -2405,7 +2412,7 @@ func _process(delta: float) -> void:
 		_request_passthrough_refresh(3)
 
 	# 1. Handle active window dragging across screens with smooth clamping (NEVER while dragging chat scrollbar!)
-	if _lmb_down and not _chat_sb_dragging and _is_graphical_host() and root_win != null and not _pending_fullscreen_apply:
+	if _lmb_down and not _chat_sb_dragging and _can_manage_native_window() and root_win != null and not _pending_fullscreen_apply:
 		var cur_mouse := DisplayServer.mouse_get_position()
 		var d := cur_mouse - _drag_down_mouse
 		if not _dragging and Vector2(float(d.x), float(d.y)).length() > DRAG_THRESHOLD_PX:
@@ -2421,7 +2428,7 @@ func _process(delta: float) -> void:
 
 	var overlay_dirty := false
 	# 1b. Poll global cursor hover so unfocused macOS/Windows desktop pets still reveal [返回小岛] on hover
-	if _is_graphical_host() and root_win != null and not _pending_fullscreen_apply and not _dragging:
+	if _can_manage_native_window() and root_win != null and not _pending_fullscreen_apply and not _dragging:
 		var m_global := DisplayServer.mouse_get_position()
 		var local_m := Vector2(float(m_global.x - root_win.position.x), float(m_global.y - root_win.position.y))
 		var in_win := local_m.x >= 0.0 and local_m.y >= 0.0 and local_m.x <= float(root_win.size.x) and local_m.y <= float(root_win.size.y)
@@ -2701,7 +2708,7 @@ func _rebuild_passthrough_polygon() -> void:
 			best_poly = poly
 
 	last_passthrough_polygon = best_poly
-	if _is_graphical_host() and not _dragging and OS.get_name() != "Windows":
+	if _can_manage_native_window() and not _dragging and OS.get_name() != "Windows":
 		root_win.mouse_passthrough_polygon = best_poly
 
 

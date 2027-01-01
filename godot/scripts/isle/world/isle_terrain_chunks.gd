@@ -155,6 +155,7 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	mat_cliff = catalog.get_surface_material("palette", "warm", {}, false) if catalog != null else null
 	mat_water = ShaderMaterial.new()
 	mat_water.shader = WaterShader
+	mat_water.set_shader_parameter("stable_water", OS.has_feature("android"))
 	mat_water.set_shader_parameter("chamfer_banks", true)
 	mat_water.set_shader_parameter("chamfer_cut_m", CHAMFER_CUT)
 	mat_water.set_shader_parameter("fillet_cut_m", WATER_CORNER_CUT)

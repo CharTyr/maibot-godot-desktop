@@ -127,6 +127,7 @@ func _run() -> void:
 	await _test_3_hud_cleanup_hover_and_nook_phone(k)
 	await _test_4_tool_ring_clean_copy(k)
 	await _test_5_fast_double_click_and_tree_safety(k)
+	_test_6_craft_feedback(k)
 
 	k.shutdown_kernel()
 	game.queue_free()
@@ -134,6 +135,59 @@ func _run() -> void:
 	_cleanup_temp_dir(_temp_save_dir)
 	print("ISLE_HUD_PHONE_DBLCLICK_R34_CHECK pass=%d fail=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)
+
+
+func _test_6_craft_feedback(k: Node) -> void:
+	k.teleport_player_to_cell(k.tile_map.get_plaza_origin() + Vector2i(4, 3))
+	k.pockets.unequip()
+	for i in k.pockets.slots.size():
+		k.pockets.slots[i] = {}
+	k.home.storage_items.clear()
+	k.pockets.add_item("tree_branch", 7)
+	k.pockets.add_item("stone", 2)
+	k.ui_root.open_diy(true)
+	var ui = k.ui_root.diy_modal
+	ui._selected_recipe_id = "diy_flimsy_axe"
+	ui.refresh()
+	k.ui_root.hud.clear_toast()
+	var requests := []
+	ui.craft_requested.connect(func(rid: String, qty: int) -> void: requests.append([rid, qty]))
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = ui._craft_btn_rect.get_center()
+	ui._gui_input(_left_button(click.position, true))
+	ui._gui_input(_left_button(click.position, false))
+	ui._process(0.6)
+	ui._process(0.6)
+	_assert(requests.size() == 1 and k.pockets.count_item("tool_flimsy_axe") == 1
+		and k.pockets.count_item("tree_branch") == 2 and k.pockets.count_item("stone") == 1,
+		"6.1 One click crafts exactly one axe, leaving two branches and one stone", [requests, k.ui_root.hud._toast_text])
+	var state: Dictionary = ui._craft_button_state()
+	_assert(k.ui_root.hud._toast_text.is_empty() and state.label == "已制作 ×1" and not state.enabled,
+		"6.2 The completed axe takes precedence over the next batch's material check")
+	ui._gui_input(_left_button(click.position, true))
+	ui._gui_input(_left_button(click.position, false))
+	ui._process(0.6)
+	_assert(requests.size() == 1, "6.3 The exhausted recipe cannot submit another craft")
+	k.pockets.add_item("tree_branch", 18)
+	k.pockets.add_item("stone", 3)
+	ui.refresh()
+	ui._gui_input(_left_button(ui._batch_inc_rect.get_center(), true))
+	ui._gui_input(_left_button(ui._batch_inc_rect.get_center(), false))
+	_assert(ui._batch_qty == 2 and ui._craft_success.is_empty(), "6.4 Changing quantity checks the new batch normally")
+	ui._gui_input(_left_button(click.position, true))
+	ui._gui_input(_left_button(click.position, false))
+	ui._process(0.6)
+	state = ui._craft_button_state()
+	_assert(state.enabled and state.label == "再次制作" and k.pockets.count_item("tool_flimsy_axe") == 3,
+		"6.5 A second batch stays available when materials suffice")
+	ui._gui_input(_left_button(click.position, true))
+	ui._gui_input(_left_button(click.position, false))
+	ui._process(0.6)
+	_assert(ui._craft_button_state().label == "已制作 ×2" and k.pockets.count_item("tool_flimsy_axe") == 5,
+		"6.6 Finishing the last batch reports the actual output quantity")
+	ui.close_modal()
 
 
 func _test_1_stationary_fps_and_focus_pet_hygiene(game: Control, k: Node) -> void:
@@ -797,6 +851,25 @@ func _test_4_tool_ring_clean_copy(k: Node) -> void:
 	ring.close_ring()
 
 
+func _tap_pan_key(k: Node, key: Key) -> void:
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = key
+		event.pressed = pressed
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		if pressed:
+			k.player_controller._process(0.05)
+
+
+func _release_left(k: Node, point: Vector2) -> void:
+	var release := InputEventMouseButton.new()
+	release.position = point
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	k.ui_root.get_ui_viewport().push_input(release, true)
+
+
 func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 	# Equip stone axe (non-felling wood-harvesting axe: 3 chops harvest wood, 4th must NEVER fall through to fell_tree!)
 	k.pockets.unequip()
@@ -837,16 +910,24 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 	var screen_pt := Vector2(330.0, 207.0)
 	var ui_pt: Vector2 = k.ui_root.screen_to_ui(screen_pt)
 
-	# Helper: perform fast double-click on tree (Click #1 opens menu, Click #2 within 400ms at anchor executes first action)
+	# A touch is already up when the controller dispatches. No simulated mouse hold.
+	k._on_world_left_clicked(screen_pt, hit.merged({"touch_tap": true}))
+	cm._update_hold(Time.get_ticks_msec(), false)
+	_assert(cm.is_open and not cm._drag_select and cm._actions.size() >= 2
+		and cm._actions[0].kind == "chop_tree" and not k.rocks_dig.tree_chops_today.has(tree_pid),
+		"Touch release opens tree choices without executing an axe action")
+	cm.close_menu()
+
+	# Short taps stay quiet, but the second tap can still harvest wood.
+	var second_hit := hit.merged({"is_double_click": true})
 	for chop_n in range(1, 4):
 		k._on_world_left_clicked(screen_pt, hit)
-		_assert(cm.is_open and cm._actions.size() >= 2 and String(cm._actions[0].get("kind", "")) == "chop_tree", "5.%da Click #1 on tree opens multi-option menu with 取木 first" % chop_n)
-		var mb2 := InputEventMouseButton.new()
-		mb2.button_index = MOUSE_BUTTON_LEFT
-		mb2.pressed = true
-		mb2.double_click = true
-		mb2.position = ui_pt
-		cm._input(mb2)
+		cm._update_hold(cm._hold_started_ms + cm.HOLD_MS - 1, true)
+		_assert(not cm.is_open and cm._actions.size() >= 2 and String(cm._actions[0].get("kind", "")) == "chop_tree", "5.%da Click #1 on tree waits without opening the menu" % chop_n)
+		_release_left(k, ui_pt)
+		_assert(not cm.is_open and cm._hold_started_ms < 0, "Short release cancels the pending ring")
+		k._on_world_left_clicked(screen_pt, second_hit)
+		_release_left(k, ui_pt)
 		await process_frame
 		var chops_now: int = int(k.rocks_dig.tree_chops_today.get(tree_pid, 0))
 		_assert(
@@ -863,7 +944,7 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 	var a0_4th: Dictionary = cm._actions[0] if not cm._actions.is_empty() else {}
 	var a1_4th: Dictionary = cm._actions[1] if cm._actions.size() >= 2 else {}
 	_assert(
-		cm.is_open
+		not cm.is_open
 		and bool(a0_4th.get("disabled", false))
 		and String(a0_4th.get("label", "")) == "今日已取满"
 		and String(a1_4th.get("kind", "")) == "fell_tree"
@@ -871,12 +952,9 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 		"5.4a After 3 chops, actions[0] is disabled '今日已取满' and '砍断' carries no_double_click=true",
 		{"a0": a0_4th, "a1": a1_4th}
 	)
-	var mb4 := InputEventMouseButton.new()
-	mb4.button_index = MOUSE_BUTTON_LEFT
-	mb4.pressed = true
-	mb4.double_click = true
-	mb4.position = ui_pt
-	cm._input(mb4)
+	_release_left(k, ui_pt)
+	k._on_world_left_clicked(screen_pt, second_hit)
+	_release_left(k, ui_pt)
 	await process_frame
 	_assert(
 		not cm.is_open
@@ -886,6 +964,12 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 		"5.4b 4th fast double-click gently toasts depletion message and protects the tree from being felled",
 		{"toast": k.ui_root.hud._toast_text, "kind": String((k.tile_map.placements.get(tree_pid, {}) as Dictionary).get("kind", ""))}
 	)
+	k._on_world_left_clicked(screen_pt, hit)
+	cm._update_hold(cm._hold_started_ms + cm.HOLD_MS, true)
+	_assert(cm._drag_row_at(cm._row_rects[0].get_center()) == -1, "A disabled action cannot receive a drag")
+	var fell_button: Vector2 = cm._row_rects[1].get_center()
+	_assert(cm._drag_row_at(fell_button) == 1 and cm._drag_row_at(ui_pt.move_toward(fell_button, 20.0)) == -1, "Felling requires a direct hit, even when dragging in its direction")
+	_release_left(k, ui_pt)
 
 	# 5.5 Cabin showroom price ticket MUST NEVER auto-buy on fast double-click!
 	var ticket_dispatched := {"count": 0}
@@ -898,6 +982,10 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 		"balance": "持有 5,000 G",
 		"footprint": Vector2i(1, 1),
 	})
+	await process_frame
+	var ticket_cam: Vector3 = k.camera_rig.desired_target_pos
+	_tap_pan_key(k, KEY_D)
+	_assert(cm.is_open and k.camera_rig.desired_target_pos == ticket_cam, "5.5a Price tickets still block keyboard camera pan")
 	var mb_tk := InputEventMouseButton.new()
 	mb_tk.button_index = MOUSE_BUTTON_LEFT
 	mb_tk.pressed = true
@@ -952,8 +1040,95 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 		ticket_dispatched
 	)
 
-	# 5.9 Single-option double-click dedup: double-clicking a single-option bare-handed mature crop harvests ONCE and never triggers a 2nd action!
+	# With a shovel, the second action transplants the tree. Observe dispatch
+	# without removing the target needed for the camera and right-click tests.
 	k.pockets.unequip()
+	var bare: Array = k.resolve_world_actions(hit)
+	_assert(bare.size() == 1 and bare[0].kind == "tree", "Bare hands offer only shake on a mature tree")
+	k.stamina.current = 1
+	k.pockets.add_item("tool_shovel", 1)
+	k.pockets.equip_slot(1)
+	var listeners: Array = cm.action_selected.get_connections()
+	for listener in listeners:
+		cm.action_selected.disconnect(listener.callable)
+	var picked: Array = []
+	var observe := func(action: Dictionary) -> void: picked.append(action)
+	cm.action_selected.connect(observe)
+	k.camera_rig.focus_world_pos(tree_wp, true)
+	k._on_world_left_clicked(screen_pt, hit)
+	cm._update_hold(cm._hold_started_ms + cm.HOLD_MS, true)
+	_assert(cm.is_open and cm._drag_select and cm._radial_layout, "Holding opens a directional action ring")
+	var drag := InputEventMouseMotion.new()
+	drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+	drag.position = ui_pt + Vector2(36, 0)
+	k.ui_root.get_ui_viewport().push_input(drag, true)
+	_assert(cm._hover_row == 1, "Dragging toward the right action highlights it before reaching its button")
+	_release_left(k, ui_pt)
+	_assert(not cm.is_open and picked.is_empty(), "Releasing at the origin cancels the gesture")
+	k._on_world_left_clicked(screen_pt, hit)
+	cm._update_hold(cm._hold_started_ms + cm.HOLD_MS, true)
+	_release_left(k, drag.position)
+	_assert(not cm.is_open and picked.size() == 1 and picked[0].kind == "shovel_cell" and picked[0].cell == tree_cell, "Releasing toward the second action selects transplant once")
+	k._on_world_left_clicked(screen_pt, hit)
+	var esc := InputEventKey.new()
+	esc.keycode = KEY_ESCAPE
+	esc.pressed = true
+	k.ui_root.get_ui_viewport().push_input(esc, true)
+	_assert(not cm.is_open and cm._hold_started_ms < 0, "Escape cancels the hold before opening")
+	k._on_world_right_clicked(screen_pt, hit)
+	_assert(cm.is_open and not cm._drag_select, "Right click still opens a persistent action menu")
+	await process_frame
+	var before_actor: Vector3 = k.player_actor.global_position
+	var before_anchor: Vector2 = cm._anchor_pos
+	var before_pan: Vector3 = k.camera_rig.desired_target_pos
+	var editor := LineEdit.new()
+	k.ui_root.get_ui_viewport().add_child(editor)
+	editor.grab_focus()
+	_tap_pan_key(k, KEY_D)
+	_assert(editor.has_focus() and k.camera_rig.desired_target_pos == before_pan, "5.8a Typing in a focused editor still blocks camera pan")
+	editor.release_focus()
+	editor.queue_free()
+	_tap_pan_key(k, KEY_D)
+	_assert(
+		cm.is_open and k.player_controller.input_blocked and not k.player_controller.camera_framing_only
+		and k.camera_rig.desired_target_pos.x > before_pan.x
+		and k.player_actor.global_position.is_equal_approx(before_actor),
+		"5.8b D pans the camera with tree actions open, without moving the actor or enabling world clicks"
+	)
+	# Allow a full UI pixel of travel even on the small headless viewport.
+	k.camera_rig._process(0.1)
+	await process_frame
+	_assert(cm.is_open and cm._anchor_pos.x < before_anchor.x, "5.8c The action menu follows the clicked point as the camera pans")
+	_tap_pan_key(k, KEY_A)
+	_tap_pan_key(k, KEY_W)
+	var moved_up: bool = k.camera_rig.desired_target_pos.z < before_pan.z
+	_tap_pan_key(k, KEY_S)
+	_assert(moved_up and k.camera_rig.desired_target_pos.is_equal_approx(before_pan) and cm.is_open, "5.8d A, W and S also pan without selecting an action")
+	if cm.is_open and cm._row_rects.size() == 2:
+		var select := InputEventMouseButton.new()
+		select.button_index = MOUSE_BUTTON_LEFT
+		select.pressed = true
+		select.position = cm._row_rects[1].get_center()
+		cm._input(select)
+	_assert(not cm.is_open and picked.size() == 2 and picked[1].kind == "shovel_cell" and picked[1].cell == tree_cell, "5.8e The moved transplant button still targets the original tree")
+	cm.action_selected.disconnect(observe)
+	for listener in listeners:
+		cm.action_selected.connect(listener.callable, listener.flags)
+	k.pockets.unequip()
+	k.stamina.current = 0
+
+	k.camera_rig.focus_world_pos(tree_wp, true)
+	k._on_world_right_clicked(Vector2(1.0, screen_pt.y), hit)
+	var opened_at_edge: bool = cm.is_open
+	cm.action_selected.connect(td_cb)
+	_tap_pan_key(k, KEY_D)
+	k.camera_rig._process(0.1)
+	await process_frame
+	cm.action_selected.disconnect(td_cb)
+	_assert(opened_at_edge and not cm.is_open and ticket_dispatched.count == 0, "5.8f Panning a right-click target off screen dismisses the menu without acting")
+	cm.close_menu()
+
+	# 5.9 Single-option double-click dedup: double-clicking a single-option bare-handed mature crop harvests ONCE and never triggers a 2nd action!
 	var c_dbl := Vector2i(-1, -1)
 	var c_stand := Vector2i(-1, -1)
 	for cz in range(25, 85):

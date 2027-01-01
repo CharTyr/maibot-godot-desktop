@@ -391,7 +391,10 @@ var ui_sub_viewport: SubViewport = null
 var _rs_ui_vp_is_always: bool = true
 var _last_ui_hovered_ctrl: Control = null
 var ui_blit_rect: TextureRect = null
-var ui_pixel_scale: int = 1
+var ui_pixel_scale: float = 1.0
+var _ui_origin := Vector2.ZERO
+var _touch_size := 1
+const TOUCH_PREFS := "user://touch_ui.cfg"
 var root_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 var ui_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 
@@ -442,12 +445,33 @@ static func compute_ui_pixel_scale(root_sz: Vector2) -> int:
 	return clampi(mini(sx, sy), 1, 6)
 
 
+# Scale only the UI. Camera zoom and terrain picking stay in root coordinates.
+static func touch_pixel_scale(available: Vector2, root_scale: float, preset: int) -> float:
+	var target_height := [384.0, 304.0, 278.0][clampi(preset, 0, 2)] as float
+	var physical := available * root_scale
+	var desired := physical.y / target_height
+	# Prefer whole physical pixels for the bitmap font, especially on 1080p and 1216p.
+	if absf(desired - roundf(desired)) < 0.12:
+		desired = roundf(desired)
+	var limit := minf(physical.x / 480.0, physical.y / 276.0)
+	return maxf(1.0, minf(desired, limit) / root_scale)
+
+
+func _apply_touch_size(preset: int) -> void:
+	_touch_size = clampi(preset, 0, 2)
+	var prefs := ConfigFile.new()
+	prefs.set_value("display", "size", _touch_size)
+	if prefs.save(TOUCH_PREFS) != OK:
+		push_warning("无法保存界面大小")
+	_sync_viewport_sizes()
+
+
 func screen_to_ui(screen_pos: Vector2) -> Vector2:
-	return screen_pos / float(maxi(1, ui_pixel_scale))
+	return (screen_pos - _ui_origin) / ui_pixel_scale
 
 
 func ui_to_screen(ui_pos: Vector2) -> Vector2:
-	return ui_pos * float(maxi(1, ui_pixel_scale))
+	return ui_pos * ui_pixel_scale + _ui_origin
 
 
 func get_ui_viewport() -> Viewport:
@@ -798,6 +822,21 @@ func _apply_ctrl_rect(c: Variant, vis_sz: Vector2) -> void:
 		ctrl.queue_redraw()
 
 
+func _draw_safe_margins() -> void:
+	# Extend only the transparent/backdrop corner, never a button or its hit target.
+	var span := ui_blit_rect.size
+	var corner := Rect2(0, 0, 1, 1)
+	var tex := ui_blit_rect.texture
+	if _ui_origin.x > 0:
+		var strip := Vector2(_ui_origin.x, span.y)
+		ui_blit_rect.draw_texture_rect_region(tex, Rect2(Vector2(-strip.x, 0), strip), corner)
+		ui_blit_rect.draw_texture_rect_region(tex, Rect2(Vector2(span.x, 0), strip), corner)
+	if _ui_origin.y > 0:
+		var band := Vector2(root_viewport_size.x, _ui_origin.y)
+		ui_blit_rect.draw_texture_rect_region(tex, Rect2(-_ui_origin, band), corner)
+		ui_blit_rect.draw_texture_rect_region(tex, Rect2(Vector2(-_ui_origin.x, span.y), band), corner)
+
+
 func _sync_viewport_sizes() -> void:
 	if _desktop_pet_suspended or get_viewport() == null:
 		return
@@ -806,10 +845,23 @@ func _sync_viewport_sizes() -> void:
 		return
 	_last_vp_size = root_sz
 	root_viewport_size = root_sz
-	ui_pixel_scale = compute_ui_pixel_scale(root_sz)
-	var s_f := float(ui_pixel_scale)
-	var vp_w := maxi(1, int(ceilf(root_sz.x / s_f)))
-	var vp_h := maxi(1, int(ceilf(root_sz.y / s_f)))
+	var available := root_sz
+	_ui_origin = Vector2.ZERO
+	if OS.has_feature("android"):
+		var root_scale := get_window().content_scale_factor
+		var safe := Rect2(DisplayServer.get_display_safe_area())
+		var window := Rect2(Vector2.ZERO, Vector2(get_window().size))
+		# Keep the world full bleed. Mirror the inset so modal centers don't shift.
+		if window.encloses(safe) and safe.has_area():
+			var inset := safe.position.max(window.end - safe.end)
+			if inset.x < window.size.x * 0.12 and inset.y < window.size.y * 0.12:
+				_ui_origin = inset / root_scale
+				available -= _ui_origin * 2.0
+		ui_pixel_scale = touch_pixel_scale(available, root_scale, _touch_size)
+	else:
+		ui_pixel_scale = float(compute_ui_pixel_scale(root_sz))
+	var vp_w := maxi(1, ceili(available.x / ui_pixel_scale))
+	var vp_h := maxi(1, ceili(available.y / ui_pixel_scale))
 	var vis_sz := Vector2(float(vp_w), float(vp_h))
 	ui_viewport_size = vis_sz
 	if ui_sub_viewport != null:
@@ -818,8 +870,10 @@ func _sync_viewport_sizes() -> void:
 			ui_sub_viewport.size = next_vp_sz
 			mark_ui_viewport_dirty()
 	if ui_blit_rect != null:
-		ui_blit_rect.position = Vector2.ZERO
-		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
+		ui_blit_rect.position = _ui_origin
+		ui_blit_rect.size = vis_sz * ui_pixel_scale
+		if OS.has_feature("android"):
+			ui_blit_rect.queue_redraw()
 	for c in [world_bubble_overlay, hud, _title_screen, pentatonic_bar, harbor_overlay, context_menu, dialogue, desktop_confirm_overlay, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	_sync_room_wipe_aspect()
@@ -841,13 +895,16 @@ func _sync_viewport_sizes() -> void:
 func _input(event: InputEvent) -> void:
 	if _desktop_pet_suspended or _forwarding_input or ui_sub_viewport == null or event == null:
 		return
+	if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed and not is_input_blocked() and has_modal_built("camera_mode") and camera_mode.preview_bird(screen_to_ui(event.position)):
+		get_viewport().set_input_as_handled()
+		return
 	var ev_local: InputEvent = event
 	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventGesture:
 		if not _vp_mouse_inside:
 			_vp_mouse_inside = true
 			ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_ENTER)
-		var inv_s := 1.0 / float(maxi(1, ui_pixel_scale))
-		ev_local = event.xformed_by(Transform2D(0.0, Vector2(inv_s, inv_s), 0.0, Vector2.ZERO))
+		var inv_s := 1.0 / ui_pixel_scale
+		ev_local = event.xformed_by(Transform2D(0.0, Vector2(inv_s, inv_s), 0.0, -_ui_origin * inv_s))
 	if event is InputEventMagnifyGesture:
 		_last_magnify_ms = Time.get_ticks_msec()
 		_pan_wheel_accum = 0.0
@@ -993,6 +1050,10 @@ func _ensure_built() -> void:
 	if hud != null:
 		return
 	layer = 20
+	if OS.has_feature("android"):
+		var prefs := ConfigFile.new()
+		if prefs.load(TOUCH_PREFS) == OK:
+			_touch_size = clampi(int(prefs.get_value("display", "size", 1)), 0, 2)
 
 	ui_sub_viewport = SubViewport.new()
 	ui_sub_viewport.name = "IsleUiPixelViewport"
@@ -1018,6 +1079,8 @@ func _ensure_built() -> void:
 	ui_blit_rect.stretch_mode = TextureRect.STRETCH_SCALE
 	ui_blit_rect.position = Vector2.ZERO
 	ui_blit_rect.size = Vector2(1320.0, 828.0)
+	if OS.has_feature("android"):
+		ui_blit_rect.draw.connect(_draw_safe_margins)
 	add_child(ui_blit_rect)
 
 	world_bubble_overlay = IsleWorldBubbleOverlayScript.new()
@@ -1257,9 +1320,26 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			)
 		"critterpedia_modal":
 			m.closed.connect(_sync_hud_modal_flags)
+			m.birds_requested.connect(func():
+				if _ctx.get("kernel")!=null:
+					_ctx.kernel.wildlife.show("birds")
+			)
 		"cabin_shelf_tray", "cabin_ledger_modal", "renovation_modal":
 			m.closed.connect(_sync_hud_modal_flags)
 		"photo_album_modal":
+			m.photo_deleted.connect(func(path):
+				if _ctx.get("kernel")!=null: _ctx.kernel.wildlife.forget_photo(path)
+			)
+			m.bird_photo = func(path, uv, zoom):
+				if _ctx.get("kernel") == null: return false
+				var wild = _ctx.kernel.wildlife
+				if wild.photo(path).is_empty(): return false
+				if zoom or wild.identify(path, uv) == "":
+					wild.show("photo", "", "", path)
+					if zoom and wild.panel().is_open:
+						wild.panel().center = uv
+						wild.panel().magnify(1.5)
+				return true
 			m.closed.connect(_sync_hud_modal_flags)
 			if m.has_signal("photo_frame_requested"):
 				m.photo_frame_requested.connect(func(fi: Dictionary) -> void: photo_frame_requested.emit(fi))
@@ -1302,6 +1382,17 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.claim_all_requested.connect(func() -> void: mailbox_claim_all_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"camera_mode":
+			m.print_host = ui_blit_rect
+			m.bird_aim=func(opts):
+				if _ctx.get("kernel")!=null: _ctx.kernel.wildlife.aim_framed_photo(opts)
+			m.bird_click=func(pos):
+				return _ctx.get("kernel")!=null and _ctx.kernel.wildlife.click(ui_to_screen(pos),true)
+			m.bird_preview=func(path,uv):
+				if _ctx.get("kernel")!=null:
+					var wild=_ctx.kernel.wildlife
+					if wild.identify(path,uv,.05)=="" and not wild.photo(path).is_empty():
+						wild.show("photo","","",path)
+			m.capture_failed.connect(func(): show_toast("照片没有保存，发现记录仍然保留"))
 			m.photo_saved.connect(func(pp: String) -> void: camera_photo_saved.emit(pp))
 			if m.has_signal("polaroid_captured"):
 				m.polaroid_captured.connect(func(pi: Dictionary) -> void: camera_polaroid_captured.emit(pi))
@@ -1314,6 +1405,10 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				m.harbor_sync_shutter_requested.connect(func() -> void: camera_harbor_sync_shutter_requested.emit())
 			m.mode_closed.connect(_sync_hud_modal_flags)
 		"settings_modal":
+			m.return_to_startup_requested.connect(func() -> void: save_return_to_startup_requested.emit())
+			if OS.has_feature("android"):
+				m.touch_size = _touch_size
+				m.touch_size_changed.connect(_apply_touch_size, CONNECT_DEFERRED)
 			m.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
 			m.audio_settings_changed.connect(func(amb: String, sfx: String) -> void: settings_audio_changed.emit(amb, sfx))
 			m.free_wardrobe_toggled.connect(func(en: bool) -> void: free_wardrobe_toggled.emit(en))
@@ -1973,7 +2068,15 @@ func is_modal_blocking() -> bool:
 
 
 func is_input_blocked() -> bool:
-	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open) or (desktop_confirm_overlay != null and desktop_confirm_overlay.is_open)
+	return (context_menu != null and context_menu.is_open) or _has_blocking_overlay()
+
+
+func _has_blocking_overlay() -> bool:
+	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (desktop_confirm_overlay != null and desktop_confirm_overlay.is_open)
+
+
+func can_pan_with_context_menu() -> bool:
+	return context_menu != null and context_menu.is_action_menu_open() and not _has_blocking_overlay()
 
 
 func is_autonomy_interrupting() -> bool:
@@ -2005,6 +2108,8 @@ func is_autonomy_blocked() -> bool:
 	if is_tabletop_modal_open():
 		return true
 	for k in _modals.keys():
+		if k=="critterpedia_modal" and _modals[k].reading_journal():
+			continue
 		## Pure observation panels never block autonomous life: opening them must NEVER interrupt
 		## an ongoing reading / sitting / resting / walking activity or stand anyone up.
 		if k in ["terraforming_bar", "companion_chat_modal", "villager_modal"]:
@@ -2022,11 +2127,16 @@ func cancel_hero_pointer_gestures() -> void:
 		hud.call("close_resident_rail_popover")
 
 
-func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
+func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}, world_pos: Vector3 = Vector3.INF) -> void:
 	if hud != null and hud.has_method("close_resident_rail_popover"):
 		hud.call("close_resident_rail_popover")
-	if context_menu != null:
-		context_menu.open_at(screen_to_ui(screen_pos), actions, ticket)
+	if context_menu == null:
+		return
+	var project := Callable()
+	var game: Node = _ctx.get("game")
+	if ticket.is_empty() and world_pos.is_finite() and game != null and game.has_method("_world_to_screen"):
+		project = func() -> Vector2: return screen_to_ui(game.call("_world_to_screen", world_pos) as Vector2)
+	context_menu.open_at(screen_to_ui(screen_pos), actions, ticket, project)
 
 
 func close_context_menu() -> void:
@@ -3198,6 +3308,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if get_viewport() != null:
 			get_viewport().set_input_as_handled()
 		return
+	if is_modal_open("critterpedia_modal") and critterpedia_modal.reading_journal() and event is InputEventKey and event.pressed and event.keycode==KEY_ESCAPE:
+		critterpedia_modal.close_modal()
+		get_viewport().set_input_as_handled()
+		return
 	if _desktop_pet_suspended or not (event is InputEventKey):
 		return
 	var ke := event as InputEventKey
@@ -3311,6 +3425,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if not any_modal or is_modal_open("pocket_modal"):
 				toggle_pockets(true)
+				get_viewport().set_input_as_handled()
+		KEY_C:
+			if not any_modal and not ke.is_command_or_control_pressed() and not ke.alt_pressed and not ke.shift_pressed and (hud.onboarding == null or hud.onboarding.phone_unlocked):
+				phone_app_requested.emit("camera")
 				get_viewport().set_input_as_handled()
 		KEY_P:
 			if (not any_modal or is_modal_open("nook_phone")) and (hud.onboarding == null or hud.onboarding.phone_unlocked):

@@ -294,7 +294,7 @@ func _resolve_icon_texture(icon_id: String, col: Color, use_custom_tint: bool = 
 
 func _ui_scale_f() -> float:
 	if ui_root != null and ui_root.get("ui_pixel_scale") != null:
-		return float(maxi(1, int(ui_root.get("ui_pixel_scale"))))
+		return maxf(1.0, float(ui_root.get("ui_pixel_scale")))
 	return 1.0
 
 

@@ -23,6 +23,8 @@ var wallet: IsleWalletScript
 var stamina: IsleStaminaScript
 var nook_miles: IsleNookMilesScript
 
+const Ranch = preload("res://scripts/isle/pasture/ranch.gd")
+var ranch
 var native_fruit: String = "fruit_apple"
 var daily_secret_day: int = -1
 var daily_furniture_trees: Dictionary = {} # tree_pid -> item_id (2 per day)
@@ -599,6 +601,9 @@ func place_furniture_from_pocket(
 	if snap.is_empty() and not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false, "", true):
 		var br := _explain_outdoor_block_reason(tile_map, target.x, target.y, w_t, h_t)
 		return {"ok": false, "reason": String(br["reason"]), "label": String(br["label"])}
+	var site = Ranch.valid_site(tile_map,iid,target,w_t,h_t,norm_rot)
+	if not site.ok:
+		return {"ok":false,"reason":"blocked","label":site.reason}
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var raw_fm_meta: Variant = sd.get("meta", {})
@@ -676,6 +681,8 @@ func pickup_placed_furniture(
 	var meta_d: Dictionary = preserve_harbor_gift_meta(raw_em as Dictionary, IslePlayerCommerceScript.strip_sale_meta_for_pocket(raw_em as Dictionary)) if raw_em is Dictionary else {}
 	if iid.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
+	if ranch!=null and ranch.busy(pid):
+		return {"ok":false,"reason":"occupied","label":"先安置动物并取走余料和羽毛"}
 	var stowed_group: Array = Layout.children(tm, pid)
 	stowed_group.append(entry)
 	var result := Layout.stow(tm, pk, home, _cdb, entry)
@@ -743,6 +750,9 @@ func move_placed_furniture(
 		var fp_rot := compute_outdoor_tile_footprint(iid, cdb, norm_rot)
 		w_t = fp_rot.x
 		h_t = fp_rot.y
+	var site = Ranch.valid_site(tm,iid,new_cell,w_t,h_t,norm_rot,pid)
+	if not site.ok:
+		return {"ok":false,"reason":"blocked","label":site.reason}
 	var children := Layout.children(tm, pid)
 	for member in children + [old_entry]:
 		if Layout.locked(member):

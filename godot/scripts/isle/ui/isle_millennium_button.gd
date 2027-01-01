@@ -332,6 +332,8 @@ func _draw() -> void:
 				draw_rect(Rect2(dx0 + float(di) * 3.0, dy0, 2.0, 2.0), dcol, true)
 	elif not icon_name.is_empty():
 		var ic_sz := 12 if minf(face_r.size.x, face_r.size.y) <= 32.0 else 24
+		if OS.has_feature("android") and minf(face_r.size.x, face_r.size.y) >= 28.0:
+			ic_sz = 24
 		var ic_tex: Texture2D = M.get_duotone_icon(icon_name, ic_sz, disabled, ink if use_custom_ink else Color(0, 0, 0, 0), Color("#FFF3DC") if use_custom_ink else Color(0, 0, 0, 0))
 		if ic_tex != null:
 			draw_texture(ic_tex, Vector2(roundf(face_r.position.x + (face_r.size.x - float(ic_sz)) * 0.5), roundf(face_r.position.y + (face_r.size.y - float(ic_sz)) * 0.5)))

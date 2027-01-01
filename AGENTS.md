@@ -1,5 +1,7 @@
 # Mai Valley
 
+Android test APKs use `python tools/build_android_test.py` from the repo root. Verify a signed update, slot loading and snow/tree shading on ARM64. Keep the Android sun shadow policy consistent at startup and when switching quality tiers.
+Check ground stability with a graphical Godot process using `--path valley/godot --rendering-method mobile --script res://tools/isle_android_ground_check.gd`. Compare consecutive frames on the phone as well.
 Run `python3 tools/lint_valley_contracts.py --with-godot` before finishing changes (7 gates: `M1`, `M2`, `M4` incl. `M4b`, `M5`, `M6`, `M7`, `M8`; `M3` / `character_validator.gd` were retired in `c65c4e6`; Legacy V2 engine/scenes were purged in PR #3 `874c616`). Before proposing features, refactors, or performance work, consult the three workspace skills: [`design-principles`](.agents/skills/design-principles/SKILL.md), [`project-goals`](.agents/skills/project-goals/SKILL.md), and [`empirical-research`](.agents/skills/empirical-research/SKILL.md).
 
 ## Core Rules

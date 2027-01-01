@@ -41,18 +41,7 @@ uniform int indoor_win_count = 0;
 uniform vec4 indoor_win_pos_rot[16];
 uniform vec4 indoor_win_size[16];
 
-// 近景高柜/隔断墙/屏风/树冠/前墙 4 阶渐进 2x2 Bayer 硬像素棋盘格镂空透视 (支持最多 4 名同室居民同时聚焦)
-uniform bool xray_active = false;
-uniform vec3 xray_focus_world = vec3(0.0, 0.0, 0.0);
-uniform int xray_extra_count = 0;
-uniform vec3 xray_focus_world_1 = vec3(0.0, 0.0, 0.0);
-uniform vec3 xray_focus_world_2 = vec3(0.0, 0.0, 0.0);
-uniform vec3 xray_focus_world_3 = vec3(0.0, 0.0, 0.0);
-uniform vec3 xray_cam_fwd = vec3(0.0, -0.47, -0.88);
-uniform float xray_radius_m = 2.15;
-uniform float xray_floor_y = 0.0;
-uniform bool xray_front_cutaway = false;
-uniform float xray_front_z = 999.0;
+#include "res://shaders/xray_cutaway.gdshaderinc"
 
 varying flat int v_ramp_row;
 varying flat int v_paper;
@@ -93,26 +82,6 @@ float bayer2x2_norm(ivec2 sp) {
 	if (idx == 3) return -0.125;
 	if (idx == 1) return  0.125;
 	return 0.375;
-}
-
-int eval_xray_focus_rank(vec3 world_p, vec3 focus_p, vec3 cam_f) {
-	vec3 rel = world_p - focus_p;
-	float depth_ahead = -dot(rel, cam_f);
-	if (depth_ahead <= 0.44) {
-		return 0;
-	}
-	vec3 ortho_v = rel + cam_f * depth_ahead;
-	float radial_m = length(vec3(ortho_v.x, ortho_v.y * 0.82, ortho_v.z));
-	if (radial_m < xray_radius_m * 0.46 && depth_ahead > 0.58) {
-		return 4;
-	} else if (radial_m < xray_radius_m * 0.72 && depth_ahead > 0.52) {
-		return 3;
-	} else if (radial_m < xray_radius_m * 0.94) {
-		return 2;
-	} else if (radial_m < xray_radius_m * 1.06) {
-		return 1;
-	}
-	return 0;
 }
 
 vec2 evalIndoorFurnitureDaylight(vec3 world_p, bool need_direct_sun) {
@@ -255,45 +224,10 @@ void fragment() {
 		v_paper_tint = wallpaper_tint(abs(v_paper), wall);
 	}
 	int xray_rank = 0;
-	if ((xray_active || xray_front_cutaway) && ghost_mix < 0.01 && v_world_pos.y > xray_floor_y + 0.24) {
-		float fwd_len = length(xray_cam_fwd);
-		vec3 cam_f = (fwd_len > 0.001) ? (xray_cam_fwd / fwd_len) : vec3(0.0, -0.47, -0.88);
-		vec3 view_fwd = normalize(-INV_VIEW_MATRIX[2].xyz);
-		if (dot(view_fwd, cam_f) > 0.995) {
-			if (xray_active) {
-				xray_rank = eval_xray_focus_rank(v_world_pos, xray_focus_world, cam_f);
-				if (xray_extra_count >= 1) {
-					xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_1, cam_f));
-				}
-				if (xray_extra_count >= 2) {
-					xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_2, cam_f));
-				}
-				if (xray_extra_count >= 3) {
-					xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_3, cam_f));
-				}
-			}
-			if (xray_front_cutaway && v_world_pos.z > xray_front_z && v_world_pos.y > xray_floor_y + 0.52) {
-				xray_rank = max(xray_rank, 2);
-			}
-
-			if (xray_rank == 4) {
-				discard;
-			} else if (xray_rank > 0) {
-				ivec2 bxy = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
-				if (xray_rank == 3) {
-					if (bxy.x != 0 || bxy.y != 0) {
-						discard;
-					}
-				} else if (xray_rank == 2) {
-					if (((bxy.x + bxy.y) & 1) == 1) {
-						discard;
-					}
-				} else if (xray_rank == 1) {
-					if (bxy.x == 1 && bxy.y == 1) {
-						discard;
-					}
-				}
-			}
+	if ((xray_active || xray_front_cutaway) && ghost_mix < 0.01) {
+		xray_rank = mv_xray_rank(v_world_pos, -INV_VIEW_MATRIX[2].xyz);
+		if (mv_xray_discard(xray_rank, ivec2(FRAGCOORD.xy))) {
+			discard;
 		}
 	}
 

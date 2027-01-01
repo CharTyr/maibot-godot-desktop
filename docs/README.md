@@ -1,5 +1,11 @@
 # Mai Valley 文档总索引
 
+[Android 测试包](../README.md#android-测试包) · 本地构建、覆盖安装与真机渲染限制。
+
+[牧场与观鸟](pasture-and-birds.md) · 领养与繁育、归舍与托管、拍照快捷键、照片指认、远行观鸟、串门与实机验收。
+
+[鸟类实拍参考](bird-model-references.md) · 23 种鸟的造型与动作。鹈鹕的隐藏互动见[观鸟场景](pasture-and-birds.md#在哪里等动作)。
+
 > **三大项目技能（动手开发 / 审码 / 评估新想法前必读）**：  
 > - [design-principles](../.agents/skills/design-principles/SKILL.md) — 全仓遵循的 **8 条真实设计铁律** 与历次开发/试玩高频踩坑红线  
 > - [project-goals](../.agents/skills/project-goals/SKILL.md) — 全局与 9 大子系统 **当前实测值 / 目标值与零缺陷硬红线**  

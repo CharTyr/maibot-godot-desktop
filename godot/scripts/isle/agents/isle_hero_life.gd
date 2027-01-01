@@ -2522,6 +2522,11 @@ func _pick_scenic_stroll_destination(k: Node) -> Dictionary:
 		return {}
 	var r := _rng_micro(k)
 	var origin: Vector3 = k.player_actor.current_anchor_pos
+	if k.autonomy!=null and k.world_props!=null and not k.is_currently_raining() and r.randf()<.46:
+		for choice in k.autonomy._collect_outdoor_seat_candidates("clover",origin,k.tile_map,k.tile_nav,k.db,k.world_props,22.):
+			if k.tile_map.placements.get(choice.pid,{}).get("item_id")!="farm_bench": continue
+			if k.tile_nav.are_cells_connected(k.get_player_cell(),choice.stand_cell):
+				return {"stand":choice.stand_pos,"face":choice.seat.get("origin",choice.stand_pos),"bench_seat":choice.seat,"context":"bench"}
 	# 1. Co-sitting magnet: if partner is sitting on a 2-seat bench nearby with an open cushion, join her!
 	if k.autonomy != null and k.world_props != null:
 		var co_pick: Dictionary = k.autonomy.find_free_outdoor_bench_for_hero(origin, k.tile_map, k.tile_nav, k.db, k.world_props, true)

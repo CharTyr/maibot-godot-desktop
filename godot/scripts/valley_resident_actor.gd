@@ -116,6 +116,10 @@ var _voxel_seat_weight: float = 0.0
 var _voxel_occlusion_enabled: bool = false
 var _last_voxel_occ_floor_y: float = -99999.0
 var _rig_pose_buf: Dictionary = {}
+var pasture_pose: Dictionary = {}:
+	set(value):
+		pasture_pose=value
+		_rig_dirty=true
 var _rig_px_mode_applied: bool = false
 var _rig_px_pitch_applied: float = -999.0
 var _rig_base_scale: Vector3 = Vector3.ONE
@@ -3233,7 +3237,8 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	var rel_yaw_raw := wrapf(rad_to_deg(yaw_rad) - cam_yaw_deg, -180.0, 180.0)
 	var rel_yaw_deg := rel_yaw_raw
 	var profile_head_yaw := 0.0
-	if resting_on_bed:
+	# Keep the viewfinder, head and body on the same bearing while tracking a bird.
+	if resting_on_bed or pasture_pose.get("aim_camera", false):
 		rel_yaw_deg = rel_yaw_raw
 		profile_head_yaw = 0.0
 	elif moving_flag:
@@ -3372,7 +3377,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	_rig_pose_buf["hand_side"] = prop_hand_side
 	_rig_pose_buf["fishing_phase"] = _fishing_phase
 	_rig_pose_buf["fishing_phase_t"] = _fishing_phase_t
-	_rig_pose_buf["tool_action"] = tool_act_rig
+	_rig_pose_buf["tool_action"] = tool_act_rig if pasture_pose.is_empty() else pasture_pose
 	_rig_pose_buf["greet_weight"] = greet_w
 	_rig_pose_buf["yaw_rad"] = yaw_rad
 	_rig_pose_buf["profile_head_yaw_deg"] = profile_head_yaw

@@ -1234,7 +1234,7 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 			if mat == null:
 				continue
 			if slot_kind == "foliage":
-				mat.set_shader_parameter("wind_sway", true)
+				mat.set_shader_parameter("wind_sway", not OS.has_feature("android"))
 				mat.set_shader_parameter("wind_speed", fol_ws)
 				mat.set_shader_parameter("wind_amp", fol_wa)
 			if slot_kind == "glass":

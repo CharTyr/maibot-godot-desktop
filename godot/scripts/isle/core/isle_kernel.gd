@@ -466,6 +466,7 @@ var _lighting_preview: RefCounted = null
 var lighting_preview: RefCounted:
 	get: return _ensure_lighting_preview()
 	set(v): _lighting_preview = v
+var wildlife = preload("res://scripts/isle/pasture/wildlife.gd").new()
 var hero_life := preload("res://scripts/isle/agents/isle_hero_life.gd").new()
 const ManagerLines = preload("res://scripts/isle/social/isle_manager_lines.gd")
 const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
@@ -1106,6 +1107,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	terraforming = IsleTerraformingScript.new()
 	flora_genetics = IsleFlowerGeneticsScript.new()
 	farming = IsleFarmingScript.new()
+	trees.ranch = farming.ranch
+	wildlife.setup(self)
 	gyroids = IsleGyroidsScript.new()
 	cafe = IsleCafeScript.new()
 	seasonal_events = IsleSeasonalEventsScript.new()
@@ -3969,6 +3972,7 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 			return {"ok": false, "reason": String(sum.get("reason", "day_rollover_failed")), "summary": sum}
 		if (not is_offline_boot) and int(sum.get("life_marks_archived_count", 0)) > 0 and villagers != null and villagers.manager_only:
 			villagers.life.record(self, "life_marks", "跨日自动归档了 %d 处生活印记（+%d 印记）" % [int(sum["life_marks_archived_count"]), int(sum.get("life_marks_archived_reward", 0))], {"count": int(sum["life_marks_archived_count"]), "reward": int(sum.get("life_marks_archived_reward", 0))})
+		farming.ranch.settle(clock.high_water_day_key)
 		var cabin_used_by_day: Dictionary = {}
 		if villagers.manager_only and villagers.cabin != null:
 			for cid_k in villagers.cabin.inbound.keys():
@@ -7342,7 +7346,10 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	)
 	ui_root.save_manual_save_requested.connect(func() -> void: manual_save_now())
 	ui_root.save_return_to_startup_requested.connect(func() -> void:
-		ui_root.save_manager_modal.queue_slot_transition(request_return_to_startup)
+		if ui_root.is_modal_open("settings_modal"):
+			ui_root.settings_modal.queue_return_to_startup(request_return_to_startup)
+		else:
+			ui_root.save_manager_modal.queue_slot_transition(request_return_to_startup)
 	)
 	ui_root.save_slot_recovered.connect(func(src: String, dst: String) -> void:
 		if not _startup_select_mode and session != null and src == session.slot_name and session.read_only and not dst.is_empty():
@@ -9302,6 +9309,8 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		return actions
 	var bk := String(bp.get("kind", ""))
 	var bpos := amap.cell_center_world(cell.x, cell.y)
+	if not on_tour and not is_visiting_home() and bp.get("item_id") in ["farm_coop","farm_barn","farm_feeder","farm_grass","farm_bath","farm_box","farm_ramp"]:
+		actions.append({"kind":"pasture_open","pid":bp.id,"immediate":true,"label":db.get_item_name(bp.item_id)+" · 查看","icon":"leaf"})
 	if not on_tour and (bk == "villager_house" or IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(bk)):
 		return _build_street_building_actions(amap, bp, on_tour)
 	if bk == "harbor_photo_stage_wing" and is_on_harbor():
@@ -9654,10 +9663,6 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 		var f_uid := String(furn_hit.get("uid", ""))
 		if f_uid.is_empty() and win_hit.is_empty():
 			f_uid = interior_stage.pick_placed_item_uid_at_world(wp.x, wp.z)
-		# The lobby counter in Partner Cabin is purely decorative on home island; visitors use it to sell items.
-		if interior_stage.site_id == Cabin.SITE and f_uid == "counter" and not is_visiting_home():
-			f_uid = ""
-			furn_hit = {}
 		var nt_best := float(in_npc.get("t", INF)) if (not in_npc.is_empty() and in_npc.has("t")) else INF
 		var ft_best := float(furn_hit.get("t", INF)) if (not f_uid.is_empty() and furn_hit.has("t")) else INF
 		if has_ray and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and interior_stage.has_method("pick_exhibition_plinth_by_ray"):
@@ -9689,6 +9694,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 		if not in_npc.is_empty():
 			if f_uid.is_empty():
 				npc_wins = true
+			elif interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and f_uid == "counter":
+				# Only a visible part of the partner should take precedence over the counter.
+				npc_wins = has_ray and nt_best <= ft_best
 			elif has_ray and furn_hit.has("t") and in_npc.has("t"):
 				# Resident takes priority over overlapping chairs/sofas/beds they sit on or stand beside.
 				npc_wins = float(in_npc["t"]) <= float(furn_hit["t"]) + 1.45
@@ -10392,6 +10400,10 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 			ui_root.close_context_menu()
 		_on_partner_world_clicked(screen_pos, hit)
 		return
+	if wildlife.click(screen_pos):
+		return
+	if not wildlife.job.is_empty() or not wildlife.pending.is_empty():
+		wildlife.stop()
 	if _is_resident_resting(controlled_cid):
 		if ui_root != null:
 			ui_root.close_context_menu()
@@ -10440,10 +10452,12 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		_dispatch_rimworld_action(acts[0])
 		return
 	_last_single_click_ms = -99999
-	if ui_root != null:
-		_show_world_menu(screen_pos, acts)
-	else:
+	if ui_root == null:
 		_dispatch_rimworld_action(acts[0])
+	elif k0 == "cabin_buy" or bool(hit.get("touch_tap", false)):
+		_show_world_menu(screen_pos, acts, hit.get("pos", Vector3.INF))
+	else:
+		ui_root.context_menu.begin_hold(ui_root.screen_to_ui(screen_pos), acts, bool(hit.get("is_double_click", false)))
 
 
 func _is_direct_non_self_building_entry(act: Dictionary, actor_cid: String = "") -> bool:
@@ -10488,7 +10502,7 @@ func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	var acts := resolve_world_actions(hit)
 	if acts.is_empty():
 		return
-	_show_world_menu(screen_pos, acts)
+	_show_world_menu(screen_pos, acts, hit.get("pos", Vector3.INF))
 
 
 func _on_ticket_outside_clicked(screen_pos: Vector2) -> void:
@@ -10503,13 +10517,13 @@ func _on_ticket_outside_clicked(screen_pos: Vector2) -> void:
 		_show_world_menu(screen_pos, acts)
 
 
-func _show_world_menu(screen_pos: Vector2, acts: Array[Dictionary]) -> void:
+func _show_world_menu(screen_pos: Vector2, acts: Array[Dictionary], world_pos: Vector3 = Vector3.INF) -> void:
 	# Bake the fitting only on click. Hover queries run every frame.
 	var ticket := CabinUi.ticket(self, acts[0]) if acts[0].kind == "cabin_buy" else {}
 	if acts[0].kind == "cabin_buy" and acts[0].has("dye"):
 		for ai in range(1, acts.size()):
 			acts[ai]["dye"] = acts[0]["dye"]
-	ui_root.open_context_menu(screen_pos, acts, ticket)
+	ui_root.open_context_menu(screen_pos, acts, ticket, world_pos)
 
 
 func _dispatch_rimworld_action(act: Dictionary) -> void:
@@ -10908,6 +10922,9 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _on_pending_action_aborted(act: Dictionary, reason: String) -> void:
+	if act.get("kind")=="pasture_work":
+		wildlife.stop()
+		if act.get("auto",false): return
 	if String(act.get("kind", "")) == "local_work":
 		if reason == "blocked" and act.has("rest") and hero_life != null:
 			hero_life.on_rest_path_blocked(self, act)
@@ -10924,6 +10941,12 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 
 
 func _execute_world_action(act: Dictionary) -> void:
+	if act.get("kind")=="pasture_work":
+		wildlife.arrive(act)
+		return
+	if act.get("kind")=="pasture_open":
+		wildlife.show("house",act.pid)
+		return
 	if act.is_empty():
 		return
 	var k := String(act.get("kind", ""))
@@ -11453,6 +11476,7 @@ func _process(delta: float) -> void:
 			_refresh_fauna_and_water_anchors(_get_visual_view_acre(IsleTileMapScript.cell_to_acre(fb_c.x, fb_c.y)))
 	_tick_running_food_freshness(delta)
 	_tick_active_habitats(delta)
+	wildlife.tick(delta)
 	_tick_pomodoro_focus(delta)
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
@@ -11496,6 +11520,7 @@ func _process(delta: float) -> void:
 	var framing_only := (not pet_active) and ui_root != null and ui_root.is_camera_framing_mode()
 	if player_controller != null:
 		player_controller.input_blocked = blocked or pet_active
+		player_controller.context_menu_pan = blocked and not pet_active and ui_root.can_pan_with_context_menu()
 		player_controller.camera_framing_only = framing_only
 	_tick_live_atmosphere_and_shaders(delta)
 	if _active_cafe_dine_in_timer > 0.0:
@@ -13441,7 +13466,7 @@ func _trigger_arrival_greeting() -> void:
 			player_actor.face_towards_world_pos(host.current_anchor_pos)
 		var ask_line: String = ManagerLines.ARRIVAL_STROLL_INVITE_LAKE if (tile_map != null and tile_map.is_lake()) else ManagerLines.ARRIVAL_STROLL_INVITE_ISLAND
 		ui_root.open_dialogue([
-			{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL},
+			{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL_TOUCH if OS.has_feature("android") else ManagerLines.ARRIVAL},
 			{
 				"speaker_id": IsleVillagersScript.MANAGER_ID,
 				"text": ask_line,
@@ -13848,12 +13873,15 @@ func _open_partner_shop_menu() -> void:
 		"choices": [
 			{"id": "order_catalog", "label": "订购目录"},
 			{"id": "stock_ledger", "label": "进货簿"},
+			{"id": "pasture", "label": "牧场 · 领养和饲料"},
 		],
 	}], func(cid: String) -> void:
 		if cid == "order_catalog":
 			CabinUi.list_items(self, false)
 		elif cid == "stock_ledger":
 			CabinUi.open_ledger(self)
+		elif cid == "pasture":
+			wildlife.show("farm")
 	)
 
 
@@ -14732,7 +14760,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		if ui_root != null and ui_root.hud != null:
 			var spot_lbl := "广场中央 2×2" if on_plaza else "草地 3×3"
 			var verb := "迁移搭档小屋" if is_reloc else "安放搭档小屋"
-			var banner_txt := "%s · %s  [左键]放置 [WASD]移镜头 [右键]取消" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
+			var banner_txt := ("%s · %s  轻点放置，拖动移镜头" if OS.has_feature("android") else "%s · %s  [左键]放置 [WASD]移镜头 [右键]取消") % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
 	elif bkind == "move_home":
 		var reloc_h := _resolve_target_home(String(_building_place_mode.get("target_home_id", _building_place_mode.get("home_id", ""))))
@@ -14743,7 +14771,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		var move_pid := String((chk.get("bounds", {}) as Dictionary).get("placement_id", ""))
 		world_props.show_home_ghost(site, bp, chk.ok, move_pid)
 		if ui_root != null and ui_root.hud != null:
-			ui_root.hud.set_building_place_banner({"valid": chk.ok, "text": "住宅迁移 · 免费  [左键]放置 [右键]取消" if chk.ok else reason})
+			ui_root.hud.set_building_place_banner({"valid": chk.ok, "text": ("住宅迁移 · 免费  轻点放置" if OS.has_feature("android") else "住宅迁移 · 免费  [左键]放置 [右键]取消") if chk.ok else reason})
 	elif bkind == "new_home":
 		var init_st := int(_building_place_mode.get("initial_stage", 0))
 		var ok_nh := false
@@ -14781,7 +14809,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 			ui_root.clear_toast()
 		world_props.show_tent_ghost(site, ok)
 		if ui_root != null and ui_root.hud != null:
-			var banner_txt := "露营帐篷 · 3×3 草地  [左键]放置 [WASD]移镜头 [右键]取消" if ok else "露营帐篷 · %s" % reason
+			var banner_txt := ("露营帐篷 · 3×3 草地  轻点放置，拖动移镜头" if OS.has_feature("android") else "露营帐篷 · 3×3 草地  [左键]放置 [WASD]移镜头 [右键]取消") if ok else "露营帐篷 · %s" % reason
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
 
 
@@ -15157,7 +15185,7 @@ func wear_pocket_garment(slot_idx: int, cid: String = "clover") -> Dictionary:
 	if wslot.is_empty() or gid.is_empty():
 		return {"ok": false, "reason": "not_wearable"}
 	var wg_meta: Variant = wg_sd.get("meta", {})
-	var dye := int((wg_meta as Dictionary).get("dye", 0)) if (wg_meta is Dictionary) else 0
+	var dye := int((wg_meta as Dictionary).get("dye", wg_def.get("wool_dye",0))) if (wg_meta is Dictionary) else 0
 	if dye < 0 or dye >= IsleClosetScript.Maker.DYES.size():
 		return {"ok": false, "reason": "invalid_dye"}
 	cl.grant_garment(gid, dye)
@@ -16333,6 +16361,8 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 			elif deliv_c == "overflow":
 				ui_root.show_toast("口袋与仓库已满，已暂存并将在次日寄入信箱")
 			ui_root.refresh_all_views()
+			if ui_root.is_modal_open("diy_modal"):
+				ui_root.diy_modal.show_craft_success(recipe_id, int(res.get("qty", 1)))
 	else:
 		var r_d := String(res.get("reason", ""))
 		if ui_root != null:
@@ -17605,8 +17635,6 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 		var it := it_v as Dictionary
 		var f_uid := String(it.get("uid", ""))
 		if f_uid.is_empty():
-			continue
-		if interior_stage.site_id == Cabin.SITE and f_uid == "counter" and not is_visiting_home():
 			continue
 		var fent = interior_stage.get_furniture_entry(f_uid)
 		if fent.is_empty() or not fent.has("world_pos"):
@@ -27548,7 +27576,6 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 					if df_v is Vector3:
 						xray_focus = df_v as Vector3
 				elif out_decor_open:
-					want_xray = true
 					var odf_v: Variant = ui_root.outdoor_decor_ui.call("get_xray_focus_world") if ui_root.outdoor_decor_ui.has_method("get_xray_focus_world") else ui_root.outdoor_decor_ui.get("_cand_world_pos")
 					if odf_v is Vector3:
 						xray_focus = odf_v as Vector3
@@ -29493,6 +29520,8 @@ func _build_camera_capture_context() -> Dictionary:
 		"site": site_s,
 		"room": room_s,
 		"weather": w_s,
+		"birds": wildlife.marks(true),
+		"bird_slot": wildlife.slot_key(),
 	}
 	if is_multiplayer_active():
 		var cam: Camera3D = game.get("pixel_cam") as Camera3D if game != null else null
@@ -29539,6 +29568,9 @@ func _build_camera_capture_context() -> Dictionary:
 
 
 func _on_camera_polaroid_captured(photo_info: Dictionary) -> void:
+	if photo_info.get("trigger_source") in ["bird_click","bird_auto"]:
+		wildlife.saved(photo_info)
+		return
 	if is_home_multiplayer():
 		home_visit.facts["合影"] = true
 		return

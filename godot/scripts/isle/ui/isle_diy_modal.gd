@@ -13,6 +13,7 @@ const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const IsleCulinaryStageScript = preload("res://scripts/isle/ui/isle_culinary_stage.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const Turntable = preload("res://scripts/isle/ui/isle_diy_turntable.gd")
 
 signal craft_requested(recipe_id: String, batch_qty: int)
 signal customize_requested(pocket_slot: int, variant_id: String)
@@ -115,6 +116,8 @@ var _default_pockets: IslePocketsScript = null
 var diy: IsleDiyScript = null
 var catalog: ValleyCatalog = null
 var thumb_baker: Variant = null
+var _turntable: Turntable
+var _thumb_refresh_pending := false
 var onboarding_ref: Variant = null
 var ugc_registry_ref: Variant = null
 var designs_ref: Variant = null
@@ -170,6 +173,7 @@ var _flying_tosses: Array[Dictionary] = []
 var _pot_puffs: Array[Dictionary] = []
 var _fg_hover_rect: Rect2 = Rect2()
 var _fg_hover_text: String = ""
+var _craft_success: String = ""
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -583,14 +587,15 @@ func _request_thumb(item_id: String, variant: String = "") -> void:
 
 
 func _request_visible_thumbs() -> void:
-	_bind_thumb_signal()
+	if _thumb_refresh_pending:
+		return
+	_thumb_refresh_pending = true
 	_prewarm_visible_thumbs.call_deferred()
 
 
 func _prewarm_visible_thumbs() -> void:
-	## MV-20: proactively front-queue every thumbnail visible on the current page/detail pane
-	## so the first open (and every tab/page switch) bakes them first.
-	if not is_open or not visible or db == null or thumb_baker == null or not is_instance_valid(thumb_baker):
+	_thumb_refresh_pending = false
+	if not is_open or not visible or db == null:
 		return
 	_bind_thumb_signal()
 	if freeform_mode:
@@ -602,16 +607,43 @@ func _prewarm_visible_thumbs() -> void:
 		if not dna_live.is_empty():
 			_request_thumb(IsleProceduralCookingScript.CUSTOM_DISH_ITEM_ID, dna_live)
 		return
+	var ids: Array[String] = []
 	for cd in _card_rects:
-		var rec := diy.get_any_recipe(String(cd.get("recipe_id", ""))) if diy != null else db.get_recipe(String(cd.get("recipe_id", "")))
-		_request_thumb(String(rec.get("output", "")), String(rec.get("variant", "")))
-	if _selected_recipe_id.is_empty():
-		return
-	var srec := diy.get_any_recipe(_selected_recipe_id) if diy != null else db.get_recipe(_selected_recipe_id)
-	_request_thumb(String(srec.get("output", "")), String(srec.get("variant", "")))
-	var ingr := srec.get("ingredients", {}) as Dictionary
-	for k_var in ingr.keys():
-		_request_thumb(String(k_var))
+		var rec := diy.get_any_recipe(String(cd.get("recipe_id", "")))
+		var id := String(rec.get("output", ""))
+		if not String(rec.get("variant", "")).is_empty():
+			_request_thumb(id, String(rec.variant))
+		if not id.is_empty() and not ids.has(id):
+			ids.append(id)
+	if not _selected_recipe_id.is_empty():
+		var srec := diy.get_any_recipe(_selected_recipe_id)
+		for id in [srec.get("output", "")] + srec.get("ingredients", {}).keys():
+			if not id.is_empty() and not ids.has(id):
+				ids.append(id)
+	if DisplayServer.get_name() != "headless" and not IsleMotionScript.is_reduced_motion():
+		if _turntable == null:
+			_turntable = Turntable.new()
+			add_child(_turntable)
+		_turntable.show_items(ids, db, catalog)
+	else:
+		_release_turntable()
+		_bind_thumb_signal()
+		for id in ids:
+			_request_thumb(id)
+	queue_redraw()
+
+
+func _release_turntable() -> void:
+	if _turntable != null:
+		_turntable.set_process(false)
+		_turntable.queue_free()
+		_turntable = null
+
+
+func _thumbnail(id: String) -> Texture2D:
+	if _turntable != null:
+		return _turntable.thumbnail(id)
+	return thumb_baker.get_thumb(id) if thumb_baker != null and thumb_baker.has_method("get_thumb") else null
 
 
 func _draw_thumb_placeholder(r: Rect2) -> void:
@@ -632,6 +664,7 @@ func _on_resized() -> void:
 	if is_open:
 		_layout_dirty = true
 		_compute_layout()
+		_request_visible_thumbs()
 		queue_redraw()
 
 
@@ -929,6 +962,7 @@ func setup_custom_studio(p_onboarding: Variant, p_ugc_registry: Variant, p_catal
 func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station_mode: String = "") -> void:
 	if bound_cid.strip_edges().is_empty():
 		bound_cid = "clover"
+	_craft_success = ""
 	at_workbench = p_at_workbench
 	if not p_station_mode.is_empty():
 		station_mode = p_station_mode
@@ -987,6 +1021,8 @@ func close_modal() -> void:
 		return
 	is_open = false
 	freeform_mode = false
+	if _turntable != null:
+		_turntable.set_process(false)
 	_craft_anim_t = -1.0
 	_stage_spinning = false
 	_drag_cand_idx = -1
@@ -1031,6 +1067,7 @@ func close_modal() -> void:
 	_pag_rects.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
+		_release_turntable()
 		closed.emit()
 	)
 
@@ -1047,6 +1084,7 @@ func export_view_state() -> Dictionary:
 
 
 func restore_view_state(st: Dictionary) -> void:
+	_craft_success = ""
 	at_workbench = bool(st.get("at_workbench", true))
 	station_mode = String(st.get("station_mode", "workbench" if at_workbench else "book"))
 	_cat_filter = String(st.get("cat_filter", "all"))
@@ -1213,6 +1251,34 @@ func _process(delta: float) -> void:
 		set_process(false)
 
 
+func show_craft_success(recipe_id: String, output_qty: int) -> void:
+	# Refresh can select a different recipe when the craftable-only filter is active.
+	if not is_open or (not _selected_recipe_id.is_empty() and _selected_recipe_id != recipe_id):
+		return
+	var verb := "已烹饪" if station_mode == "stove" else "已制作"
+	_craft_success = "%s ×%d" % [verb, output_qty]
+	queue_redraw()
+
+
+func _craft_button_state() -> Dictionary:
+	var cooking := String(diy.get_any_recipe(_selected_recipe_id).get("workbench_kind", "craft")) == "cooking"
+	var station := "cooking" if station_mode == "stove" else "craft"
+	var check := diy.can_craft_on(_selected_recipe_id, pockets, station, _batch_qty, {}, {}, _effective_home(), _effective_helper_pockets())
+	var reason := String(check.get("reason", ""))
+	if not at_workbench or reason == "wrong_station":
+		return {"label": "需在灶台" if cooking else "需在工作台", "enabled": false}
+	if check.get("ok", false):
+		var action := "烹饪" if cooking else "制作"
+		return {"label": action if _craft_success.is_empty() else "再次" + action, "enabled": true}
+	if reason == "insufficient_materials" and not _craft_success.is_empty():
+		return {"label": _craft_success, "enabled": false, "completed": true}
+	match reason:
+		"cooking_locked": return {"label": "未解锁", "enabled": false}
+		"pocket_full": return {"label": "口袋已满", "enabled": false}
+		"materials_locked": return {"label": "锁定/装备中", "enabled": false}
+	return {"label": "材料不足", "enabled": false}
+
+
 func _category_recipes() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if db == null or diy == null:
@@ -1243,6 +1309,8 @@ func _filtered_recipes() -> Array[Dictionary]:
 
 
 func _empty_state_copy() -> Dictionary:
+	if _only_craftable and not _craft_success.is_empty():
+		return {"title": _craft_success, "sub": "关闭「可制」查看其他配方"}
 	if db == null or diy == null:
 		return {"title": "暂无配方", "sub": ""}
 	var cat_list := _category_recipes()
@@ -1287,6 +1355,8 @@ func _ensure_valid_selection() -> void:
 		if String(r.get("id", "")) == _selected_recipe_id:
 			_clamp_batch_qty()
 			return
+	if not list.is_empty():
+		_craft_success = ""
 	_selected_recipe_id = String(list[0].get("id", "")) if not list.is_empty() else ""
 	_batch_qty = 1
 	_clamp_batch_qty()
@@ -1756,6 +1826,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 
 		if _filter_rect.has_area() and _filter_rect.has_point(mp):
+			_craft_success = ""
 			_only_craftable = not _only_craftable
 			_page = 0
 			_card_rects.clear()
@@ -1771,6 +1842,7 @@ func _gui_input(event: InputEvent) -> void:
 
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
+				_craft_success = ""
 				if freeform_mode:
 					var next_m := String(IsleProceduralCookingScript.METHODS[ti]["id"])
 					if next_m != _free_method:
@@ -1895,6 +1967,7 @@ func _gui_input(event: InputEvent) -> void:
 
 		for cd in _card_rects:
 			if (cd["rect"] as Rect2).has_point(mp):
+				_craft_success = ""
 				_selected_recipe_id = String(cd["recipe_id"])
 				_batch_qty = 1
 				_clamp_batch_qty()
@@ -1930,6 +2003,7 @@ func _gui_input(event: InputEvent) -> void:
 		var max_c := get_max_craftable(_selected_recipe_id)
 		if _batch_dec_rect.has_area() and _batch_dec_rect.has_point(mp):
 			if _batch_qty > 1:
+				_craft_success = ""
 				_batch_qty -= 1
 				var n_d := float(_batch_qty - 1) / float(maxi(1, max_c - 1))
 				ValleyPocketUiTheme.play_slider_tick(n_d, self, _batch_qty <= 1)
@@ -1938,6 +2012,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if _batch_inc_rect.has_area() and _batch_inc_rect.has_point(mp):
 			if max_c > 1 and _batch_qty < max_c:
+				_craft_success = ""
 				_batch_qty += 1
 				var n_u := float(_batch_qty - 1) / float(maxi(1, max_c - 1))
 				ValleyPocketUiTheme.play_slider_tick(n_u, self, _batch_qty >= max_c)
@@ -1945,8 +2020,8 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and not _selected_recipe_id.is_empty():
-			var st_k := "cooking" if station_mode == "stove" else "craft"
-			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home(), _effective_helper_pockets()).get("ok", false)):
+			if _craft_button_state().enabled:
+				_craft_success = ""
 				_pending_craft_id = _selected_recipe_id
 				_pending_craft_qty = _batch_qty
 				_pending_craft_cid = bound_cid
@@ -2055,7 +2130,7 @@ func _draw() -> void:
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
 		if is_sel:
 			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
-		var thumb: Texture2D = thumb_baker.get_thumb(out_id, out_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		var thumb: Texture2D = _thumbnail(out_id) if out_var.is_empty() else (thumb_baker.get_thumb(out_id, out_var) if thumb_baker != null else null)
 		var full_nm := String(rec.get("name", "")) if is_custom_rec else db.get_item_name(out_id)
 		var lbl_w := cf.size.x - 2.0
 		var wrap_two := cf.size.y >= 54.0 and M.measure_text_px(full_nm, 12) > lbl_w
@@ -2117,7 +2192,7 @@ func _draw() -> void:
 	var pbox := 48.0 if _tier != M.TIER_DESKTOP else 56.0
 	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
-	var thumb_big: Texture2D = thumb_baker.get_thumb(sout, svar) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+	var thumb_big: Texture2D = _thumbnail(sout) if svar.is_empty() else (thumb_baker.get_thumb(sout, svar) if thumb_baker != null else null)
 	if thumb_big != null:
 		M.draw_pixel_thumb(self, thumb_big, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
 	else:
@@ -2180,26 +2255,12 @@ func _draw() -> void:
 		M._draw_round_box(self, prog_r, Color("#FCF9F1", 0.92), M.COL_RULE, 1, 4)
 		M.draw_text(self, f, Vector2(prog_r.position.x, M.text_baseline_y(prog_r.position.y, prog_r.size.y, 12)), prog_lbl, HORIZONTAL_ALIGNMENT_CENTER, prog_r.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
-		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
-		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, _effective_home(), _effective_helper_pockets())
-		var can_now := at_workbench and bool(chk.get("ok", false))
-		var base_verb := "烹饪" if is_cook_rec else "制作"
-		var blbl := ("%s ×%d" % [base_verb, _batch_qty]) if _batch_qty > 1 else base_verb
-		if not at_workbench:
-			blbl = "需在灶台" if is_cook_rec else "需在工作台"
-		elif not can_now:
-			var rsn := String(chk.get("reason", ""))
-			if rsn == "wrong_station":
-				blbl = "需在灶台" if is_cook_rec else "需在工作台"
-			elif rsn == "cooking_locked":
-				blbl = "未解锁"
-			elif rsn == "pocket_full":
-				blbl = "口袋已满"
-			elif rsn == "materials_locked":
-				blbl = "锁定/装备中"
-			else:
-				blbl = "材料不足"
-		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot" if is_cook_rec else "hammer", blbl, "coral" if can_now else "locked", can_now and _kstate.is_pressed("cta"), can_now and _kstate.is_hovered("cta"))
+		var state := _craft_button_state()
+		if state.get("completed", false):
+			M.draw_badge_pill(self, _craft_btn_rect, "check", state.label, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+		else:
+			var can_now := bool(state.enabled)
+			M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot" if is_cook_rec else "hammer", state.label, "coral" if can_now else "locked", can_now and _kstate.is_pressed("cta"), can_now and _kstate.is_hovered("cta"))
 
 	if not hovered_hint_text.is_empty() and hovered_hint_rect.has_area():
 		M.draw_key_hint(self, hovered_hint_rect, hovered_hint_text)
@@ -2231,7 +2292,7 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 			var cy_i := ing_top + float(row_i) * (rh2 + 3.0)
 			if cy_i + rh2 > ing_bottom + 2.0:
 				break
-			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			var ith := _thumbnail(iid)
 			var ic_s2 := 16.0
 			var ic_r2 := Rect2(cx_i, roundf(cy_i + (rh2 - ic_s2) * 0.5), ic_s2, ic_s2)
 			if ith != null:
@@ -2260,7 +2321,7 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 			var have := int(unlocked_map.get(iid, 0))
 			var locked_n := maxi(0, int(total_map.get(iid, 0)) - have)
 			var ok_i := have >= need
-			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			var ith := _thumbnail(iid)
 			var ic_r := Rect2(rx, roundf(iy + (row_h - ic_sz) * 0.5), ic_sz, ic_sz)
 			if ith != null:
 				M.draw_pixel_thumb(self, ith, ic_r)

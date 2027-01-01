@@ -909,7 +909,7 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 			_drag_pos = mp
-			if not _drag_active and _drag_pos.distance_to(_drag_press_pos) >= DRAG_THRESHOLD_PX:
+			if not _drag_active and _drag_pos.distance_to(_drag_press_pos) >= (10.0 if OS.has_feature("android") else DRAG_THRESHOLD_PX):
 				_drag_active = true
 				_drag_lift_t = 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else 0.0
 				_close_popovers()

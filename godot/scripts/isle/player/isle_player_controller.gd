@@ -80,6 +80,7 @@ var actor_obstacles_getter: Callable = Callable()
 var resident_obstacles_getter: Callable = Callable()
 
 var input_blocked: bool = false
+var context_menu_pan: bool = false # Action pills keep pointer input and world shortcuts blocked.
 var camera_framing_only: bool = false # True during Camera Studio so WASD/Q/E/RMB/Wheel compose shots freely!
 
 # Per-resident locomotion deep modules (cid -> IsleResidentMover).
@@ -190,6 +191,12 @@ var _touch_pan_active: bool = false
 var _touch_multi_gesture: bool = false
 var _touch_down_pos: Vector2 = Vector2.ZERO
 var _touch_pinch_dist: float = 0.0
+var _touch_axis := Vector2.ZERO
+var _touch_rotating := false
+var _touch_zooming := false
+var _touch_down_ms := -1
+var _touch_cast := false
+const TOUCH_MENU_MS := 420
 var _suppress_touch_click_until_ms: int = 0
 
 # --- Tactile 3C: 140ms fixed-capacity ring input buffer & Coyote fluidity (pure runtime) ---
@@ -452,6 +459,7 @@ func _ready() -> void:
 
 
 func _notification(what: int) -> void:
+	_reset_mobile_focus(what)
 	match what:
 		NOTIFICATION_WM_MOUSE_EXIT:
 			_mouse_inside_window = false
@@ -754,6 +762,49 @@ func _input(event: InputEvent) -> void:
 		_mark_input_handled()
 
 
+func _reset_mobile_focus(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		if not _touch_points.is_empty():
+			if is_instance_valid(camera_rig):
+				if _touch_rotating:
+					camera_rig.end_mouse_peek(false)
+				if _touch_pan_active:
+					camera_rig.end_mouse_pan()
+			_touch_points.clear()
+			_touch_down_ms = -1
+			_touch_rotating = false
+			_touch_pan_active = false
+			_touch_multi_gesture = false
+			cancel_rod_charge(true)
+
+
+func _update_touch_hold() -> void:
+	if _touch_down_ms < 0 or _touch_points.size() != 1 or _touch_pan_active or _touch_multi_gesture:
+		return
+	if input_blocked or camera_framing_only:
+		_touch_down_ms = -1
+		return
+	var fishing := rod_hold_enabled and interior_walk == null and swim_field == null
+	if Time.get_ticks_msec() - _touch_down_ms < (ROD_HOLD_START_MS if fishing else TOUCH_MENU_MS):
+		return
+	_touch_down_ms = -1
+	var hit := raycast_indoor_floor_from_screen(_touch_down_pos, 0.0) if interior_walk != null else raycast_terrain_from_screen(_touch_down_pos)
+	if not bool(hit.get("ok", false)):
+		return
+	if fishing:
+		_touch_cast = true
+		_rod_charge_active = true
+		_rod_key_charging = false
+		_hover_mouse_pos = _touch_down_pos
+		_has_hover_mouse_pos = true
+		_lmb_down_hit = hit
+		rod_charge_started.emit(_touch_down_pos, hit)
+	else:
+		# Consume the eventual lift. A long press must never also perform the first action.
+		_touch_multi_gesture = true
+		world_right_clicked.emit(_touch_down_pos, hit)
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _placing_building and (event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventGesture):
 		var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
@@ -768,8 +819,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	if (input_blocked and not camera_framing_only) or in_actor == null:
 		_reset_pointer_gestures()
 		cancel_rod_charge(true)
+		_touch_points.clear()
+		_touch_down_ms = -1
+		_touch_rotating = false
+		_touch_pan_active = false
+		_touch_multi_gesture = false
 		return
 
+	# The UI consumes Android's compatibility mouse events. Only native touches drive the world.
+	if OS.has_feature("android") and event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		return
 	if event is InputEventScreenTouch:
 		if camera_rig != null:
 			camera_rig.notify_user_activity()
@@ -780,6 +839,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_touch_down_pos = st.position
 				if _placing_building:
 					_building_pick(st.position, true, true)
+				if OS.has_feature("android"):
+					_touch_down_ms = Time.get_ticks_msec()
 				_touch_pan_active = false
 				_touch_multi_gesture = false
 			elif _touch_points.size() >= 2:
@@ -787,12 +848,31 @@ func _unhandled_input(event: InputEvent) -> void:
 				cancel_rod_charge(true)
 				var vals := _touch_points.values()
 				_touch_pinch_dist = (vals[0] as Vector2).distance_to(vals[1] as Vector2)
+				_touch_axis = (vals[1] as Vector2) - (vals[0] as Vector2)
+				_touch_zooming = false
+				_touch_down_ms = -1
 				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 260
 				if _touch_pan_active and camera_rig != null and camera_rig.is_mouse_panning:
 					camera_rig.end_mouse_pan()
 				_touch_pan_active = false
 		else:
-			var was_tap := (_touch_points.size() == 1 and not _touch_pan_active and not _touch_multi_gesture and st.position.distance_to(_touch_down_pos) < 10.0 and Time.get_ticks_msec() >= _suppress_touch_click_until_ms)
+			if not _touch_points.has(st.index):
+				return
+			_touch_down_ms = -1
+			if _touch_rotating and camera_rig != null:
+				camera_rig.end_mouse_peek(not st.canceled)
+				_touch_rotating = false
+			if _touch_cast:
+				_touch_points.erase(st.index)
+				if st.canceled:
+					cancel_rod_charge(true)
+				else:
+					_touch_cast = false
+					_rod_charge_active = false
+					var aim := raycast_terrain_from_screen(st.position)
+					rod_charge_released.emit(st.position, aim if aim.get("ok", false) else _lmb_down_hit)
+				return
+			var was_tap := (not st.canceled and _touch_points.size() == 1 and not _touch_pan_active and not _touch_multi_gesture and st.position.distance_to(_touch_down_pos) < 10.0 and Time.get_ticks_msec() >= _suppress_touch_click_until_ms)
 			_touch_points.erase(st.index)
 			if _touch_pan_active:
 				_suppress_touch_click_until_ms = Time.get_ticks_msec() + 220
@@ -807,6 +887,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif was_tap and not camera_framing_only:
 				var thit := raycast_indoor_floor_from_screen(st.position, 0.0) if _use_indoor_floor_raycast() else raycast_terrain_from_screen(st.position)
 				if bool(thit.get("ok", false)):
+					# This click is delivered on release. There is no held button to poll.
+					thit["touch_tap"] = true
 					world_left_clicked.emit(st.position, thit)
 			if _touch_points.size() < 2:
 				_touch_pinch_dist = 0.0
@@ -817,13 +899,29 @@ func _unhandled_input(event: InputEvent) -> void:
 		if camera_rig != null:
 			camera_rig.notify_user_activity()
 		var sd := event as InputEventScreenDrag
+		if not _touch_points.has(sd.index):
+			return
 		_touch_points[sd.index] = sd.position
+		if _touch_cast:
+			_hover_mouse_pos = sd.position
+			return
 		if _touch_points.size() >= 2 and camera_rig != null:
 			_touch_multi_gesture = true
 			cancel_rod_charge(true)
 			var vals2 := _touch_points.values()
 			var cur_d := (vals2[0] as Vector2).distance_to(vals2[1] as Vector2)
+			if OS.has_feature("android") and not _touch_zooming and _touch_points.size() == 2:
+				var axis := (vals2[1] as Vector2) - (vals2[0] as Vector2)
+				var turn := rad_to_deg(_touch_axis.angle_to(axis))
+				if not _touch_rotating and cur_d > 40.0 and absf(turn) >= 8.0:
+					camera_rig.begin_mouse_peek(MOUSE_BUTTON_RIGHT)
+					_touch_rotating = true
+				if _touch_rotating:
+					camera_rig.update_mouse_peek_dx(-turn * 8.0)
+					_touch_axis = axis
+					return
 			if _touch_pinch_dist > 1.0 and absf(cur_d - _touch_pinch_dist) >= 28.0:
+				_touch_zooming = true
 				camera_rig.step_zoom(-1 if cur_d > _touch_pinch_dist else 1)
 				_touch_pinch_dist = cur_d
 			_suppress_touch_click_until_ms = Time.get_ticks_msec() + 260
@@ -831,6 +929,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _touch_points.size() == 1 and camera_rig != null and not _touch_multi_gesture:
 			if not _touch_pan_active and sd.position.distance_to(_touch_down_pos) >= 10.0:
 				_touch_pan_active = true
+				_touch_down_ms = -1
 				cancel_rod_charge(true)
 				camera_rig.begin_mouse_pan()
 			if _touch_pan_active:
@@ -1063,6 +1162,7 @@ func is_rod_charging() -> bool:
 
 
 func cancel_rod_charge(emit_sig: bool = false) -> void:
+	_touch_cast = false
 	var was_active := _rod_charge_active
 	_rod_charge_active = false
 	_rod_key_charging = false
@@ -1384,6 +1484,8 @@ func get_input_buffer_telemetry() -> Dictionary:
 
 
 func _tick_rod_charge_gesture(delta: float) -> void:
+	if _touch_down_ms >= 0:
+		_update_touch_hold()
 	# 0. Hold-to-charge fishing rod state progression (land hold >=175ms transitions into charge; active charge streams aim every frame!)
 	## R2-S: a hero-control check is part of the activation gate, not just `rod_hold_enabled`.
 	if (input_blocked or not rod_hold_enabled or not is_hero_key_interaction_allowed()) and (_rod_charge_active or _lmb_hold_pending):
@@ -1418,7 +1520,7 @@ func _tick_rod_charge_gesture(delta: float) -> void:
 			var h_now := raycast_terrain_from_screen(m_now)
 			if not bool(h_now.get("ok", false)):
 				h_now = _lmb_down_hit
-			if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			if not _touch_cast and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 				_rod_charge_active = false
 				rod_charge_released.emit(m_now, h_now)
 			else:
@@ -1427,7 +1529,7 @@ func _tick_rod_charge_gesture(delta: float) -> void:
 
 func _tick_camera_pan(delta: float) -> void:
 	# 1. RimWorld Free-Camera Panning via WASD / Arrow keys (NEVER moves a resident!)
-	if (not input_blocked or camera_framing_only) and camera_rig != null and not _has_text_input_focus():
+	if (not input_blocked or camera_framing_only or context_menu_pan) and camera_rig != null and not _has_text_input_focus():
 		var cam_pan := Vector2.ZERO
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): cam_pan.x -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): cam_pan.x += 1.0

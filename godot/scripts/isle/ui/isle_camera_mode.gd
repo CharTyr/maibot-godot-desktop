@@ -10,6 +10,7 @@ class_name IsleCameraMode
 ##   - Indoor void auto-crop + Stage 8 authentic 2-stage Polaroid ejection (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0)!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const BirdPhoto = preload("res://scripts/isle/pasture/bird_photo.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 signal photo_saved(photo_path: String)
@@ -58,6 +59,18 @@ var hud_ref: Control = null
 var force_fail_for_test: bool = false
 var allow_headless_capture_for_test: bool = false
 var simulate_async_frame_for_test: bool = false
+signal capture_failed()
+var bird_click:Callable
+var bird_aim:Callable
+var bird_preview:Callable
+var bird_preview_path=""
+var bird_preview_rect=Rect2()
+var bird_preview_uv:=Rect2(0,0,1,1)
+const PhotoPrint = preload("res://scripts/isle/ui/isle_photo_print.gd")
+var print_host: Control
+var _print_view: PhotoPrint
+var _print_grid: BirdPhoto.TiltedPrint
+var bird_preview_transform=Transform2D.IDENTITY
 var subject_context_provider: Callable = Callable()
 var player_actor_ref: Variant = null
 var world_props_ref: Variant = null
@@ -89,9 +102,8 @@ var _filter_idx: int = 0
 var _flash_alpha: float = 0.0
 var _pose_flash_t: float = 0.0
 
-# Stage 8 2-stage developing Polaroid print card state (-5.0° -> -2.4° tilt in bottom-left)
-var _polaroid_visible: bool = false
-var _polaroid_tex: Texture2D = null
+var _polaroid_visible: bool:
+	get: return _print_grid != null
 var _polaroid_caption: String = ""
 var _polaroid_elapsed: float = 0.0
 
@@ -118,7 +130,7 @@ func _get_ui_pixel_scale() -> float:
 	var par := get_parent()
 	while par != null:
 		if par.get("ui_pixel_scale") != null:
-			return float(maxi(1, int(par.get("ui_pixel_scale"))))
+			return maxf(1.0, float(par.get("ui_pixel_scale")))
 		par = par.get_parent()
 	return 1.0
 
@@ -202,10 +214,12 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
 	resized.connect(_on_resized)
+	visibility_changed.connect(_sync_print_visibility)
+	tree_exiting.connect(_clear_print)
 
 
 func _on_resized() -> void:
-	if is_open:
+	if is_open or _polaroid_visible:
 		_compute_layout()
 		queue_redraw()
 
@@ -486,6 +500,8 @@ func _collect_capture_context(cap_vp: Viewport, native_svp: SubViewport) -> Dict
 		"site": site,
 		"room": room,
 		"weather": weather,
+		"birds":ctx.get("birds",[]),
+		"bird_slot":ctx.get("bird_slot",""),
 		"is_harbor": bool(ctx.get("is_harbor", site == "harbor")),
 		"is_harbor_nye": bool(ctx.get("is_harbor_nye", false)),
 		"max_dist_m": float(ctx.get("max_dist_m", 34.0 if bool(ctx.get("is_harbor", site == "harbor")) else PHOTO_SUBJECT_MAX_DIST_M)),
@@ -555,8 +571,7 @@ func cancel_pending_auto_capture(restore_camera: bool = false) -> void:
 					group_photo_preset_active = saved_group
 					_sync_zoom_idx_from_rig()
 	if not is_open:
-		_polaroid_visible = false
-		_polaroid_tex = null
+		_clear_print()
 		_polaroid_elapsed = 0.0
 		_flash_alpha = 0.0
 		mouse_filter = Control.MOUSE_FILTER_PASS
@@ -596,8 +611,7 @@ func open_mode() -> void:
 	_filter_idx = 0
 	_flash_alpha = 0.0
 	_pose_flash_t = 0.0
-	_polaroid_visible = false
-	_polaroid_tex = null
+	_clear_print()
 	_polaroid_elapsed = 0.0
 	_hover_tag = ""
 	_pressed_tag = ""
@@ -640,8 +654,7 @@ func close_mode() -> void:
 	_auto_capture_saved_cam_snap.clear()
 	_auto_capture_saved_group_flag = false
 	_auto_capture_is_harbor = false
-	_polaroid_visible = false
-	_polaroid_tex = null
+	_clear_print()
 	_flash_alpha = 0.0
 	_pose_flash_t = 0.0
 	_light_slot = 0
@@ -910,6 +923,47 @@ static func _build_headless_harbor_fallback_image(w: int = 440, h: int = 276) ->
 	return img
 
 
+static func _develop_photo(img: Image, eff_filter_idx: int) -> Image:
+	# Bake active film tone filter using 256-entry RGB LUTs (zero per-pixel float math, pure_black_px == 0!)
+	var f_tint: Color = FILTER_PRESETS[eff_filter_idx]["tint"] as Color
+	if f_tint.a > 0.01:
+		var tinted := img.duplicate() as Image
+		tinted.convert(Image.FORMAT_RGBA8)
+		var iw := tinted.get_width()
+		var ih := tinted.get_height()
+		var ta := clampf(f_tint.a * 1.15, 0.0, 0.35)
+		var inv := 1.0 - ta
+		var lut_r := PackedByteArray()
+		var lut_g := PackedByteArray()
+		var lut_b := PackedByteArray()
+		lut_r.resize(256)
+		lut_g.resize(256)
+		lut_b.resize(256)
+		var tr255 := f_tint.r * ta * 255.0
+		var tg255 := f_tint.g * ta * 255.0
+		var tb255 := f_tint.b * ta * 255.0
+		for v in range(256):
+			var fv := float(v) * inv
+			lut_r[v] = clampi(int(fv + tr255), 35, 255)
+			lut_g[v] = clampi(int(fv + tg255), 25, 255)
+			lut_b[v] = clampi(int(fv + tb255), 24, 255)
+		var raw := tinted.get_data()
+		var total_bytes := iw * ih * 4
+		var bi := 0
+		while bi < total_bytes:
+			raw[bi] = lut_r[raw[bi]]
+			raw[bi + 1] = lut_g[raw[bi + 1]]
+			raw[bi + 2] = lut_b[raw[bi + 2]]
+			bi += 4
+		img = Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
+	else:
+		if img.get_format() != Image.FORMAT_RGBA8:
+			img = img.duplicate() as Image
+			img.convert(Image.FORMAT_RGBA8)
+		img = _sanitize_near_black_rgba8(img)
+	return img
+
+
 func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	if opts.has("_expected_token") and int(opts["_expected_token"]) != _capture_token:
 		return
@@ -919,7 +973,7 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 		return
 	if silent_auto and not bool(opts.get("silent_auto", false)):
 		return
-	var is_harbor_auto := silent_auto or bool(opts.get("use_group_cam", false)) or String(opts.get("trigger_source", "")) in ["nye_midnight", "photo_cue"]
+	var is_harbor_auto := (silent_auto and not opts.has("bird_uid")) or bool(opts.get("use_group_cam", false)) or String(opts.get("trigger_source", "")) in ["nye_midnight", "photo_cue"]
 	if is_harbor_auto and not _is_harbor_outdoors_safe():
 		return
 	var tree := get_tree()
@@ -974,7 +1028,15 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 		queue_redraw()
 		return
 
+	var native_svp := _get_native_pixel_subviewport()
+	var cap_ctx := {}
+	var detail: Image
+	var detail_box := Rect2()
+	_compute_layout()
+	var print_size := Vector2i(136, 84) if _is_compact else Vector2i(194, 126)
 	if not is_headless:
+		if not silent_auto and not want_group_cam and not group_photo_preset_active and (_pose_flash_t <= 0.005 or opts.has("bird_uid")) and bird_aim.is_valid():
+			bird_aim.call(opts)
 		await tree.process_frame
 		if not is_instance_valid(self) or not is_inside_tree():
 			return
@@ -996,7 +1058,26 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 			_is_capturing = false
 			_request_sync_hud_modal_flags()
 			return
+		var detail_view: SubViewport
+		if not is_harbor_auto and native_svp != null and native_svp.size.x > 4 and native_svp.size.y > 4:
+			# After movement and animation, before either viewport renders this frame.
+			await tree.create_timer(0.0).timeout
+			if not is_instance_valid(self) or not is_inside_tree() or tok != _capture_token:
+				return
+			cap_ctx = _collect_capture_context(cap_vp, native_svp)
+			var subject := BirdPhoto.subject(cap_ctx.get("birds", []), opts)
+			var cam := cap_ctx.get("camera") as Camera3D
+			if not subject.is_empty() and cam != null and cam.get_viewport() == native_svp and cam.projection == Camera3D.PROJECTION_ORTHOGONAL:
+				var size_px := native_svp.size - Vector2i(2, 2)
+				var box := BirdPhoto.print_crop(size_px, subject, print_size)
+				var resolution := BirdPhoto.detail_size(box, print_size)
+				detail_box = BirdPhoto.detail_crop(size_px, box, resolution)
+				if detail_box.has_area():
+					detail_view = BirdPhoto.detail_view(cam, detail_box, resolution)
 		await RenderingServer.frame_post_draw
+		if is_instance_valid(detail_view):
+			detail = detail_view.get_texture().get_image()
+			detail_view.queue_free()
 		if not is_instance_valid(self) or not is_inside_tree():
 			return
 		if tok != _capture_token:
@@ -1038,7 +1119,6 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 			_request_sync_hud_modal_flags()
 			return
 
-	var native_svp := _get_native_pixel_subviewport()
 	var img: Image = null
 	var captured_native := false
 	if not is_headless and native_svp != null and native_svp.render_target_update_mode != SubViewport.UPDATE_DISABLED and native_svp.get_texture() != null:
@@ -1056,7 +1136,10 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	var saved_ok := false
 	var photo_path := ""
 	var photo_info: Dictionary = {}
-	var cap_ctx := _collect_capture_context(cap_vp, native_svp)
+	if cap_ctx.is_empty():
+		cap_ctx = _collect_capture_context(cap_vp, native_svp)
+	var bird := BirdPhoto.subject(cap_ctx.get("birds",[]),opts) if captured_native and not is_harbor_auto else {}
+	if opts.has("bird_uid") and bird.is_empty(): img=null
 	var proj := detect_framed_subjects(
 		cap_ctx.get("camera", null) as Camera3D,
 		cap_ctx.get("residents", []) as Array,
@@ -1108,43 +1191,7 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	# Silent auto captures ALWAYS use natural filter (idx = 0) so stale filter selection never tints NYE/sync group photos!
 	var eff_filter_idx := 0 if silent_auto else clampi(_filter_idx, 0, FILTER_PRESETS.size() - 1)
 	if img != null and not img.is_empty():
-		# Bake active film tone filter using 256-entry RGB LUTs (zero per-pixel float math, pure_black_px == 0!)
-		var f_tint: Color = FILTER_PRESETS[eff_filter_idx]["tint"] as Color
-		if f_tint.a > 0.01:
-			var tinted := img.duplicate() as Image
-			tinted.convert(Image.FORMAT_RGBA8)
-			var iw := tinted.get_width()
-			var ih := tinted.get_height()
-			var ta := clampf(f_tint.a * 1.15, 0.0, 0.35)
-			var inv := 1.0 - ta
-			var lut_r := PackedByteArray()
-			var lut_g := PackedByteArray()
-			var lut_b := PackedByteArray()
-			lut_r.resize(256)
-			lut_g.resize(256)
-			lut_b.resize(256)
-			var tr255 := f_tint.r * ta * 255.0
-			var tg255 := f_tint.g * ta * 255.0
-			var tb255 := f_tint.b * ta * 255.0
-			for v in range(256):
-				var fv := float(v) * inv
-				lut_r[v] = clampi(int(fv + tr255), 35, 255)
-				lut_g[v] = clampi(int(fv + tg255), 25, 255)
-				lut_b[v] = clampi(int(fv + tb255), 24, 255)
-			var raw := tinted.get_data()
-			var total_bytes := iw * ih * 4
-			var bi := 0
-			while bi < total_bytes:
-				raw[bi] = lut_r[raw[bi]]
-				raw[bi + 1] = lut_g[raw[bi + 1]]
-				raw[bi + 2] = lut_b[raw[bi + 2]]
-				bi += 4
-			img = Image.create_from_data(iw, ih, false, Image.FORMAT_RGBA8, raw)
-		else:
-			if img.get_format() != Image.FORMAT_RGBA8:
-				img = img.duplicate() as Image
-				img.convert(Image.FORMAT_RGBA8)
-			img = _sanitize_near_black_rgba8(img)
+		img = _develop_photo(img, eff_filter_idx)
 		var pdir := ProjectSettings.globalize_path(DEFAULT_PHOTOS_DIR)
 		if DirAccess.make_dir_recursive_absolute(pdir) == OK:
 			var unix_ts := int(Time.get_unix_time_from_system())
@@ -1158,6 +1205,10 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 				var lighting_idx := int(LIGHT_PRESETS[_light_slot]["idx"])
 				var sidecar_meta := {
 					"schema": "mai_valley_photo_v2",
+					"birds":cap_ctx.get("birds",[]) if captured_native else [],
+					"bird_slot":cap_ctx.get("bird_slot",""),
+					"bird_uid":opts.get("bird_uid",""),
+					"bird_member":opts.get("bird_member",0),
 					"png": fname,
 					"unix_utc": unix_ts,
 					"local_date": "%04d/%02d/%02d" % [yr, mon, day],
@@ -1214,17 +1265,36 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	_request_sync_hud_modal_flags()
 
 	if not saved_ok:
+		if img!=null: capture_failed.emit()
 		queue_redraw()
 		return
 
-	# Prepare developing Polaroid card preview with indoor void auto-crop (Lanczos downscale prevents pixel shred!)
-	var thumb := auto_crop_non_void_room_image(img, 280, 176)
+	# Only the developing print is cropped. Its click coordinates must map
+	# back into the full photo, including when the bird is at an edge.
+	var thumb: Image
+	bird_preview_uv=Rect2(0,0,1,1)
+	if not bird.is_empty():
+		if detail != null and not detail.is_empty():
+			thumb = _develop_photo(detail, eff_filter_idx)
+		else:
+			var box := BirdPhoto.print_crop(img.get_size(), bird, print_size)
+			thumb = img.get_region(box)
+			detail_box = Rect2(box)
+		bird_preview_uv = Rect2(detail_box.position / Vector2(img.get_size()), detail_box.size / Vector2(img.get_size()))
+	else:
+		thumb=auto_crop_non_void_room_image(img, print_size.x, print_size.y)
 	if thumb == null:
 		thumb = img.duplicate() as Image
-		thumb.resize(280, 176, Image.INTERPOLATE_LANCZOS if (img.get_width() > 280 or img.get_height() > 176) else Image.INTERPOLATE_NEAREST)
-	_polaroid_tex = ImageTexture.create_from_image(thumb)
+		thumb.resize(print_size.x, print_size.y, Image.INTERPOLATE_NEAREST)
+	_print_grid = BirdPhoto.TiltedPrint.new(thumb)
+	if not is_instance_valid(_print_view):
+		_print_view = PhotoPrint.new()
+		var host := print_host if is_instance_valid(print_host) else self
+		host.add_child(_print_view)
+	bird_preview_path=photo_path
 	_polaroid_caption = caption_s if not caption_s.is_empty() else ("%s · %s" % [island_nm, hm_str])
-	_polaroid_visible = true
+	if not bird.is_empty() and opts.get("trigger_source")=="bird_click":
+		_polaroid_caption="%s · %s" % [preload("res://scripts/isle/pasture/almanac.gd").BIRDS[bird.kind][0],hm_str]
 	_polaroid_elapsed = 0.0
 	_flash_alpha = 0.72
 	if silent_auto:
@@ -1232,6 +1302,8 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		visible = true
 		_compute_layout()
+	_sync_print_visibility()
+	_update_print()
 	_request_sync_hud_modal_flags()
 	set_process(true)
 	photo_saved.emit(photo_path)
@@ -1254,12 +1326,13 @@ func _process(delta: float) -> void:
 		_polaroid_elapsed += minf(delta, 0.08)
 		dirty = true
 		if _polaroid_elapsed >= POLAROID_TOTAL_DUR:
-			_polaroid_visible = false
-			_polaroid_tex = null
+			_clear_print()
 			if _polaroid_only_mode and not is_open:
 				_polaroid_only_mode = false
 				visible = false
 			_request_sync_hud_modal_flags()
+		else:
+			_update_print()
 	if dirty:
 		queue_redraw()
 	else:
@@ -1338,6 +1411,17 @@ func _hit_test_tag(p: Vector2) -> String:
 	return ""
 
 
+func preview_bird(p:Vector2)->bool:
+	if _polaroid_visible and bird_preview.is_valid():
+		var local=bird_preview_transform.affine_inverse()*p
+		if bird_preview_rect.has_point(local):
+			var uv=(local-bird_preview_rect.position)/bird_preview_rect.size
+			if _print_grid.texture != null:
+				uv = _print_grid.source_uv(p)
+			bird_preview.call(bird_preview_path,bird_preview_uv.position+uv*bird_preview_uv.size)
+			return true
+	return false
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open or _is_capturing:
 		return
@@ -1412,6 +1496,9 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			var p := mb.position
 			_pressed_tag = _hit_test_tag(p)
+			if preview_bird(p) or (_pressed_tag=="" and not _bar_rect.has_point(p) and bird_click.is_valid() and bird_click.call(p)):
+				accept_event()
+				return
 			if _btn_left_rect.has_point(p):
 				if camera_rig != null:
 					camera_rig.call("step_peek_yaw", -1, true)
@@ -1464,6 +1551,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var kc := (event as InputEventKey).keycode
 		match kc:
+			KEY_C:
+				if not event.is_command_or_control_pressed() and not event.alt_pressed and not event.shift_pressed:
+					close_mode()
+					get_viewport().set_input_as_handled()
 			KEY_ESCAPE:
 				close_mode(); get_viewport().set_input_as_handled()
 			KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
@@ -1509,6 +1600,45 @@ static func _ease_out_cubic(t: float) -> float:
 	var u := clampf(t, 0.0, 1.0)
 	var inv := 1.0 - u
 	return 1.0 - inv * inv * inv
+
+
+func _sync_print_visibility() -> void:
+	if is_instance_valid(_print_view):
+		_print_view.visible = is_visible_in_tree()
+
+
+func _clear_print() -> void:
+	_print_grid = null
+	if is_instance_valid(_print_view):
+		_print_view.hide()
+		_print_view.queue_free()
+	_print_view = null
+
+
+func _update_print() -> void:
+	# Position and hit testing stay in HUD coordinates. Only the paper is drawn
+	# outside the low-resolution viewport, at the window's actual pixel density.
+	var rm := IsleMotionScript.is_reduced_motion()
+	var eject := 1.0 if rm else _ease_out_cubic(_polaroid_elapsed / POLAROID_EJECT_DUR)
+	var angle := deg_to_rad(lerpf(-7.5, -2.4, eject))
+	var native := Vector2(_print_grid.source.get_size())
+	var room := Vector2(136, 84) if _is_compact else Vector2(194, 126)
+	var pitch := maxf(1.0, floorf(minf(room.x / native.x, room.y / native.y)))
+	var photo_size := native * pitch
+	var card := photo_size + Vector2(16, 34)
+	var bottom := _bar_rect.position.y if is_open else size.y - (52.0 if _is_compact else 88.0)
+	var left := 12.0 if _is_compact else 24.0
+	var top := bottom - card.y - (8.0 if _is_compact else 14.0) + (1.0 - eject) * 34.0
+	bird_preview_rect = Rect2(-card * 0.5 + Vector2(8, 8), photo_size)
+	bird_preview_transform = Transform2D(angle, Vector2(left, top) + card * 0.5)
+	var opacity := clampf(minf(_polaroid_elapsed / 0.22, (POLAROID_TOTAL_DUR - _polaroid_elapsed) / POLAROID_FADE_OUT_DUR), 0.0, 1.0)
+	var develop := _ease_out_cubic(_polaroid_elapsed / POLAROID_DEVELOP_DUR)
+	var tint := Color(1.12, 0.94, 0.80).lerp(Color.WHITE, develop)
+	var veil := Color("#4B3B32").lerp(Color("#D8C5AA"), _ease_out_cubic(_polaroid_elapsed / POLAROID_VEIL_COLOR_DUR))
+	veil.a = 0.90 * (1.0 - develop)
+	var display_scale := _get_ui_pixel_scale() if is_instance_valid(print_host) else 1.0
+	_print_view.present(_print_grid, bird_preview_rect, bird_preview_transform, display_scale,
+		_polaroid_caption, tint, veil, opacity)
 
 
 func _draw() -> void:
@@ -1626,46 +1756,7 @@ func _draw() -> void:
 			"album": M.draw_key_hint(self, _btn_album_rect, "打开相册")
 			"close": M.draw_key_hint(self, _btn_close_rect, "退出拍照")
 
-	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-7.5° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)
 	var rm := IsleMotionScript.is_reduced_motion()
-	if _polaroid_visible and _polaroid_tex != null:
-		var cw := 152.0 if _is_compact else 210.0
-		var ch := 118.0 if _is_compact else 160.0
-		var eject_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_EJECT_DUR)
-		var rot_deg := -2.4 if rm else lerpf(-7.5, -2.4, eject_u)
-		var slide_y := 0.0 if rm else roundf((1.0 - eject_u) * 34.0)
-		var card_alpha := clampf(_polaroid_elapsed / 0.22, 0.0, 1.0)
-		if _polaroid_elapsed > POLAROID_TOTAL_DUR - POLAROID_FADE_OUT_DUR:
-			card_alpha = clampf((POLAROID_TOTAL_DUR - _polaroid_elapsed) / POLAROID_FADE_OUT_DUR, 0.0, 1.0)
-
-		var cx := 12.0 if _is_compact else 24.0
-		var base_bot_y := _bar_rect.position.y if is_open else (size.y - (52.0 if _is_compact else 88.0))
-		var cy := base_bot_y - ch - (8.0 if _is_compact else 14.0) + slide_y
-		draw_set_transform(Vector2(cx + cw * 0.5, cy + ch * 0.5), deg_to_rad(rot_deg), Vector2.ONE)
-		var local_r := Rect2(-cw * 0.5, -ch * 0.5, cw, ch)
-		var paper_col := Color(0.980, 0.969, 0.933, card_alpha)
-		M._draw_round_box(self, Rect2(local_r.position + Vector2(0.0, 3.0), local_r.size), Color(0.24, 0.20, 0.16, 0.24 * card_alpha), Color(0.2, 0.2, 0.2, 0.0), 0, 10)
-		M._draw_round_box(self, local_r, paper_col, Color(0.43, 0.38, 0.31, card_alpha), 2, 10)
-
-		var photo_r := Rect2(local_r.position.x + 8.0, local_r.position.y + 8.0, cw - 16.0, ch - 34.0)
-		var dev_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_DEVELOP_DUR)
-		var img_mod := Color(1.12, 0.94, 0.80, 1.0).lerp(Color.WHITE, dev_u)
-		img_mod.a = card_alpha
-		draw_texture_rect(_polaroid_tex, photo_r, false, img_mod)
-
-		# Stage 2 warm sepia chemical developing veil: #4B3B32 -> #D8C5AA (0..0.42s), alpha 0.90 -> 0.0 (0..0.88s)
-		var veil_a := lerpf(0.90, 0.0, dev_u) * card_alpha
-		if veil_a > 0.008:
-			var col_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_VEIL_COLOR_DUR)
-			var veil_c := Color("#4B3B32").lerp(Color("#D8C5AA"), col_u)
-			veil_c.a = veil_a
-			draw_rect(photo_r, veil_c, true)
-
-		draw_rect(photo_r, Color(M.COL_LINE.r, M.COL_LINE.g, M.COL_LINE.b, card_alpha), false, 1.0)
-		var cap_col := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, card_alpha)
-		var chin_y := M.text_baseline_y(photo_r.end.y, local_r.end.y - photo_r.end.y, 12)
-		M.draw_text(self, f, Vector2(local_r.position.x + 6.0, chin_y), M.fit_text_px(_polaroid_caption, cw - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 12.0, 12, cap_col)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# 5. Mechanical Shutter Flash Wash
 	if _flash_alpha > 0.005:

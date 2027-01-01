@@ -57,6 +57,9 @@ window/dpi/allow_hidpi=true
 window/vsync/vsync_mode=1
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+window/per_pixel_transparency/allowed.android=false
+window/handheld/orientation.android=4
+window/frame_pacing/android/enable_frame_pacing.x86_64=false
 
 [input_devices]
 
@@ -66,7 +69,9 @@ pointing/emulate_mouse_from_touch=true
 [rendering]
 
 renderer/rendering_method="forward_plus"
-renderer/rendering_method.mobile="gl_compatibility"
+renderer/rendering_method.ios="gl_compatibility"
+renderer/rendering_method.android="mobile"
+textures/vram_compression/import_etc2_astc=true
 renderer/rendering_method.web="gl_compatibility"
 driver/depth_prepass/enable.web=false
 gl_compatibility/item_buffer_size=4096

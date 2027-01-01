@@ -4,6 +4,8 @@ extends SceneTree
 const MainScript = preload("res://scripts/main_valley_v3.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IconAtlas = preload("res://scripts/isle/ui/isle_pixel_icon_atlas.gd")
+const Dialogue = preload("res://scripts/isle/ui/isle_dialogue_box.gd")
+const ManagerLines = preload("res://scripts/isle/social/isle_manager_lines.gd")
 const MakerScript = preload("res://scripts/valley_character_maker.gd")
 
 var _passed: int = 0
@@ -118,6 +120,47 @@ func _compact_studio(k: Node, maker: RefCounted, viewport: Vector2) -> void:
 	ui.close_all_modals(true)
 
 
+func _check_dialogue_wrap() -> void:
+	var tokens := M.tokenize_rich_text(ManagerLines.ARRIVAL_GUIDE)
+	# Dialogue text budgets after LCD insets, padding and the cursor reserve.
+	for width in [358, 442, 498, 522, 666]:
+		var fs := 24 if width == 666 else 12
+		var font := M.get_bold_font() if fs == 24 else M.get_body_font()
+		var lines := M.wrap_rich_tokens(tokens, width, fs)
+		var restored := ""
+		var widest := 0.0
+		for line in lines:
+			var text := ""
+			for token in line:
+				text += token.text
+			restored += text
+			widest = maxf(widest, font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x)
+		_check(widest <= width and restored == ManagerLines.ARRIVAL_GUIDE and lines.size() <= (3 if fs == 24 else 4),
+			"Arrival dialogue fits %d px without losing text" % width, "widest line = %d" % widest)
+
+	var dialogue := Dialogue.new()
+	dialogue.open_pages([{"text": "钓钓鱼，"}])
+	var phrase := dialogue._tokens
+	var limit := M.measure_text_px("钓钓鱼")
+	var full := M.wrap_rich_tokens(phrase, limit)
+	dialogue._shown_chars = 3.0
+	var partial := full.map(dialogue._visible_line)
+	_check(partial == [phrase.slice(0, 2), phrase.slice(2, 3)] and full == [phrase.slice(0, 2), phrase.slice(2)],
+		"Closing punctuation stays with the preceding glyph throughout typewriter reveal")
+	dialogue.open_pages([{"text": "按[B]\n 打开"}])
+	var second: Array = M.wrap_rich_tokens(dialogue._tokens, 150)[1]
+	dialogue._shown_chars = 4.0
+	_check(dialogue._visible_line(second).is_empty(), "Newlines and skipped spaces preserve the reveal timing")
+	dialogue._shown_chars = 5.0
+	_check(dialogue._visible_line(second) == second.slice(0, 1), "First visible token after a line break")
+	dialogue.free()
+
+	var mixed := M.tokenize_rich_text("按[B]打开")
+	var exact := M.measure_rich_tokens_px(mixed)
+	_check(M.wrap_rich_tokens(mixed, exact).size() == 1 and M.wrap_rich_tokens(mixed, exact - 1).size() == 2,
+		"Glyph spacing applies within text runs and stops at inline key badges")
+
+
 func _run() -> void:
 	for icon in ["paint_brush", "paint_line", "paint_fill", "paint_pick", "paint_mirror", "paint_eraser", "wear_back", "hair_bow"]:
 		var rows: Array = M.EXTRA_PIXEL_ICONS_12[icon]
@@ -199,9 +242,10 @@ func _run() -> void:
 		if not fit_ok:
 			break
 	_check(fit_ok, "fit_text_px never exceeds max_px (including glyph spacing before '..')", fit_err)
+	_check_dialogue_wrap()
 
 	# 2. Live multi-resolution UI sweep across 1320x828 (660x414) and 1280x720 (640x360)
-	var save_dir := "/tmp/mv_trunc_check_%d" % (Time.get_ticks_usec() % 100000)
+	var save_dir := OS.get_temp_dir().path_join("mv_trunc_check_%d" % Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(save_dir)
 	var host := MainScript.new()
 	host._isle_custom_save_root = save_dir

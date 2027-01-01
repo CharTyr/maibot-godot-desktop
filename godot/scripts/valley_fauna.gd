@@ -286,7 +286,7 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 		Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 2.13, h_yaw, true)
 	for i in birds.size():
 		var parts: Array = birds[i]
-		if not day or i >= _active_bird_cap or i >= crowns.size():
+		if get_meta("birdwatch",false) or not day or i >= _active_bird_cap or i >= crowns.size():
 			parts[0].visible = false
 			continue
 		var perch_p := crowns[mini(crowns.size() - 1, int(crowns.size() * (0.28 + 0.31 * i)))]

@@ -1431,9 +1431,10 @@ func _run() -> void:
 	var grass_hit := {"ok": true, "indoor": false, "pos": ux_k.tile_map.cell_center_world(grass_c.x, grass_c.y), "cell": grass_c}
 	var grass_acts := ux_k.resolve_world_actions(grass_hit)
 	ux_k._on_world_left_clicked(Vector2(220, 220), grass_hit)
+	ux_k.ui_root.context_menu._update_hold(Time.get_ticks_msec() + 300, true)
 	var grass_menu_opened := ux_k.ui_root.context_menu.is_open
 	ux_k.ui_root.close_context_menu()
-	_assert(grass_acts.size() == 2 and grass_menu_opened, "P1-3: Diggable grass + shovel produces 2 actions [walk, shovel_cell] and left-click opens context menu (n=%d)" % grass_acts.size())
+	_assert(grass_acts.size() == 2 and grass_menu_opened, "P1-3: Diggable grass + shovel produces 2 actions [walk, shovel_cell] on hold (n=%d)" % grass_acts.size())
 
 	# Multi-option 2 & Otter Trade Guard: Swimming ocean -> 2 options [swim_to, dive] opens menu; clicking near Langzhe w/ scallop opens menu & does NOT consume scallop until explicitly chosen!
 	var sea_c := Vector2i(-1, -1)
@@ -1451,9 +1452,10 @@ func _run() -> void:
 	var sea_hit := {"ok": true, "indoor": false, "pos": ux_k.tile_map.cell_center_world(sea_c.x, sea_c.y), "cell": sea_c}
 	var sea_acts := ux_k.resolve_world_actions(sea_hit)
 	ux_k._on_world_left_clicked(Vector2(240, 240), sea_hit)
+	ux_k.ui_root.context_menu._update_hold(Time.get_ticks_msec() + 300, true)
 	var sea_menu_opened := ux_k.ui_root.context_menu.is_open
 	ux_k.ui_root.close_context_menu()
-	_assert(sea_acts.size() == 2 and sea_menu_opened, "P1-3: Swimmable ocean while swimming produces 2 actions [swim_to, dive] and left-click opens context menu (n=%d)" % sea_acts.size())
+	_assert(sea_acts.size() == 2 and sea_menu_opened, "P1-3: Swimmable ocean while swimming produces 2 actions [swim_to, dive] on hold (n=%d)" % sea_acts.size())
 
 	ux_k.pockets.add_item("sea_scallop", 1)
 	var scallops_before := ux_k.pockets.count_item("sea_scallop")
@@ -1464,13 +1466,14 @@ func _run() -> void:
 	ux_k.diving.otter_traded_dk = -1
 	var otter_hit := {"ok": true, "indoor": false, "pos": otter_pos + Vector3(0.5, 0.0, 0.0), "cell": sea_c}
 	ux_k._on_world_left_clicked(Vector2(260, 260), otter_hit)
+	ux_k.ui_root.context_menu._update_hold(Time.get_ticks_msec() + 300, true)
 	var otter_menu_opened := ux_k.ui_root.context_menu.is_open
 	var scallops_after_click := ux_k.pockets.count_item("sea_scallop")
 	# Now explicitly select trade_otter from menu -> consumes scallop!
 	var otter_acts := ux_k.resolve_world_actions(otter_hit)
 	ux_k._dispatch_rimworld_action(otter_acts[0])
 	var scallops_after_confirm := ux_k.pockets.count_item("sea_scallop")
-	_assert(otter_menu_opened and scallops_after_click == scallops_before and scallops_after_confirm == scallops_before - 1, "P1-3: Left-click near Langzhe pops explicit menu WITHOUT consuming scallop (before=%d after_click=%d after_confirm=%d)" % [scallops_before, scallops_after_click, scallops_after_confirm])
+	_assert(otter_menu_opened and scallops_after_click == scallops_before and scallops_after_confirm == scallops_before - 1, "P1-3: Holding near Langzhe opens the menu WITHOUT consuming scallop (before=%d after_click=%d after_confirm=%d)" % [scallops_before, scallops_after_click, scallops_after_confirm])
 	_dispose_kernel(ux_k)
 
 	_dispose_kernel(kernel)

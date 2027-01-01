@@ -2,7 +2,7 @@ extends Control
 class_name IsleContextMenu
 ## Bouncy Icon-Led Click-At-Spot World Action Popup, Hover Tag & S-Tier In-World Price/Fitting Ticket
 ## (Rounded Millennium Hardware UI):
-## - Left-clicking interactable world objects fans compact duotone-icon pills right around the spot.
+## - Hold and drag with the left button, or right-click for persistent action pills.
 ## - Clicking physical furniture or mannequins in the Management Cabin opens an S-tier floating
 ##   hardware price / 3-view fitting ticket with a high-contrast dark oscilloscope price readout
 ##   (>11:1 contrast), exact 2x integer 3-view try-on (front/side/back), recessed balance status pill,
@@ -26,6 +26,8 @@ const POP_ITEM_DUR_S: float = 0.145
 const POP_STAGGER_S: float = 0.028
 const DOUBLE_CLICK_MS: int = 400
 const DOUBLE_CLICK_RADIUS_UI: float = 24.0
+const HOLD_MS := 240
+const DRAG_DEAD_ZONE := 14.0
 const POSE_TAGS: Array[String] = ["正面", "侧面", "背面"]
 
 const GYROID_PITCH_STEPS: Array[int] = [-5, -3, 0, 2, 4, 7]
@@ -50,6 +52,8 @@ const EXHIBITION_SLOTS: Array[String] = [
 var is_open: bool = false
 var _actions: Array[Dictionary] = []
 var _anchor_pos: Vector2 = Vector2.ZERO
+var _project_anchor: Callable
+var _click_offset: Vector2
 var _flip_below: bool = false
 var _panel_rect: Rect2 = Rect2() # Bounding box of ticket or all bouncy pills
 var _row_rects: Array[Rect2] = [] # CTA rect for ticket, or per-pill rects for bouncy menu
@@ -58,6 +62,15 @@ var _ticket_fit_rect: Rect2 = Rect2()
 var _ticket_dye_rects: Array[Dictionary] = []
 var _hover_row: int = -1
 var _open_msec: int = 0
+var _hold_started_ms := -1
+var _hold_origin := Vector2.ZERO
+var _hold_pointer := Vector2.ZERO
+var _drag_select := false
+var _radial_layout := false
+var _last_tap_ms := -1000
+var _last_tap_pos := Vector2.ZERO
+var _last_tap_kind := ""
+var _second_tap := false
 var _pop_elapsed: float = 0.0
 var _pop_animating: bool = false
 var _ui_tier: int = M.TIER_DESKTOP
@@ -83,12 +96,16 @@ func _ui_to_screen(pt: Vector2) -> Vector2:
 
 
 func _ready() -> void:
+	process_priority = 11 # Reproject the click after IsleCameraRig (+10).
 	visible = true
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
 	resized.connect(func() -> void:
+		if _hold_started_ms >= 0 or _drag_select:
+			close_menu()
+			return
 		if not is_open:
 			return
 		_ui_tier = M.ui_tier(size)
@@ -109,7 +126,7 @@ func _apply_cursor_shape(shape: DisplayServer.CursorShape) -> void:
 
 
 func set_hover_hint(screen_pos: Vector2, label: String, icon_name: String = "") -> void:
-	if is_open:
+	if is_open or _hold_started_ms >= 0:
 		if not _hover_text.is_empty():
 			_hover_text = ""
 			_hover_icon = ""
@@ -147,7 +164,7 @@ func finish_animation_immediately() -> void:
 	_pop_elapsed = 2.0
 	_pop_animating = false
 	modulate.a = 1.0
-	set_process(false)
+	set_process(_project_anchor.is_valid())
 	queue_redraw()
 
 
@@ -639,7 +656,68 @@ func _dispatch_chosen_action(raw_act: Dictionary) -> void:
 	action_selected.emit(chosen)
 
 
-func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
+func is_action_menu_open() -> bool:
+	return is_open and _ticket.is_empty()
+
+
+func _clamp_anchor(point: Vector2, vs: Vector2) -> Vector2:
+	return point.round().clamp(Vector2(14, 14), vs - Vector2(14, 14))
+
+
+func _follow_world_click() -> void:
+	var point: Vector2 = _project_anchor.call() + _click_offset
+	if not Rect2(Vector2.ZERO, size).has_point(point):
+		close_menu()
+		return
+	var anchor := _clamp_anchor(point, size)
+	if anchor == _anchor_pos:
+		return
+	_anchor_pos = anchor
+	_layout_bouncy_pills(size)
+	_hover_row = _hover_row_at(get_local_mouse_position())
+	_kstate.set_hover("row_%d" % _hover_row if _hover_row >= 0 else "", self)
+	queue_redraw()
+
+
+func begin_hold(point: Vector2, actions: Array[Dictionary], double_click: bool) -> void:
+	if actions.is_empty():
+		return
+	clear_hover_hint()
+	_hold_origin = point
+	_hold_pointer = point
+	_hold_started_ms = Time.get_ticks_msec()
+	_actions = actions
+	_second_tap = (
+		double_click and _hold_started_ms - _last_tap_ms <= DOUBLE_CLICK_MS
+		and point.distance_to(_last_tap_pos) <= DOUBLE_CLICK_RADIUS_UI and actions[0].kind == _last_tap_kind
+	)
+	_last_tap_ms = -1000
+	set_process(true)
+
+
+func _finish_tap(point: Vector2) -> void:
+	var first := _actions[0]
+	if point.distance_to(_hold_origin) > DRAG_DEAD_ZONE:
+		close_menu()
+		return
+	if _second_tap:
+		_try_quick_action(first)
+	else:
+		close_menu()
+		_last_tap_ms = Time.get_ticks_msec()
+		_last_tap_pos = _hold_origin
+		_last_tap_kind = first.kind
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT and (_hold_started_ms >= 0 or _drag_select):
+		close_menu()
+
+
+func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}, project_anchor: Callable = Callable(), drag_select: bool = false) -> void:
+	_hold_started_ms = -1
+	_last_tap_ms = -1000
+	_drag_select = drag_select
 	if actions.is_empty():
 		close_menu()
 		return
@@ -651,7 +729,11 @@ func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary
 	if vs.x < 64.0:
 		vs = Vector2(660.0, 414.0)
 	_ui_tier = M.ui_tier(vs)
-	_anchor_pos = Vector2(clampf(roundf(screen_pos.x), 14.0, vs.x - 14.0), clampf(roundf(screen_pos.y), 14.0, vs.y - 14.0))
+	_anchor_pos = screen_pos if _drag_select else _clamp_anchor(screen_pos, vs)
+	_project_anchor = project_anchor
+	if _project_anchor.is_valid():
+		# A mesh hit may report the tile center. Preserve the actual point the player clicked.
+		_click_offset = screen_pos - (_project_anchor.call() as Vector2)
 	_ticket = ticket
 	if _ticket.is_empty():
 		_ticket_close_rect = Rect2()
@@ -661,11 +743,11 @@ func open_at(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary
 	_open_msec = Time.get_ticks_msec()
 	is_open = true
 	mouse_filter = Control.MOUSE_FILTER_PASS
-	if DisplayServer.get_name() == "headless":
+	if _drag_select or DisplayServer.get_name() == "headless":
 		_pop_elapsed = 2.0
 		_pop_animating = false
 		modulate.a = 1.0
-		set_process(false)
+		set_process(_project_anchor.is_valid())
 	else:
 		_pop_elapsed = 0.0
 		_pop_animating = true
@@ -885,6 +967,30 @@ func _draw_ticket(f: Font) -> void:
 	draw_set_transform(Vector2.ZERO, 0.0)
 
 
+func _layout_ring(vs: Vector2, widths: Array[float], height: float) -> bool:
+	var n := widths.size()
+	var radius := Vector2(80, 56) if n <= 4 else Vector2(106, 76)
+	var safe := Rect2(Vector2.ZERO, vs).grow(-6.0)
+	var rects: Array[Rect2] = []
+	var bounds := Rect2(_anchor_pos, Vector2.ZERO)
+	for i in range(n):
+		var start := PI if n == 2 else -PI * 0.5
+		var offset := Vector2.from_angle(start + TAU * float(i) / float(n)) * radius
+		var extent := Vector2(widths[i], height)
+		var rect := Rect2((_anchor_pos + offset - extent * 0.5).round(), extent)
+		if not safe.encloses(rect) or rect.grow(DRAG_DEAD_ZONE).has_point(_anchor_pos):
+			return false
+		for other in rects:
+			if rect.grow(6.0).intersects(other):
+				return false
+		rects.append(rect)
+		bounds = bounds.merge(rect)
+	_row_rects = rects
+	_panel_rect = bounds.grow(2.0)
+	_flip_below = false
+	return true
+
+
 func _layout_bouncy_pills(vs: Vector2) -> void:
 	_row_rects.clear()
 	var n := _actions.size()
@@ -903,6 +1009,11 @@ func _layout_bouncy_pills(vs: Vector2) -> void:
 		var pad_extra := 36.0 if bool(act.get("capsule", false)) else 32.0
 		var pw := roundf(clampf(tw + pad_extra, 64.0 if is_tiny else 70.0, cap))
 		widths.append(pw)
+
+	# Near edges or for long labels, use the clamped rows and require a direct hit.
+	_radial_layout = _drag_select and _layout_ring(vs, widths, pill_h)
+	if _radial_layout:
+		return
 
 	var rows: Array[Array] = []
 	var cur_row: Array[int] = []
@@ -965,12 +1076,20 @@ func _layout_bouncy_pills(vs: Vector2) -> void:
 
 
 func close_menu(play_sfx: bool = false) -> void:
+	if _hold_started_ms >= 0:
+		_hold_started_ms = -1
+		_actions = []
+		set_process(false)
+		queue_redraw()
 	if not is_open:
 		modulate.a = 1.0
 		return
 	if play_sfx:
 		ValleyPocketUiTheme.play_sfx("close", self)
 	is_open = false
+	_drag_select = false
+	_radial_layout = false
+	_project_anchor = Callable()
 	_pop_animating = false
 	modulate.a = 1.0
 	set_process(false)
@@ -990,11 +1109,26 @@ func close_menu(play_sfx: bool = false) -> void:
 	queue_redraw()
 
 
+func _update_hold(now_ms: int, pressed: bool) -> void:
+	if _hold_started_ms < 0:
+		return
+	# A rod tap on land may arrive only on release, after the charge recognizer finishes.
+	if not pressed:
+		_finish_tap(_hold_pointer)
+	elif now_ms - _hold_started_ms >= HOLD_MS:
+		open_at(_hold_origin, _actions, {}, Callable(), true)
+		_update_drag_hover(_hold_pointer)
+	else:
+		queue_redraw()
+
+
 func _process(delta: float) -> void:
+	if _hold_started_ms >= 0:
+		_update_hold(Time.get_ticks_msec(), Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
+		return
+	if _project_anchor.is_valid():
+		_follow_world_click()
 	if not is_open or not _pop_animating:
-		if not is_equal_approx(modulate.a, 1.0):
-			modulate.a = 1.0
-		set_process(false)
 		return
 	_pop_elapsed += delta
 	var reduced := IsleMotionScript.is_reduced_motion()
@@ -1002,7 +1136,7 @@ func _process(delta: float) -> void:
 	var total_dur := POP_ITEM_DUR_S if (is_ticket or reduced) else (POP_ITEM_DUR_S + float(maxi(0, _actions.size() - 1)) * POP_STAGGER_S + 0.04)
 	if _pop_elapsed >= total_dur:
 		_pop_animating = false
-		set_process(false)
+		set_process(_project_anchor.is_valid())
 	if is_ticket or reduced:
 		if not _pop_animating:
 			modulate.a = 1.0
@@ -1037,7 +1171,83 @@ func _consume_event() -> void:
 		vp.set_input_as_handled()
 
 
+func _hover_row_at(point: Vector2) -> int:
+	for i in range(_row_rects.size()):
+		if _row_rects[i].has_point(point):
+			if not _ticket.is_empty():
+				return i if _ticket_enabled() else -1
+			return -1 if bool(_actions[i].get("disabled", false)) else i
+	return -1
+
+
+func _try_quick_action(first: Dictionary) -> void:
+	var kind := String(first.get("kind", ""))
+	if first.get("confirm_menu", false) or kind in ["trade_otter", "return_from_harbor", "cabin_buy"]:
+		close_menu(true)
+		return
+	close_menu()
+	if first.get("no_double_click", false) or kind in ["fell_tree", "open_home_venue", "commerce_buy_item", "commerce_price_item", "commerce_unlist_item", "commerce_config_stall"]:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		var msg := String(first.get("double_click_blocked_toast", ""))
+		if not msg.is_empty():
+			_dispatch_chosen_action({"kind": "double_click_blocked", "disabled": true, "disabled_toast": msg})
+	elif first.get("disabled", false):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		if String(first.get("pill_group", "")).is_empty():
+			_dispatch_chosen_action(first)
+		elif not String(first.get("disabled_toast", "")).is_empty():
+			action_selected.emit({"kind": "disabled_toast", "disabled": true, "disabled_toast": first.disabled_toast})
+	else:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		_dispatch_chosen_action(first)
+
+
+func _drag_row_at(point: Vector2) -> int:
+	var offset := point - _anchor_pos
+	if offset.length() < DRAG_DEAD_ZONE or not Rect2(Vector2.ZERO, size).has_point(point):
+		return -1
+	var direction := offset.normalized()
+	var best := -1
+	var score := 0.6
+	for i in range(_row_rects.size()):
+		var rect := _row_rects[i]
+		if rect.has_point(point):
+			return -1 if _actions[i].get("disabled", false) else i
+		if _radial_layout:
+			var alignment := direction.dot((rect.get_center() - _anchor_pos).normalized())
+			if alignment > score:
+				score = alignment
+				best = i
+	if best < 0 or _actions[best].get("disabled", false):
+		return -1
+	# Confirmation and destructive actions require releasing on the actual button.
+	var act := _actions[best]
+	if act.get("confirm_menu", false) or act.get("no_double_click", false) or act.get("kind") in ["fell_tree", "break_rock", "trade_otter", "return_from_harbor"]:
+		return -1
+	return best
+
+
+func _update_drag_hover(point: Vector2) -> void:
+	var target := _drag_row_at(point)
+	if target != _hover_row:
+		_hover_row = target
+		_kstate.set_hover("row_%d" % target if target >= 0 else "", self)
+		queue_redraw()
+
+
 func _input(event: InputEvent) -> void:
+	if _hold_started_ms >= 0:
+		if event is InputEventMouseMotion:
+			_hold_pointer = event.position
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			_consume_event()
+			_finish_tap(event.position)
+		elif event is InputEventMouseButton and event.pressed:
+			close_menu()
+		elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			close_menu()
+			_consume_event()
+		return
 	if not is_open:
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
@@ -1055,18 +1265,23 @@ func _input(event: InputEvent) -> void:
 				_dispatch_chosen_action(chosen_k)
 			_consume_event()
 			return
+	if _drag_select and event is InputEventMouse:
+		_consume_event()
+		if event is InputEventMouseMotion:
+			_update_drag_hover(event.position)
+		elif event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			var target := _drag_row_at(event.position)
+			var chosen := _actions[target] if target >= 0 else {}
+			close_menu(target < 0)
+			if not chosen.is_empty():
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				_dispatch_chosen_action(chosen)
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
+			close_menu(true)
+		return
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
-		var mp := (event as InputEventMouseMotion).position
-		var nh := -1
-		for i in range(_row_rects.size()):
-			if _row_rects[i].has_point(mp):
-				nh = i
-				break
-		if not _ticket.is_empty() and not _ticket_enabled():
-			nh = -1
-		elif _ticket.is_empty() and nh >= 0 and nh < _actions.size() and bool(_actions[nh].get("disabled", false)):
-			nh = -1
+		var nh := _hover_row_at((event as InputEventMouseMotion).position)
 		if nh != _hover_row:
 			_hover_row = nh
 			if nh >= 0:
@@ -1129,40 +1344,21 @@ func _input(event: InputEvent) -> void:
 				var elapsed_ms := Time.get_ticks_msec() - _open_msec
 				var max_dbl_ms := 650 if mb.double_click else DOUBLE_CLICK_MS
 				if elapsed_ms >= 0 and elapsed_ms <= max_dbl_ms and mp.distance_to(_anchor_pos) <= DOUBLE_CLICK_RADIUS_UI:
-					var first_act := _actions[0]
-					var k0 := String(first_act.get("kind", ""))
-					var is_confirm := bool(first_act.get("confirm_menu", false)) or k0 == "trade_otter" or k0 == "return_from_harbor"
-					if not is_confirm:
-						if bool(first_act.get("no_double_click", false)) or k0 in ["fell_tree", "open_home_venue", "commerce_buy_item", "commerce_price_item", "commerce_unlist_item", "commerce_config_stall"]:
-							ValleyPocketUiTheme.play_sfx("deny", self)
-							var blk_toast := String(first_act.get("double_click_blocked_toast", ""))
-							close_menu(false)
-							if not blk_toast.is_empty():
-								_dispatch_chosen_action({"kind": "double_click_blocked", "disabled": true, "disabled_toast": blk_toast})
-							_consume_event()
-							return
-						if bool(first_act.get("disabled", false)):
-							ValleyPocketUiTheme.play_sfx("deny", self)
-							var dis_grp := String(first_act.get("pill_group", ""))
-							var dis_toast := String(first_act.get("disabled_toast", ""))
-							close_menu(false)
-							if dis_grp.is_empty():
-								_dispatch_chosen_action(first_act)
-							elif not dis_toast.is_empty():
-								action_selected.emit({"kind": "disabled_toast", "disabled": true, "disabled_toast": dis_toast})
-							_consume_event()
-							return
-						ValleyPocketUiTheme.play_sfx("confirm", self)
-						close_menu(false)
-						_dispatch_chosen_action(first_act)
-						_consume_event()
-						return
+					_consume_event()
+					_try_quick_action(_actions[0])
+					return
 		close_menu(true)
 		if mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT:
 			_consume_event()
 
 
 func _draw() -> void:
+	if _hold_started_ms >= 0:
+		var progress := clampf(float(Time.get_ticks_msec() - _hold_started_ms) / HOLD_MS, 0.0, 1.0)
+		if progress > 0.25:
+			draw_arc(_hold_origin, 9, 0, TAU, 32, M.COL_FLOAT_SHADOW, 4)
+			draw_arc(_hold_origin, 9, -PI * 0.5, TAU * (progress - 0.25), 32, M.COL_HOT, 2)
+		return
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -1205,6 +1401,10 @@ func _draw() -> void:
 	# 2. Crisp warm click-origin beacon dot right at the clicked object
 	var reduced := IsleMotionScript.is_reduced_motion()
 	var a := _anchor_pos
+	if _drag_select:
+		if _hover_row >= 0:
+			draw_line(a, _row_rects[_hover_row].get_center(), M.COL_HOT, 2)
+		draw_arc(a, DRAG_DEAD_ZONE, 0, TAU, 32, M.COL_SCREEN, 1)
 	var dot_u := 1.0 if reduced else clampf(_pop_elapsed / 0.12, 0.0, 1.0)
 	var dot_r := 4.0 if reduced else roundf(4.0 * IsleMotionScript.ease_out_gentle_back(dot_u))
 	if dot_r >= 2.0:

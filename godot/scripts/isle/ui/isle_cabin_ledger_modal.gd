@@ -39,7 +39,11 @@ var ledger_capacity: int = 24
 var ledger_incoming_count: int = 0
 var ledger_free_slots: int = 0
 
-var _selected_sell_slots: Dictionary = {} # slot_idx -> true
+var _selected_sell_slots: Dictionary = {} # pocket slot -> units to sell
+var _editing: Dictionary = {}
+var _qty_input := LineEdit.new()
+var _qty_row := Rect2()
+var _qty_buttons: Dictionary = {}
 var _selected_catalog_idx: int = 0
 var _page: int = 0
 var _total_pages: int = 1
@@ -67,6 +71,25 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_qty_input.name = "SellQuantity"
+	_qty_input.visible = false
+	_qty_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_qty_input.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+	_qty_input.context_menu_enabled = false
+	M.style_compact_input(_qty_input)
+	add_child(_qty_input)
+	_qty_input.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			_focus_quantity()
+			_qty_input.accept_event()
+	)
+	_qty_input.text_changed.connect(_on_quantity_changed)
+	_qty_input.text_submitted.connect(func(_value: String) -> void: _qty_input.release_focus())
+	_qty_input.focus_exited.connect(func() -> void:
+		# Commit before a same-frame checkout, even if text_changed is still queued.
+		_on_quantity_changed(_qty_input.text)
+		_sync_quantity_text()
+	)
 	set_process(false)
 	resized.connect(func() -> void:
 		if is_open:
@@ -238,6 +261,11 @@ func _apply_data(data: Dictionary) -> void:
 	_sync_visible_tabs()
 	if _visitor_only:
 		active_tab = "sell"
+	_stop_editing()
+	var previous := {}
+	for entry in sell_entries:
+		if _selected_sell_slots.has(entry.slot):
+			previous[entry.slot] = entry.item
 	wallet_total = int(data.get("wallet_total", wallet_total))
 	var se_v: Variant = data.get("sell_entries", [])
 	sell_entries = []
@@ -247,7 +275,8 @@ func _apply_data(data: Dictionary) -> void:
 				sell_entries.append(x as Dictionary)
 	var valid_slots: Dictionary = {}
 	for en in sell_entries:
-		if not bool(en.get("locked", false)):
+		# A partial sale leaves the stack in its slot. Never reselect the remainder or a replacement.
+		if not bool(en.get("locked", false)) and previous.get(en.slot) == en.item:
 			valid_slots[int(en.get("slot", -1))] = true
 	for k_sl in _selected_sell_slots.keys():
 		if not valid_slots.has(k_sl):
@@ -285,6 +314,7 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_stop_editing()
 	set_process(false)
 	_card_rects.clear()
 	_pag_rects.clear()
@@ -294,6 +324,54 @@ func close_modal() -> void:
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
+
+
+func _stop_editing() -> void:
+	_editing = {}
+	_qty_input.release_focus()
+	_qty_input.hide()
+
+
+func _sync_quantity_text() -> void:
+	if not _editing.is_empty():
+		_qty_input.text = str(_selected_sell_slots[_editing.slot])
+		_qty_input.caret_column = _qty_input.text.length()
+
+
+func _focus_quantity() -> void:
+	_qty_input.grab_focus()
+	_qty_input.edit()
+	_qty_input.select_all()
+
+
+func _on_quantity_changed(value: String) -> void:
+	if _editing.is_empty() or not _qty_input.visible or value.is_empty():
+		return
+	if not value.is_valid_int() or value.length() > 9:
+		_sync_quantity_text()
+		return
+	var qty := clampi(value.to_int(), 1, _editing.qty)
+	_selected_sell_slots[_editing.slot] = qty
+	if str(qty) != value:
+		_sync_quantity_text()
+	queue_redraw()
+
+
+func _select_stack(entry: Dictionary) -> void:
+	var slot := int(entry.slot)
+	var remove: bool = _selected_sell_slots.has(slot) and (entry.qty == 1 or _editing.get("slot") == slot)
+	_stop_editing()
+	if remove:
+		_selected_sell_slots.erase(slot)
+	else:
+		if not _selected_sell_slots.has(slot):
+			_selected_sell_slots[slot] = 1
+		_editing = entry
+		if entry.qty > 1:
+			_sync_quantity_text()
+			_qty_input.show()
+			_focus_quantity()
+	queue_redraw()
 
 
 func _count_unlocked_sell_entries() -> int:
@@ -311,10 +389,15 @@ func _selected_sell_payout() -> Dictionary:
 	for en in sell_entries:
 		if bool(en.get("locked", false)):
 			continue
-		if _selected_sell_slots.has(int(en.get("slot", -1))):
-			picked.append(en)
-			total += int(en.get("price", 0))
-			units += maxi(1, int(en.get("qty", int((en.get("item", {}) as Dictionary).get("qty", 1)))))
+		if _selected_sell_slots.has(en.slot):
+			var qty := clampi(int(_selected_sell_slots[en.slot]), 1, en.qty)
+			# Preserve item.qty for the transaction's inventory snapshot check.
+			var sale := en.duplicate()
+			sale.qty = qty
+			sale.price = qty * int(en.unit_price)
+			picked.append(sale)
+			total += int(sale.price)
+			units += qty
 	return {"entries": picked, "total": total, "units": units}
 
 
@@ -351,6 +434,22 @@ func _compute_layout() -> void:
 	var foot_h := 30.0
 	var body_y := ty + th + 6.0
 	var body_end := (py + ph - pad - foot_h - 6.0) if has_foot else (py + ph - pad)
+	_qty_buttons.clear()
+	_qty_row = Rect2()
+	if active_tab == "sell" and not sell_entries.is_empty():
+		var h := M.H_KEY_SM if is_short else M.H_KEY_MD
+		_qty_row = Rect2(px + pad, body_end - h, pw - pad * 2.0, h)
+		body_end = _qty_row.position.y - 6.0
+		var right := _qty_row.end.x
+		var y := _qty_row.position.y
+		var all_w := 52.0 if is_tiny else 64.0
+		_qty_buttons["all"] = Rect2(right - all_w, y, all_w, h)
+		right -= all_w + M.SP_4
+		_qty_buttons["plus"] = Rect2(right - h, y, h, h)
+		right -= h + M.SP_4
+		_qty_input.size = Vector2(52.0, h)
+		_qty_input.position = Vector2(right - _qty_input.size.x, y)
+		_qty_buttons["minus"] = Rect2(_qty_input.position.x - M.SP_4 - h, y, h, h)
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, maxf(80.0, body_end - body_y))
 
 	_card_rects.clear()
@@ -384,6 +483,11 @@ func _compute_layout() -> void:
 		var list: Array[Dictionary] = sell_entries if active_tab == "sell" else catalog_entries
 		var cols := 4 if is_tiny else 5
 		var rows_n := 2 if is_short else 3
+		if active_tab == "sell":
+			var available := _body_rect.end.y - grid_y - lpad
+			if list.size() > cols * rows_n:
+				available -= pag_h + 4.0
+			rows_n = clampi(floori((available + 6.0) / 62.0), 1, rows_n)
 		var per_p := cols * rows_n
 		_total_pages = maxi(1, int(ceil(float(maxi(1, list.size())) / float(per_p))))
 		_page = clampi(_page, 0, _total_pages - 1)
@@ -415,6 +519,8 @@ func _compute_layout() -> void:
 		_aux_btn_rect = Rect2()
 	var pag_r := Rect2(_body_rect.position.x + 8.0, _body_rect.end.y - 26.0, _body_rect.size.x - 16.0, 22.0)
 	_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
+	if not _editing.is_empty() and (active_tab != "sell" or not _card_rects.any(func(card: Dictionary) -> bool: return card.entry.slot == _editing.slot)):
+		_stop_editing()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -436,6 +542,8 @@ func _collect_hit_rects() -> Dictionary:
 		hits["aux"] = _aux_btn_rect
 	if _cta_rect.has_area():
 		hits["cta"] = _cta_rect
+	if _qty_input.visible:
+		hits.merge(_qty_buttons)
 	return hits
 
 
@@ -471,6 +579,11 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		var mp := mb.position
+		if _qty_input.visible and _qty_input.text.is_empty() and _cta_rect.has_point(mp):
+			_focus_quantity()
+			accept_event()
+			return
+		_qty_input.release_focus()
 		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
@@ -511,6 +624,17 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if active_tab == "sell":
+			if _qty_input.visible:
+				for key in _qty_buttons:
+					if not _qty_buttons[key].has_point(mp):
+						continue
+					var qty := int(_selected_sell_slots[_editing.slot])
+					var next := int(_editing.qty) if key == "all" else qty + (1 if key == "plus" else -1)
+					_selected_sell_slots[_editing.slot] = clampi(next, 1, _editing.qty)
+					_sync_quantity_text()
+					queue_redraw()
+					accept_event()
+					return
 			for cd in _card_rects:
 				if (cd["rect"] as Rect2).has_point(mp):
 					var en := cd["entry"] as Dictionary
@@ -519,11 +643,7 @@ func _gui_input(event: InputEvent) -> void:
 						set_feedback(false, "已锁定，请先在口袋解锁")
 						accept_event()
 						return
-					var sl := int(en.get("slot", -1))
-					if _selected_sell_slots.has(sl):
-						_selected_sell_slots.erase(sl)
-					else:
-						_selected_sell_slots[sl] = true
+					_select_stack(en)
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 					accept_event()
@@ -535,12 +655,13 @@ func _gui_input(event: InputEvent) -> void:
 					set_feedback(false, "可售物品均已锁定")
 					accept_event()
 					return
+				_stop_editing()
 				if _selected_sell_slots.size() >= unlocked_n:
 					_selected_sell_slots.clear()
 				else:
 					for en in sell_entries:
-						if not bool(en.get("locked", false)):
-							_selected_sell_slots[int(en.get("slot", -1))] = true
+						if not bool(en.get("locked", false)) and not _selected_sell_slots.has(en.slot):
+							_selected_sell_slots[en.slot] = int(en.qty)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event()
@@ -583,6 +704,35 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 		accept_event()
+
+
+func _draw_sell_quantity(f: Font) -> void:
+	if not _qty_row.has_area():
+		return
+	var y := M.text_baseline_y(_qty_row.position.y, _qty_row.size.y, 12)
+	var x := _qty_row.position.x + M.SP_4
+	if _editing.is_empty():
+		M.draw_text(self, f, Vector2(x, y), "点选物品可调整数量，支持多选", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		return
+	var nm := db.get_item_name(_editing.id) if db != null else String(_editing.id)
+	var info := "持有 %d  ·  单价 %s G" % [_editing.qty, IsleWalletScript.format_number(_editing.unit_price)]
+	var info_w := M.measure_text_px(info, 12)
+	var label_end := _qty_row.end.x
+	if _qty_input.visible:
+		label_end = _qty_buttons.minus.position.x - M.SP_8
+		M.draw_text(self, f, Vector2(label_end - 26.0, y), "数量", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		label_end -= 36.0
+		var current := int(_selected_sell_slots[_editing.slot])
+		for key in _qty_buttons:
+			var enabled := current > 1 if key == "minus" else current < int(_editing.qty)
+			var label := "全部" if key == "all" else ("+" if key == "plus" else "-")
+			M.draw_icon_keycap(self, _qty_buttons[key], "", label, "normal" if enabled else "locked", enabled and _kstate.is_pressed(key), enabled and _kstate.is_hovered(key))
+	if M.measure_text_px(nm, 12) + info_w + M.SP_12 > label_end - x:
+		info = "持有 %d" % _editing.qty
+		info_w = M.measure_text_px(info, 12)
+	var name_text := M.fit_text_px(nm, label_end - x - info_w - M.SP_12, 12)
+	M.draw_text(self, f, Vector2(x, y), name_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(x + M.measure_text_px(name_text, 12) + M.SP_12, y), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 
 func _draw() -> void:
@@ -690,16 +840,24 @@ func _draw() -> void:
 				var qty := int((en.get("item", {}) as Dictionary).get("qty", 1))
 				var is_locked := bool(en.get("locked", false))
 				var is_sel := (not is_locked) and _selected_sell_slots.has(sl)
+				var selected_qty := int(_selected_sell_slots.get(sl, 0))
 				var ck := "card_%d" % ci
 				var cf := M.draw_keycap(self, r, "locked" if is_locked else ("mint" if is_sel else "normal"), (not is_locked) and _kstate.is_pressed(ck), (not is_locked) and _kstate.is_hovered(ck))
 				if is_locked:
 					M._draw_round_box(self, cf.grow(-0.5), Color(0.95, 0.77, 0.30, 0.14), Color("#C98E2B"), 1, 5)
 				elif is_sel:
-					M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
+					if _editing.get("slot") == sl:
+						M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 					M.draw_led(self, Vector2(cf.end.x - 10.0, cf.position.y + 4.0), true)
 				var item_rec: Dictionary = en.get("item", {}) as Dictionary
 				var th: Texture2D = thumb_baker.get_thumb(iid, String(item_rec.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-				var th_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(24.0, cf.size.y - 30.0))
+				var count_text := "%d/%d" % [selected_qty, qty] if is_sel else "×%d" % qty
+				var th_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, cf.size.y - 31.0)
+				if qty > 1:
+					var left := th_r.position.x + M.measure_text_px(count_text, 12) + M.SP_4
+					var thumb_size := minf(th_r.size.y, th_r.end.x - left - 14.0)
+					var thumb_x := maxf(left, th_r.get_center().x - thumb_size * 0.5)
+					th_r = Rect2(roundf(thumb_x), roundf(th_r.get_center().y - thumb_size * 0.5), thumb_size, thumb_size)
 				if th != null:
 					M.draw_pixel_thumb(self, th, th_r, Color(1.0, 1.0, 1.0, 0.45) if is_locked else Color.WHITE)
 				else:
@@ -712,7 +870,7 @@ func _draw() -> void:
 					if l_ic != null:
 						draw_texture(l_ic, Vector2(lbx + 1.0, lby + 1.0))
 				if qty > 1:
-					M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + 12.0), "×%d" % qty, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM if is_locked else M.COL_INK_DEEP)
+					M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + 13.0), count_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM if is_locked else M.COL_INK_DEEP)
 				var nm := (db.get_slot_display_name(item_rec) if db.has_method("get_slot_display_name") else db.get_item_name(iid)) if db != null else iid
 				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 16.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if is_locked else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
 				if is_locked:
@@ -720,10 +878,12 @@ func _draw() -> void:
 					M._draw_round_box(self, lp_r, Color("#FDF2CF"), Color("#C98E2B"), 1, 3)
 					M.draw_text(self, f, Vector2(lp_r.position.x, M.text_baseline_y(lp_r.position.y, lp_r.size.y, 12)), "已锁定", HORIZONTAL_ALIGNMENT_CENTER, lp_r.size.x, 12, Color("#7A5314"))
 				else:
-					M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%s G" % IsleWalletScript.format_number(int(en.get("price", 0))), true, false, false)
+					var price := selected_qty * int(en.unit_price) if is_sel else int(en.price)
+					M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%sG" % IsleWalletScript.format_number(price), true, false, false)
 			if _total_pages > 1:
 				M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
+		_draw_sell_quantity(f)
 		var pay := _selected_sell_payout()
 		var cnt_s := (pay["entries"] as Array).size()
 		var units_s := int(pay.get("units", cnt_s))

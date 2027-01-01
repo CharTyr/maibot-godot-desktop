@@ -1130,8 +1130,12 @@ func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameH
 
 	kernel.ui_root.open_outdoor_decor_place(seat_slot, seat_item, "")
 	_assert(kernel.ui_root.outdoor_decor_ui.is_open and kernel.ui_root.outdoor_decor_ui._ghost_node != null, "5.20 open_outdoor_decor_place opened 3D outdoor workbench with ghost node")
+	kernel._tick_live_atmosphere_and_shaders(0.0)
+	_assert(host.catalog._xray_active and host.catalog._xray_focus_world.is_equal_approx(kernel.ui_root.outdoor_decor_ui.get_xray_focus_world()), "5.20a Cutaway follows the furniture preview")
 
 	kernel.ui_root.outdoor_place_requested.emit(seat_slot, place_cell, 90)
+	kernel._tick_live_atmosphere_and_shaders(0.0)
+	_assert(kernel.ui_root.outdoor_decor_ui.is_open and not host.catalog._xray_active, "5.20b Browsing the shelf leaves the unobstructed resident fully outlined")
 	var placed_pid := ""
 	var placed_ent: Dictionary = {}
 	for pk in kernel.tile_map.placements.keys():

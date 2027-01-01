@@ -1279,6 +1279,10 @@ static func _char_width_px(f: Font, ch: String, sz: int) -> float:
 	return w
 
 
+static func _glyph_spacing_px(f: Font) -> float:
+	return float((f as FontVariation).spacing_glyph) if f is FontVariation else 0.0
+
+
 static func measure_text_px(text: String, font_size: int = 12) -> float:
 	if text.is_empty():
 		return 0.0
@@ -1287,7 +1291,7 @@ static func measure_text_px(text: String, font_size: int = 12) -> float:
 	if f == null:
 		return float(text.length()) * float(sz)
 	var n := text.length()
-	var sp := float((f as FontVariation).spacing_glyph) if (f is FontVariation) else 0.0
+	var sp := _glyph_spacing_px(f)
 	var total := 0.0
 	for i in range(n):
 		var cp := text.unicode_at(i)
@@ -1336,6 +1340,9 @@ static func fit_text_px(text: String, max_px: float, font_size: int = 12) -> Str
 	return out_s
 
 
+const KINSOKU_TAIL := "。，！？、；：）》」』.,!?;:)"
+
+
 static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> PackedStringArray:
 	## O(L) exact pixel-measured CJK/Latin line wrapper w/ cached glyph widths & Kinsoku punctuation handling.
 	var lines := PackedStringArray()
@@ -1343,8 +1350,7 @@ static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> Pa
 		return lines
 	var sz := snap_font_size(font_size)
 	var f := get_bold_font() if sz >= 24 else get_body_font()
-	var sp := float((f as FontVariation).spacing_glyph) if (f is FontVariation) else 0.0
-	var kinsoku_tail := "。，！？、；：）》」』.,!?;:)"
+	var sp := _glyph_spacing_px(f)
 	var ascii_word := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,."
 	for raw_para in text.split("\n"):
 		var para := String(raw_para)
@@ -1382,7 +1388,7 @@ static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> Pa
 						if take > 1:
 							cur_w += sp * float(take - 1)
 			# Avoid stranding a closing punctuation mark at the start of the next line if it fits or pull one char down
-			if pos + take < n and kinsoku_tail.contains(para.substr(pos + take, 1)):
+			if pos + take < n and KINSOKU_TAIL.contains(para.substr(pos + take, 1)):
 				var with_k := cur_w + sp + widths[pos + take]
 				if with_k <= max_px + 2.0:
 					take += 1
@@ -1616,7 +1622,7 @@ static func wrap_rich_tokens(tokens: Array, max_px: float, font_size: int = 12) 
 			if String(t_k.get("kind", "")) == "char" and kinsoku_tail.contains(String(t_k.get("text", ""))):
 				var cand_k: Array = cur.duplicate()
 				cand_k.append(t_k)
-				if measure_rich_tokens_px(cand_k, font_size) <= max_px + 6.0:
+				if measure_rich_tokens_px(cand_k, font_size) <= max_px:
 					cur = cand_k
 					take += 1
 				elif take > 2:

@@ -433,19 +433,21 @@ func _run_all() -> void:
 	k.camera_rig.pan_by_input(Vector2(1.0, 0.0), false, 0.5)
 	_check(not k.camera_rig.follow_actor and k.camera_rig.desired_target_pos.distance_to(cam_before) > 1.0 and k.player_actor.current_anchor_pos.distance_to(p_before) < 0.001, "m3_rimworld_free_camera_pans_without_moving_player")
 
-	# Left-clicking player's house pops bouncy icon-led options right at click spot & clamps cleanly at 1320 & 540!
+	# Holding on the house opens the action menu, including at viewport edges.
 	var tc_click: Vector2i = k.onboarding.player_tent_cell
 	var house_hit := {"ok": true, "indoor": false, "cell": Vector2i(tc_click.x + 1, tc_click.y + 1), "pos": k.tile_map.cell_center_world(tc_click.x + 1, tc_click.y + 1)}
 	var h_acts: Array = k.resolve_world_actions(house_hit)
 	_check(h_acts.size() >= 3 and String(h_acts[0].get("kind", "")) == "home_hub", "m3_house_click_resolves_multi_icon_actions")
 	k.ui_root.context_menu.size = Vector2(1320.0, 828.0)
 	k._on_world_left_clicked(Vector2(660.0, 414.0), house_hit)
+	k.ui_root.context_menu._update_hold(Time.get_ticks_msec() + 300, true)
 	k.ui_root.context_menu.finish_animation_immediately()
 	var pb_1320: Rect2 = k.ui_root.context_menu.get_popup_bounds()
 	var open_1320: bool = k.ui_root.context_menu.is_open
 	# Also verify edge clamping at top-right on 540x360!
 	k.ui_root.context_menu.size = Vector2(540.0, 360.0)
 	k._on_world_left_clicked(Vector2(525.0, 36.0), house_hit)
+	k.ui_root.context_menu._update_hold(Time.get_ticks_msec() + 300, true)
 	k.ui_root.context_menu.finish_animation_immediately()
 	var pb_540: Rect2 = k.ui_root.context_menu.get_popup_bounds()
 	var fits_both := open_1320 and pb_1320.position.x >= 0.0 and pb_1320.end.x <= 1320.0 and pb_1320.position.y >= 0.0 and pb_1320.end.y <= 828.0 and pb_540.position.x >= 0.0 and pb_540.end.x <= 540.0 and pb_540.position.y >= 0.0 and pb_540.end.y <= 360.0

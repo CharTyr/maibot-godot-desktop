@@ -55,7 +55,11 @@ static func derive_valid_produce_id(crop_type: String, stored_produce: String = 
 	return ""
 
 
+var ranch = preload("res://scripts/isle/pasture/ranch.gd").new()
+
+
 func reset_fresh() -> void:
+	ranch.reset()
 	total_harvested = 0
 	harvested_by_crop.clear()
 	_import_errors.clear()
@@ -394,6 +398,7 @@ static func _parse_finite_int_in_range(raw: Variant, lo: int, hi: int) -> int:
 
 func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 	var errs: Array[String] = _import_errors.duplicate()
+	if not ranch.valid(tile_map): errs.append("invalid_ranch")
 	if total_harvested < 0:
 		errs.append("negative_total_harvested")
 	if tile_map != null:
@@ -433,6 +438,7 @@ func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 
 func to_dict() -> Dictionary:
 	return {
+		"ranch": ranch.data.duplicate(true),
 		"total_harvested": total_harvested,
 		"harvested_by_crop": harvested_by_crop.duplicate(true),
 	}
@@ -442,6 +448,7 @@ func from_dict(d: Dictionary) -> void:
 	reset_fresh()
 	if d.is_empty():
 		return
+	if not ranch.restore(d.get("ranch", {})): _import_errors.append("invalid_ranch_data")
 	total_harvested = _read_strict_int(d, "total_harvested", 0)
 	var hc_v: Variant = d.get("harvested_by_crop", {})
 	if hc_v is Dictionary:

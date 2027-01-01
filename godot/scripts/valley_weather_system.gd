@@ -308,7 +308,7 @@ func _rebuild_particle_pools() -> void:
 	elif effective_mode == "summer_rain":
 		mode_idx = 3; count = 260
 	elif effective_mode == "soft_snow":
-		mode_idx = 4; count = 196
+		mode_idx = 4; count = 80 if OS.has_feature("android") else 196
 
 	var palette_cols: Array[Color] = _get_tinted_mode_colors(effective_mode, last_night_w, last_dusk_w)
 	_last_tint_mode = effective_mode

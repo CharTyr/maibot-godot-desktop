@@ -93,6 +93,88 @@ static func run(tree: SceneTree) -> Array:
 
 MAIN = """extends Node
 
+func _check_trimmed_modules() -> bool:
+    # 1. TextServerFallback + FreeType + FontFile/FontVariation (Chinese + English + TextEdit wrap)
+    var font := load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
+    if font == null:
+        push_error("Failed to load FontFile")
+        return false
+    var fvar := FontVariation.new()
+    fvar.base_font = font
+    var sz := fvar.get_string_size("海湾岛屿 MaiValley 123!", HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+    if sz.x <= 40.0 or sz.y <= 8.0:
+        push_error("FontFile string metrics invalid: %s" % [sz])
+        return false
+    var te := TextEdit.new()
+    te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+    te.add_theme_font_override("font", fvar)
+    te.add_theme_font_size_override("font_size", 12)
+    te.size = Vector2(96, 64)
+    te.text = "海湾晨风吹过木质栈桥与绿色草坪，居民正在码头发呆。"
+    add_child(te)
+    te.queue_free()
+
+    # 2. mbedTLS Crypto / CryptoKey (RSA-2048 harbor identity)
+    var crypto := Crypto.new()
+    var key := crypto.generate_rsa(2048)
+    if key == null:
+        push_error("Crypto RSA-2048 generation failed")
+        return false
+    var digest := "maivalley-web-probe".sha256_buffer()
+    var sig := crypto.sign(HashingContext.HASH_SHA256, digest, key)
+    if sig.is_empty() or not crypto.verify(HashingContext.HASH_SHA256, digest, sig, key):
+        push_error("Crypto RSA-2048 sign/verify failed")
+        return false
+
+    # 3. RegEx
+    var rx := RegEx.new()
+    if rx.compile("^[a-z]+_([0-9]+)$") != OK:
+        push_error("RegEx compile failed")
+        return false
+    var m := rx.search("slot_42")
+    if m == null or m.get_string(1) != "42":
+        push_error("RegEx search mismatch")
+        return false
+
+    # 4. WebSocketPeer + TLSOptions
+    var ws := WebSocketPeer.new()
+    var tls := TLSOptions.client()
+    if ws == null or tls == null:
+        push_error("WebSocketPeer or TLSOptions failed")
+        return false
+
+    # 5. Ogg Vorbis audio stream + WebP .ctex texture + pre-imported .scn + Zstd + Geometry2D + 3D physics
+    var ogg := load("res://assets/ambience/ocean_surf.ogg") as AudioStreamOggVorbis
+    if ogg == null or ogg.get_length() <= 1.0:
+        push_error("AudioStreamOggVorbis load failed")
+        return false
+    var tex := load("res://assets/ui/maivalley_icon.png") as Texture2D
+    if tex == null or tex.get_width() <= 0 or tex.get_image() == null:
+        push_error("WebP .ctex Texture2D load failed")
+        return false
+    var img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+    if img == null or img.get_width() != 8:
+        push_error("Image.create failed")
+        return false
+    var raw := "maivalley-zstd-check".repeat(32).to_utf8_buffer()
+    var zcomp := raw.compress(FileAccess.COMPRESSION_ZSTD)
+    if zcomp.is_empty() or zcomp.decompress(raw.size(), FileAccess.COMPRESSION_ZSTD) != raw:
+        push_error("Zstd compress/decompress failed")
+        return false
+    var p1 := PackedVector2Array([Vector2(0, 0), Vector2(4, 0), Vector2(4, 4), Vector2(0, 4)])
+    var p2 := PackedVector2Array([Vector2(2, 2), Vector2(6, 2), Vector2(6, 6), Vector2(2, 6)])
+    var inter := Geometry2D.intersect_polygons(p1, p2)
+    if inter.is_empty():
+        push_error("Geometry2D.intersect_polygons failed")
+        return false
+    var body := StaticBody3D.new()
+    var shape := CollisionShape3D.new()
+    shape.shape = BoxShape3D.new()
+    body.add_child(shape)
+    add_child(body)
+    body.queue_free()
+    return true
+
 func _ready() -> void:
     var pin = load("res://dep.gd")
     var caller = load("res://caller.gd")
@@ -101,6 +183,8 @@ func _ready() -> void:
         return
     if not caller.check_signatures():
         push_error("Callable, signal or reflection mismatch")
+        return
+    if not _check_trimmed_modules():
         return
     var literals = pin.literals()
     var expected := ["岛屿0", "岛屿256", &"海港", ^"pier/seat", 4294967297, -3.125, true]

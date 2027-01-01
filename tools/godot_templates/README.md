@@ -1,26 +1,27 @@
 # MaiValley 自定义精简 Godot 4.7.2 导出模板
 
-Web 单线程模板沿用 Godot `4.7.2-stable` 的默认模块，应用 [依赖解析补丁](./web-compiled-dependencies.patch)。首次编译仍分析完整脚本。再次读取已编译且二进制内容相同的依赖时，解析器保留函数签名和默认参数，跳过有显式返回类型的顶层多行函数体。含协程或匿名函数、需要推断返回类型的函数仍按原流程解析。这样可减少加载大型脚本时同时驻留的语法树。
+Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom.py`](./custom.py) 模块裁剪，并叠加 [依赖解析补丁](./web-compiled-dependencies.patch)。首次编译仍分析完整脚本。再次读取已编译且二进制内容相同的依赖时，解析器保留函数签名和默认参数，跳过有显式返回类型的顶层多行函数体。含协程或匿名函数、需要推断返回类型的函数仍按原流程解析。这样可减少加载大型脚本时同时驻留的语法树。
 
 补丁还将语法节点类型中的方法签名副本限定在编辑器构建中，供代码补全使用。Web 导出保留编译后的方法参数、默认值和信号定义。下方浏览器回归会调用带默认参数的方法、连接并触发信号，并通过 `get_method_list()` 和 `get_signal_list()` 检查运行时签名。
 
-读取二进制脚本时，词法缓冲区每项只保存编码和行号，共 8 字节。解析器读到该项时再还原完整词法单元，跳过已编译的函数体时无需构造其中的字面量。导出格式保持不变。浏览器回归覆盖大于 255 的标识符和常量索引、中文、`StringName`、`NodePath`、64 位整数和浮点值。
+读取二进制脚本时，词法缓冲区每项只保存编码和行号，共 8 字节。解析器读到该项时再还原完整词法单元，跳过已编译的函数体时无需构造其中的字面量。导出格式保持不变。浏览器回归覆盖大于 255 的标识符和常量索引、中文、`StringName`、`NodePath`、64 位整数、浮点值，以及裁剪后保留的全部核心能力（中文 `FontFile`/`FontVariation`、`TextEdit` 换行、RSA-2048 `Crypto`、`RegEx`、`WebSocketPeer`/`TLSOptions`、Ogg Vorbis、WebP `.ctex`、Zstd、`Geometry2D` 与 3D 物理）。
 
-## 1. 模块裁剪参考
+## 1. 模块裁剪配置
 
-[`custom.py`](./custom.py) 列出可选的模块配置。Godot 4.7.2 通过 SCons 的 `profile=` 参数或源码根目录的 `custom.py` 读取配置，`custom_py=` 不会加载该文件。下表是候选清单。
+[`custom.py`](./custom.py) 定义实际启用的模块裁剪配置。Godot 4.7.2 通过 SCons 的 `profile=` 参数或源码根目录的 `custom.py` 读取配置，`custom_py=` 不会加载该文件（CI 与本地命令已统一改为 `profile=`）。
 
-基于全仓 `godot/` 379 份 `.gd` 脚本与 402 份 `.import` 资源的真实符号扫描：
+基于全仓 `godot/` 283 份运行期 `.gd` 脚本与 402 份 `.import` 资源的真实符号扫描：
 
 | 类别 | 模块 / 选项 | 状态 | 依据 |
 | --- | --- | --- | --- |
 | 3D 与物理 | `disable_3d="no"`, `module_godot_physics_3d_enabled="yes"` | 保留 | 海岛/湖区 3D 体素世界与 `StaticBody3D`/`Area3D`/`CollisionShape3D` 拾取碰撞 |
+| 兼容接口与几何 | `deprecated="yes"`, `builtin_clipper2`（默认启用） | 保留 | 兼容运行期脚本中 `Image.create()` 等既有调用及 `Geometry2D.intersect_polygons()` |
 | 脚本与字体 | `module_gdscript_enabled="yes"`, `module_freetype_enabled="yes"`, `module_text_server_fb_enabled="yes"` | 保留 | 以轻量 fallback text server 替代约 `~10 MiB` 的 ICU/HarfBuzz `text_server_adv`，简中/英文/像素字体不受影响 |
 | 鉴权与联机 | `module_mbedtls_enabled="yes"`, `module_websocket_enabled="yes"`, `module_regex_enabled="yes"` | 保留 | 海港 RSA-2048 `Crypto`/`CryptoKey` 身份签名、HTTPS/WSS 通信与 `WebSocketPeer` 中继 |
 | 音频与纹理 | `module_ogg_enabled="yes"`, `module_vorbis_enabled="yes"`, `module_webp_enabled="yes"` | 保留 | 35 条零接缝 `.ogg` 自然音景循环，以及 Godot 4 `.ctex` 无损纹理所需的 WebP 解码器 |
-| 文本/XR/导航/2D物理/Jolt | `text_server_adv`, `openxr`, `webxr`, `mobile_vr`, `navigation_2d/3d`, `csg`, `gridmap`, `godot_physics_2d`, `jolt_physics` | 裁剪 | 全仓 0 引用（寻路为自研 `IsleTileNav`） |
-| 多人/音视频/导入器 | `jsonrpc`, `enet`, `multiplayer`, `webrtc`, `upnp`, `theora`, `minimp3`, `camera`, `noise`, `gltf`, `zip`, `msdfgen` | 裁剪 | 全仓 0 引用（网关为自研 NDJSON；`.glb` 在导出期已转为 `.scn`；像素字无 MSDF） |
-| 冗余图像/烘焙 | `hdr`, `dds`, `ktx`, `tga`, `bmp`, `tinyexr`, `jpg`, `svg`, `basis_universal`, `bcdec`, `betsy`, `cvtt`, `etcpak`, `vhacd`, `xatlas_unwrap`, `meshoptimizer`, `lightmapper_rd`, `raycast` | 裁剪 | 运行期仅需 PNG/WebP `.ctex` 与内置着色器 |
+| 顶层子系统与文本 | `disable_physics_2d="yes"`, `disable_navigation_2d/3d="yes"`, `disable_xr="yes"`, `brotli="no"`, `minizip="no"`, `text_server_adv`, `openxr`, `webxr`, `mobile_vr`, `navigation_2d/3d`, `csg`, `gridmap`, `godot_physics_2d`, `jolt_physics` | 裁剪 | 全仓 0 引用（寻路为自研 `IsleTileNav`，无 WOFF2/Brotli） |
+| 多人/音视频/导入器 | `jsonrpc`, `enet`, `multiplayer`, `webrtc`, `upnp`, `theora`, `mp3`, `interactive_music`, `camera`, `noise`, `gltf`, `fbx`, `zip`, `msdfgen`, `visual_shader`, `objectdb_profiler` | 裁剪 | 全仓 0 引用（网关为自研 NDJSON；`.glb` 在导出期已转为 `.scn`；像素字无 MSDF） |
+| 冗余图像/烘焙 | `astcenc`, `hdr`, `dds`, `ktx`, `tga`, `bmp`, `tinyexr`, `jpg`, `svg`, `basis_universal`, `bcdec`, `betsy`, `cvtt`, `etcpak`, `vhacd`, `xatlas_unwrap`, `meshoptimizer`, `lightmapper_rd`, `raycast` | 裁剪 | 运行期仅需 PNG/WebP `.ctex` 与内置着色器 |
 
 > `lto` 不在 `custom.py` 中硬编码，而是由 CI 按平台显式传入（Web 开启 `lto=thin`，macOS 开启 `lto=full`，Windows MinGW-w64 交叉编译设为 `lto=none` 以规避跨平台 LTO 链接内存与兼容性问题）。
 
@@ -48,7 +49,8 @@ Web 单线程模板沿用 Godot `4.7.2-stable` 的默认模块，应用 [依赖�
 # Web 单线程，在 Godot 4.7.2 源码根目录执行，使用 Emscripten 4.0.9
 tools_dir="$(cd ../MaiValley/tools/godot_templates && pwd)"
 git apply "$tools_dir/web-compiled-dependencies.patch"
-scons platform=web target=template_release threads=no lto=thin -j"$(getconf _NPROCESSORS_ONLN)"
+scons platform=web target=template_release threads=no lto=thin \
+  profile="$tools_dir/custom.py" -j"$(getconf _NPROCESSORS_ONLN)"
 
 # 需要 Python Playwright、Godot 4.7.2 编辑器和 Chromium
 python3 "$tools_dir/check_web_dependencies.py" --godot godot \

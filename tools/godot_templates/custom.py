@@ -2,48 +2,58 @@
 # MaiValley · Trimmed Godot 4.7.2 Export Template Build Configuration (SCons)
 # =============================================================================
 # Usage (from a Godot 4.7.2-stable source checkout):
-#   scons platform=web target=template_release threads=no lto=full \
-#         custom_py=/abs/path/to/tools/godot_templates/custom.py
+#   scons platform=web target=template_release threads=no lto=thin \
+#         profile=/abs/path/to/tools/godot_templates/custom.py
 #   scons platform=macos target=template_release arch=arm64 lto=full \
-#         custom_py=/abs/path/to/tools/godot_templates/custom.py
+#         profile=/abs/path/to/tools/godot_templates/custom.py
 #   scons platform=windows target=template_release arch=x86_64 use_mingw=yes \
-#         custom_py=/abs/path/to/tools/godot_templates/custom.py
+#         profile=/abs/path/to/tools/godot_templates/custom.py
 #
 # Full-repo runtime symbol & resource audit (godot/):
-#   - GDScript files audited : 311 (*.gd)
-#   - Imported resources     : 220 PNG (.ctex), 100 GLB/GLTF (pre-imported .scn),
-#                              56 WAV, 35 Ogg Vorbis, 15 raw SMF .mid, 1 TTF
+#   - GDScript files audited : 283 runtime (*.gd)
+#   - Imported resources     : 225 PNG (.ctex/WebP), 100 GLB/GLTF (pre-imported .scn),
+#                              41 WAV, 35 Ogg Vorbis, 15 raw SMF .mid, 15 Zstd .fstep, 1 TTF
 #   - Runtime engine classes : Crypto/CryptoKey (RSA-2048 harbor identity),
 #                              WebSocketPeer, HTTPRequest, TLSOptions, RegEx,
-#                              AudioStreamOggVorbis, FontFile, ImageTexture,
+#                              AudioStreamOggVorbis, FontFile/FontVariation,
+#                              ImageTexture, Geometry2D (clipper2),
 #                              StaticBody3D/Area3D/CollisionShape3D.
 #   - Zero runtime refs (0)  : TextServerAdvanced (ICU/HarfBuzz), OpenXR/WebXR,
 #                              Navigation2D/3D (custom IsleTileNav), CSG,
 #                              GridMap, 2D physics, Jolt, ENet/Multiplayer/
-#                              WebRTC/UPNP, Theora/MP3/Camera, Noise, runtime
-#                              GLTFDocument, ZIPReader/Packer, JSONRPC (custom
-#                              NDJSON), MSDF, LightmapperRD/Raycast, and unused
-#                              image/VRAM decoders (HDR/DDS/KTX/TGA/BMP/EXR/
-#                              JPG/SVG/Basis/BC/ETC/CVTT).
+#                              WebRTC/UPNP, Theora/MP3/InteractiveMusic/Camera,
+#                              Noise, VisualShader, runtime GLTF/FBX, ZIPReader/
+#                              Packer, JSONRPC, MSDF, Brotli/WOFF2, LightmapperRD/
+#                              Raycast, ObjectDBProfiler, and unused image/VRAM
+#                              decoders (HDR/DDS/KTX/TGA/BMP/EXR/JPG/SVG/Basis/
+#                              BC/ETC/CVTT/ASTC).
 #
 # Note: `lto` is intentionally NOT hardcoded here and is passed per-platform in
-# `.github/workflows/build-custom-godot-templates.yml` (e.g. `lto=full` on Web
-# and macOS, `lto=none` on MinGW-w64 cross-compile) to avoid toolchain pitfalls.
+# `.github/workflows/build-custom-godot-templates.yml` (e.g. `lto=thin` on Web,
+# `lto=full` on macOS, `lto=none` on MinGW-w64 cross-compile) to avoid toolchain pitfalls.
+# Note: `module_glslang_enabled` is intentionally NOT disabled here because desktop
+# Forward+ templates (macOS/Windows) require glslang; Web builds automatically skip
+# glslang via `vulkan=no`.
 # =============================================================================
 
 # -----------------------------------------------------------------------------
 # General Size & Release Optimizations
 # -----------------------------------------------------------------------------
 optimize = "size"
-deprecated = "no"
+# Keep deprecated APIs (e.g. `Image.create()`) used across runtime GDScript files.
+deprecated = "yes"
 minizip = "no"
+brotli = "no"
 debug_symbols = "no"
 
 # -----------------------------------------------------------------------------
-# Required Core Subsystems (Verified Runtime Dependencies)
+# Core Engine Subsystem Stripping (Zero Runtime References Across godot/)
 # -----------------------------------------------------------------------------
-# 3D voxel world, terrain, camera, and 3D picking/collision (StaticBody3D/Area3D).
 disable_3d = "no"
+disable_physics_2d = "yes"
+disable_navigation_2d = "yes"
+disable_navigation_3d = "yes"
+disable_xr = "yes"
 module_godot_physics_3d_enabled = "yes"
 
 # GDScript runtime and binary pixel TTF font rendering via lightweight fallback
@@ -97,18 +107,23 @@ module_upnp_enabled = "no"
 
 # Unused media & hardware capture modules.
 module_theora_enabled = "no"
-module_minimp3_enabled = "no"
+module_mp3_enabled = "no"
+module_interactive_music_enabled = "no"
 module_camera_enabled = "no"
 
-# Unused procedural / import / archive / MSDF modules:
+# Unused procedural / import / archive / MSDF / visual-shader modules:
 # - `.glb`/`.gltf` assets are pre-imported to `.scn` at export time (0 `GLTFDocument` refs).
 # - Pixel font uses binary non-AA bitmap rasterization (no MSDF).
 module_noise_enabled = "no"
 module_gltf_enabled = "no"
+module_fbx_enabled = "no"
 module_zip_enabled = "no"
 module_msdfgen_enabled = "no"
+module_visual_shader_enabled = "no"
+module_objectdb_profiler_enabled = "no"
 
 # Unused image & GPU texture format decoders/encoders (project uses PNG -> .ctex/WebP).
+module_astcenc_enabled = "no"
 module_hdr_enabled = "no"
 module_dds_enabled = "no"
 module_ktx_enabled = "no"

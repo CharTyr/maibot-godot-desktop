@@ -63,6 +63,7 @@ static func _fallback_color_for(ramp_name: String) -> Color:
 
 
 class SculptCtx extends RefCounted:
+	var distant := false
 	var catalog: ValleyCatalog = null
 	var ugc_ctx: UgcBuilder.BuildCtx = null
 	var fb_sts: Dictionary = {}
@@ -424,6 +425,9 @@ static func add_tube_path(
 	## Smooth parallel-transported curved 3D variable-radius organic tube / spine / horn / leg / tentacle!
 	if pts.size() < 2:
 		return
+	if sctx.distant:
+		subdiv = 1
+		sides = 4
 	var sp := _sample_catmull_rom(pts, subdiv)
 	var sr := _sample_radii(radii, pts.size(), subdiv)
 	var segs := maxi(sides, 4)

@@ -87,8 +87,8 @@ static func add_foliage_puff(
 	## organic surface wobble + flattened underside + radial smooth normals so outline_post
 	## draws 1px #422A2D ONLY around the outer silhouette (zero harsh internal lines!).
 	var b := Sculpt._basis_from_deg(rot_deg)
-	var r_cnt := maxi(rings, 4)
-	var s_cnt := maxi(segs, 6)
+	var r_cnt := 4 if sctx.distant else maxi(rings, 4)
+	var s_cnt := 5 if sctx.distant else maxi(segs, 6)
 	var inv_r := Vector3(1.0 / maxf(radii.x, 0.002), 1.0 / maxf(radii.y, 0.002), 1.0 / maxf(radii.z, 0.002))
 	var grid_p: Array = []
 	var grid_n: Array = []

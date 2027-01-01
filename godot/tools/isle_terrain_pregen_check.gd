@@ -584,12 +584,36 @@ func _run_all() -> void:
 	await _frames(2)
 	_assert(not kernel.is_desktop_pet_active() and kernel._should_run_predictive_terrain_pregen(), "Predictive pregen gate re-enables cleanly after exiting desktop pet mode")
 
+	game.set_performance_tier("turbo")
+	_assert(chunks.trim_distant_visuals and kernel.world_props.lightweight_visuals, "Turbo reaches both terrain and props")
+	chunks.set_active_window(Vector2i(1, 1), 1, true)
+	var old_acre := Vector2i(1, 1)
+	_assert(_chunk_has_visual_mesh(chunks, old_acre) and _chunk_has_colliders(chunks, old_acre), "Source acre starts with visuals and physics")
+	chunks.set_active_window(Vector2i(5, 4), 1, true)
+	_assert(not _chunk_has_visual_mesh(chunks, old_acre) and _chunk_has_colliders(chunks, old_acre), "Distant terrain releases visuals while retaining physics")
+	chunks.set_active_window(Vector2i(1, 1), 1, true)
+	_assert(_chunk_has_visual_mesh(chunks, old_acre), "Revisited terrain rebuilds immediately")
+
+	var partner := kernel.world_props.get_npc_actor("starter_uchi")
+	_assert(partner != null and partner.defer_offscreen_pose, "Turbo enables offscreen poses for the partner")
+	if partner != null:
+		var original_position := partner.position
+		partner.position.x += 500.0
+		partner._sync_voxel_rig(0.0, true)
+		partner._sync_voxel_rig(0.016)
+		_assert(partner._pending_pose_dt > 0.0, "Offscreen pose waits for a visual update")
+		kernel.world_props.refresh_capture_decorations(game.pixel_cam)
+		_assert(partner._pending_pose_dt == 0.0, "Agent capture samples current pose")
+		partner.position = original_position
+		partner._sync_voxel_rig(0.0, true)
+
 	# 8c. Mystery Tour map switch isolation
 	kernel.wallet.add_miles(5000)
 	kernel.pockets.add_item("nook_miles_ticket", 1)
 	var tour_dep := kernel.depart_mystery_tour()
 	_assert(bool(tour_dep.get("ok", false)) and kernel.mystery_tour.is_active, "Departed to Mystery Tour island")
 	var tour_clean_after_dep := (
+		kernel._stashed_main_terrain_chunks.is_empty() and
 		chunks.tile_map == kernel.mystery_tour.tour_map
 		and chunks.tile_map != kernel.tile_map
 		and not chunks._pregen_has_last_pos
@@ -619,6 +643,7 @@ func _run_all() -> void:
 	var hb_dep := kernel.depart_to_harbor(true)
 	_assert(bool(hb_dep.get("ok", false)) and kernel.is_on_harbor(), "Departed to Public Harbor")
 	var hb_clean: bool = (
+		kernel._stashed_main_terrain_chunks.is_empty() and
 		chunks.tile_map == kernel.harbor_excursion.harbor_map
 		and chunks.tile_map != kernel.tile_map
 		and not chunks._pregen_has_last_pos
@@ -640,6 +665,9 @@ func _run_all() -> void:
 		and not chunks._pregen_has_last_pos,
 		"Returning from Harbor resets pregen state and restores main tile_map cleanly"
 	)
+
+	game.set_performance_tier("quality")
+	_assert(not chunks.trim_distant_visuals and not kernel.world_props.lightweight_visuals, "Quality restores normal caching")
 
 	# 8e. Mismatched map guard (never pregen if tile_map differs from active outdoor map!)
 	var dummy_map := IsleTileMapScript.new()

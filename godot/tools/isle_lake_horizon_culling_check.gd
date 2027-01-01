@@ -102,6 +102,8 @@ func _inspect_framing(wp: IsleWorldPropsScript) -> Dictionary:
 	var out: Dictionary = {
 		"exists": bh != null,
 		"tree_mm": 0,
+		"near_vertices": 0,
+		"far_vertices": 0,
 		"embrace_mm": 0,
 		"other_mm": 0,
 		"tree_inst": 0,
@@ -149,6 +151,8 @@ func _inspect_framing(wp: IsleWorldPropsScript) -> Dictionary:
 			if mm.mesh != null:
 				(out["unique_tree_meshes"] as Dictionary)[mm.mesh.get_instance_id()] = true
 				for si in range(mm.mesh.get_surface_count()):
+					var metric := "near_vertices" if is_grounded_tier else "far_vertices"
+					out[metric] += cnt * (mm.mesh as ArrayMesh).surface_get_array_len(si)
 					var mat := mm.mesh.surface_get_material(si)
 					if mat != null:
 						(out["unique_mats"] as Dictionary)[mat.get_instance_id()] = true
@@ -262,6 +266,15 @@ func _init() -> void:
 			wp.set_season_state(season_id, season_id == "spring", true)
 			var ctx := "lake_L%d_%s" % [layout_id, season_id]
 			var info := _inspect_framing(wp)
+			if layout_id == 0:
+				var ground_spots := wp._boundary_tree_spots.duplicate()
+				wp.set_lightweight_visuals(true)
+				var lite := _inspect_framing(wp)
+				_check(lite.tree_inst == info.tree_inst and lite.near_vertices == info.near_vertices and wp._boundary_tree_spots == ground_spots, ctx + "_turbo_near_trees_preserved")
+				_check(lite.far_vertices > 0 and lite.far_vertices < info.far_vertices, ctx + "_turbo_far_vertices", [info.far_vertices, lite.far_vertices])
+				print(ctx, " far vertices ", info.far_vertices, " -> ", lite.far_vertices)
+				wp.set_lightweight_visuals(false)
+				_check(_inspect_framing(wp).far_vertices == info.far_vertices, ctx + "_quality_restored")
 			_check(bool(info["exists"]), "%s_framing_exists" % ctx)
 			_check(int(info["tree_inst"]) == exp_trees, "%s_tree_instance_conservation" % ctx, "%d vs %d" % [int(info["tree_inst"]), exp_trees])
 			_check(int(info["embrace_inst"]) == exp_inner, "%s_embrace_instance_conservation" % ctx, "%d vs %d" % [int(info["embrace_inst"]), exp_inner])

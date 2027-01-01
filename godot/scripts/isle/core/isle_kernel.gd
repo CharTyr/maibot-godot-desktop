@@ -181,6 +181,7 @@ var tile_map: IsleTileMapScript
 var terrain_chunks: IsleTerrainChunksScript
 var tile_nav: IsleTileNavScript
 var world_props: IsleWorldPropsScript
+var _trimmed_hidden_outdoors := false
 var wallet: IsleWalletScript
 var stamina: IsleStaminaScript
 var pockets: IslePocketsScript
@@ -4168,6 +4169,7 @@ func mount_scene_landmarks() -> Dictionary:
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db, init_season, init_sakura)
+	set_lightweight_visuals(game != null and game.get("performance_tier") == "turbo")
 	world_props._homes_ref = homes
 	if world_props.has_method("set_indoor_world_ref"):
 		world_props.set_indoor_world_ref(indoor_world)
@@ -11557,6 +11559,13 @@ func _process(delta: float) -> void:
 			island_tourists.tick(self, delta)
 	var blocked := ui_root != null and ui_root.is_input_blocked()
 	var pet_active := is_desktop_pet_active()
+	var hide_outdoors := world_props != null and world_props.lightweight_visuals and (pet_active or is_interior_active())
+	if hide_outdoors and not _trimmed_hidden_outdoors:
+		if terrain_chunks != null and not terrain_chunks.has_pending_capture():
+			terrain_chunks.invalidate_hidden_chunks()
+		if not pet_active and thumb_baker != null:
+			thumb_baker.trim_scene_textures()
+	_trimmed_hidden_outdoors = hide_outdoors
 	var framing_only := (not pet_active) and ui_root != null and ui_root.is_camera_framing_mode()
 	if player_controller != null:
 		player_controller.input_blocked = blocked or pet_active
@@ -21444,11 +21453,7 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 	var tour_snow := float(tour_vis["snow_cover"])
 	var tour_sakura := bool(tour_vis["sakura_tinted"])
 	if terrain_chunks != null:
-		_free_stashed_main_terrain_chunks()
-		if terrain_chunks.tile_map == tile_map:
-			_stashed_main_terrain_chunks = terrain_chunks.stash_active_chunks_for_map()
-		else:
-			terrain_chunks.clear_all_chunks()
+		_retire_departure_terrain()
 		terrain_chunks.tile_map = tmap
 		terrain_chunks.apply_season_state(tour_season, tour_snow)
 		terrain_chunks.sync_grid_data_texture()
@@ -21754,11 +21759,7 @@ func depart_to_harbor(manual_player_ui: bool = false, explicit_cid: String = "")
 	var hb_season = harbor_excursion.get_harbor_season_id()
 	var hb_snow := 0.85 if hb_season == "winter" else 0.0
 	if terrain_chunks != null:
-		_free_stashed_main_terrain_chunks()
-		if terrain_chunks.tile_map == tile_map:
-			_stashed_main_terrain_chunks = terrain_chunks.stash_active_chunks_for_map()
-		else:
-			terrain_chunks.clear_all_chunks()
+		_retire_departure_terrain()
 		terrain_chunks.tile_map = hmap
 		terrain_chunks.apply_season_state(hb_season, hb_snow)
 		terrain_chunks.sync_grid_data_texture()
@@ -27277,6 +27278,28 @@ var _last_occ_hint_actor_id: int = 0
 var _last_occ_hint_val: bool = false
 
 
+func set_lightweight_visuals(enabled: bool) -> void:
+	if is_instance_valid(terrain_chunks):
+		if terrain_chunks.trim_distant_visuals != enabled:
+			_invalidate_live_atmos_cache()
+		terrain_chunks.trim_distant_visuals = enabled
+	if is_instance_valid(world_props):
+		world_props.set_lightweight_visuals(enabled)
+	if enabled:
+		_free_stashed_main_terrain_chunks()
+
+
+func _retire_departure_terrain() -> void:
+	_free_stashed_main_terrain_chunks()
+	if terrain_chunks.trim_distant_visuals and thumb_baker != null:
+		thumb_baker.trim_scene_textures()
+	if terrain_chunks.tile_map == tile_map and not terrain_chunks.trim_distant_visuals:
+		_stashed_main_terrain_chunks = terrain_chunks.stash_active_chunks_for_map()
+	else:
+		# The return path rebuilds the landing area synchronously from the live map.
+		terrain_chunks.clear_all_chunks()
+
+
 func _free_stashed_main_terrain_chunks() -> void:
 	if _stashed_main_terrain_chunks.is_empty():
 		return
@@ -27474,10 +27497,13 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	var lk_sh_on := (not is_in and amap_sh != null and amap_sh.is_lake() and not amap_sh.is_water_cell(IsleTileMapScript.WIDTH / 2, 0))
 	if game != null:
 		game.set("lake_mountain_shadow_active", lk_sh_on)
+	var sun_v := Vector3(-0.22, 0.72, 0.65)
+	if game != null and game.get("sun_light") is DirectionalLight3D:
+		sun_v = (game.get("sun_light") as DirectionalLight3D).basis.z.normalized()
+	if terrain_chunks != null and terrain_chunks.trim_distant_visuals and terrain_chunks.mat_ground != null:
+		var cast_offset := (-Vector2(sun_v.x, sun_v.z) * 1.4 / maxf(sun_v.y, 0.16)).limit_length(1.2)
+		terrain_chunks.mat_ground.set_shader_parameter("turbo_cast_offset", cast_offset)
 	if lk_sh_on:
-		var sun_v := Vector3(-0.22, 0.72, 0.65)
-		if game != null and game.get("sun_light") is DirectionalLight3D:
-			sun_v = (game.get("sun_light") as DirectionalLight3D).basis.z.normalized()
 		var mtn_sh_w := clampf((1.0 - night_w * 0.92) * (1.0 - (0.55 if rain_now else 0.0)), 0.0, 1.0)
 		var lk_vec := Vector4(sun_v.x, maxf(sun_v.y, 0.16), sun_v.z, mtn_sh_w)
 		if game != null:

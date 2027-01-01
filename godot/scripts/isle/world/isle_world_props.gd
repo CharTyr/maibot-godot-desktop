@@ -185,6 +185,7 @@ var _cabin_ghost_style_idx: int = -999
 var _home_ghost: Node3D
 var _home_ghost_sig: String = ""
 var _cabin_ghost_on_plaza: bool = false
+var lightweight_visuals := false
 var _last_is_tour_island: bool = false
 var _mat_palette: ShaderMaterial
 var _mat_line: StandardMaterial3D
@@ -1089,6 +1090,20 @@ func _compute_horizon_batch_aabb(local_aabb: AABB, xfs: Array[Transform3D]) -> A
 	return merged.grow(0.35)
 
 
+func set_lightweight_visuals(enabled: bool) -> void:
+	if lightweight_visuals == enabled:
+		return
+	lightweight_visuals = enabled
+	for cid in _npc_actors:
+		var actor := get_npc_actor(cid)
+		if actor != null:
+			actor.defer_offscreen_pose = enabled
+			if not enabled:
+				actor.flush_pending_pose()
+	if is_instance_valid(_landmarks_root) and _landmarks_root.has_node("BoundaryHorizonFraming"):
+		_build_boundary_horizon_framing(_last_is_tour_island)
+
+
 func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	## Organic natural framing at and beyond map boundaries batched into MultiMeshInstance3D
 	## (~14-26 DCs instead of 2,800-4,800 DCs; WebGL2-safe INSTANCE_CUSTOM, instance uniform = 0!):
@@ -1502,7 +1517,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 		var mesh_key := "%s|%d|%d" % [arch_k, var_k, tier_idx_k]
 		var bound_tmesh: ArrayMesh = bound_tree_meshes.get(mesh_key, null) as ArrayMesh
 		if bound_tmesh == null:
-			var base_tmesh := IsleTree3D.get_tree_mesh(arch_k, _current_season_id, _m8_sakura_tinted, var_k, catalog)
+			var base_tmesh := IsleTree3D.get_tree_mesh(arch_k, _current_season_id, _m8_sakura_tinted, var_k, catalog, lightweight_visuals and not grounded_k)
 			if base_tmesh == null:
 				continue
 			bound_tmesh = _bind_multimesh_surfaces(base_tmesh, bkt["tier_bounce"] as Color, float(bkt["tier_rec"]))
@@ -3573,6 +3588,7 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 		actor.set_occlusion_hint(true)
 		if tour_mode:
 			actor.face_towards_world_pos(wp + Vector3(1.2, 0.0, 1.4))
+		actor.defer_offscreen_pose = lightweight_visuals
 		_npc_actors[nid] = actor
 		if String(nid) == "musician_xian" and catalog != null:
 			actor.equip_handheld_prop(catalog, "acoustic_guitar")
@@ -3677,6 +3693,10 @@ func clear_all_npcs() -> void:
 
 
 func clear_dynamic_props() -> void:
+	if lightweight_visuals:
+		_prop_mm_proto_cache.clear()
+		_design_mat_cache.clear()
+		_fish_shadow_mesh_cache.clear()
 	_cancel_camera_stream()
 	for ek in _extra_bobbers.keys():
 		var erig: Dictionary = _extra_bobbers[ek] as Dictionary
@@ -6073,15 +6093,6 @@ func _process(delta: float) -> void:
 	# Sea otter world visual deferred per creature direction; keep diving gameplay state intact.
 	if _otter_node != null and is_instance_valid(_otter_node):
 		_otter_node.visible = false
-	# M6: Gentle breeze sway on planted cliff-edge Lily of the Valley stems!
-	if not _lily_pivots.is_empty():
-		for li in range(_lily_pivots.size() - 1, -1, -1):
-			var lp_d: Dictionary = _lily_pivots[li]
-			var raw_l: Variant = lp_d.get("node", null)
-			if raw_l != null and is_instance_valid(raw_l):
-				(raw_l as Node3D).rotation.z = sin(_time_acc * 2.1 + float(lp_d["phase"])) * 0.065
-			else:
-				_lily_pivots.remove_at(li)
 	# M6: Saturday Concert Stage warm breathing glow, floating pixel 8th-notes & bokeh motes (static-safe in headless!)
 	if _concert_active and _concert_stage_light != null and is_instance_valid(_concert_stage_light) and _concert_stage_light.visible:
 		var cl_base := float(_concert_stage_light.get_meta("_mv_base_energy", 0.62))
@@ -6152,13 +6163,46 @@ func _process(delta: float) -> void:
 				wn.position = ctr + Vector3(cos(ang) * rad, u * 0.84, sin(ang) * rad)
 				wn.scale = Vector3.ONE * (1.0 - u * 0.75)
 				ws["t"] = wt
+	_update_decorations(get_viewport().get_camera_3d() if lightweight_visuals else null)
+	_tick_transient_effects(delta)
+
+
+# Only absolute-time poses are culled. Lifetimes, gameplay and one-shot effects keep ticking.
+func refresh_capture_decorations(cam: Camera3D) -> void:
+	if lightweight_visuals:
+		for cid in _npc_actors:
+			var actor := get_npc_actor(cid)
+			if actor != null:
+				actor.flush_pending_pose()
+		_update_decorations(cam)
+
+
+func _update_decorations(cam: Camera3D) -> void:
+	var visible_rect := Rect2()
+	if cam != null and cam.projection == Camera3D.PROJECTION_ORTHOGONAL and cam.size > 0.0:
+		var rect := cam.get_viewport().get_visible_rect()
+		var pixels := rect.size.y if cam.keep_aspect == Camera3D.KEEP_HEIGHT else rect.size.x
+		# Keep a 4 m apron for tall props, swaying tips and the next camera step.
+		visible_rect = rect.grow(4.0 * pixels / cam.size)
+	var cull := visible_rect.has_area()
+	# M6: Gentle breeze sway on planted cliff-edge Lily of the Valley stems!
+	if not _lily_pivots.is_empty():
+		for li in range(_lily_pivots.size() - 1, -1, -1):
+			var lp_d: Dictionary = _lily_pivots[li]
+			var raw_l: Variant = lp_d.get("node", null)
+			if raw_l != null and is_instance_valid(raw_l):
+				if not cull or visible_rect.has_point(cam.unproject_position((raw_l as Node3D).global_position)):
+					(raw_l as Node3D).rotation.z = sin(_time_acc * 2.1 + float(lp_d["phase"])) * 0.065
+			else:
+				_lily_pivots.remove_at(li)
 	if not _animated_sea_props.is_empty():
 		var s_idx := 0
 		_stale_keys_buf.clear()
 		for pid_s in _animated_sea_props:
 			var ls := _animated_sea_props[pid_s] as Node3D
 			if ls != null and is_instance_valid(ls):
-				IsleCritterSea3DScript.animate_sea_3d(ls, _time_acc, float(s_idx) * 1.37)
+				if not cull or visible_rect.has_point(cam.unproject_position(ls.global_position)):
+					IsleCritterSea3DScript.animate_sea_3d(ls, _time_acc, float(s_idx) * 1.37)
 			else:
 				_stale_keys_buf.append(pid_s)
 			s_idx += 1
@@ -6171,7 +6215,8 @@ func _process(delta: float) -> void:
 			var bd: Dictionary = _animated_bug_props[pid_b] as Dictionary
 			var lb := bd.get("node", null) as Node3D
 			if lb != null and is_instance_valid(lb):
-				IsleCritterBug3D.animate_bug_3d(lb, _time_acc, float(b_idx) * 1.37, NAN, bool(bd.get("is_fly", false)), false, "idle")
+				if not cull or visible_rect.has_point(cam.unproject_position(lb.global_position)):
+					IsleCritterBug3D.animate_bug_3d(lb, _time_acc, float(b_idx) * 1.37, NAN, bool(bd.get("is_fly", false)), false, "idle")
 			else:
 				_stale_keys_buf.append(pid_b)
 			b_idx += 1
@@ -6185,6 +6230,8 @@ func _process(delta: float) -> void:
 			var hn := hrec.get("node", null) as Node3D
 			if hn == null or not is_instance_valid(hn):
 				_stale_keys_buf.append(pid_h)
+				continue
+			if cull and not visible_rect.has_point(cam.unproject_position(hn.global_position)):
 				continue
 			var hbounds: AABB = hrec.get("bounds", AABB()) as AABB
 			var act_pct: int = clampi(int(hrec.get("activity_pct", 100)), 25, 100)
@@ -6234,6 +6281,8 @@ func _process(delta: float) -> void:
 			if cr_buoy == null or not is_instance_valid(cr_buoy):
 				_stale_keys_buf.append(pid_c)
 				continue
+			if cull and not visible_rect.has_point(cam.unproject_position(cr_buoy.global_position)):
+				continue
 			var ph_c := float(crec.get("phase", 0.0))
 			var is_rdy := bool(crec.get("ready", false))
 			var freq := 4.8 if is_rdy else 1.7
@@ -6251,6 +6300,8 @@ func _process(delta: float) -> void:
 			if rpn == null or not is_instance_valid(rpn):
 				_rock_pool_nodes.remove_at(rpi)
 				continue
+			if cull and not visible_rect.has_point(cam.unproject_position(rpn.global_position)):
+				continue
 			var water_disc: Node3D = (rpn.get_meta("_mv_rock_water") as Node3D) if rpn.has_meta("_mv_rock_water") else null
 			if water_disc == null or not is_instance_valid(water_disc):
 				water_disc = rpn.get_node_or_null("RockPoolWater") as Node3D
@@ -6259,6 +6310,9 @@ func _process(delta: float) -> void:
 			if water_disc != null:
 				var breath := 1.0 + sin(_time_acc * 1.45 + float(rpi) * 2.1) * 0.015
 				water_disc.scale = Vector3(breath, 1.0, breath)
+
+
+func _tick_transient_effects(delta: float) -> void:
 	if not _shake_anims.is_empty():
 		_stale_keys_buf.clear()
 		for pid in _shake_anims:

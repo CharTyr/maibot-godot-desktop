@@ -136,7 +136,8 @@ static func get_tree_mesh(
 	season_id: String = "summer",
 	sakura_tinted: bool = false,
 	variant_idx: int = 0,
-	catalog: ValleyCatalog = null
+	catalog: ValleyCatalog = null,
+	distant: bool = false
 ) -> ArrayMesh:
 	var s_clean: String = season_id.strip_edges().to_lower()
 	if s_clean.is_empty():
@@ -155,6 +156,12 @@ static func get_tree_mesh(
 		v_i,
 		"cat" if cat != null else "fb",
 	]
+	# Horizon batches own the simplified meshes. Never retain them in the near-tree cache.
+	if distant:
+		var far_ctx := Sculpt.SculptCtx.new(cat)
+		far_ctx.distant = true
+		_sculpt_archetype(far_ctx, archetype, s_clean, sak_flag, v_i)
+		return far_ctx.commit_mesh()
 	if _mesh_cache.has(full_key):
 		return _mesh_cache[full_key] as ArrayMesh
 	var sctx := Sculpt.SculptCtx.new(cat)
@@ -353,6 +360,8 @@ static func _add_rooted_trunk_base(
 		Vector2(base_r * 0.96,  0.38),
 	], bark_ramp, 8, Vector3(0.0, rad_to_deg(yaw_off), 0.0), ribs, 0.11, "palette", false, false)
 
+	if sctx.distant:
+		return
 	var n_shoulders: int = mini(3, maxi(2, spur_count - 1))
 	for i in range(n_shoulders):
 		var ang: float = yaw_off + TAU * float(i) / float(n_shoulders) + (0.22 if (i == 1) else -0.10)

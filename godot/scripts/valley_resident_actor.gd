@@ -127,6 +127,9 @@ var _voxel_squash_scale: Vector3 = Vector3.ONE
 var _rig_pet_active: bool = false
 var _rig_dirty: bool = true
 var _rig_pose_synced_once: bool = false
+const OFFSCREEN_POSE_INTERVAL := 0.2
+var defer_offscreen_pose := false
+var _pending_pose_dt := 0.0
 var _rig_had_tool_action: bool = false
 var _rig_had_greet: bool = false
 var _rig_last_blink: bool = false
@@ -3170,9 +3173,28 @@ func _process(delta: float) -> void:
 	_sync_voxel_rig(delta, false)
 
 
+func flush_pending_pose() -> void:
+	if _pending_pose_dt > 0.0:
+		_sync_voxel_rig(0.0, true)
+
+
 func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	if voxel_rig == null:
 		return
+	# Only defer bone interpolation. Movement, action clocks and walk phase advance every frame.
+	if defer_offscreen_pose and dt > 0.0 and not instant and _rig_pose_synced_once and not _rig_dirty \
+			and _fishing_phase.is_empty() and not is_tool_action_active() and is_inside_tree():
+		var cam := get_viewport().get_camera_3d()
+		if cam != null and cam.projection == Camera3D.PROJECTION_ORTHOGONAL and cam.size > 0.0:
+			var rect := get_viewport().get_visible_rect()
+			var span := rect.size.y if cam.keep_aspect == Camera3D.KEEP_HEIGHT else rect.size.x
+			if not rect.grow(4.0 * span / cam.size).has_point(cam.unproject_position(global_position)):
+				if _pending_pose_dt + dt < OFFSCREEN_POSE_INTERVAL:
+					_pending_pose_dt += dt
+					return
+	if _pending_pose_dt > 0.0:
+		dt += _pending_pose_dt
+		_pending_pose_dt = 0.0
 	if voxel_book == null:
 		voxel_book = VoxelBridge.book_for_builtin(char_id)
 		voxel_rig.setup(voxel_book)

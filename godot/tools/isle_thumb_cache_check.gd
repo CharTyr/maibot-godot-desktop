@@ -36,6 +36,11 @@ func _initialize() -> void:
 	_check(released.get_ref() == null, "eviction drops last reference")
 	_check(b.cache_stats().external_only == 1 and b.cache_stats().volatile_tiles == b.MAX_VOLATILE_TILES, "separate external and CPU counts")
 	_check(b.get_thumb("tile0") == held, "retained external texture reused")
+	var dropped: WeakRef = weakref(b.get_thumb("tile999"))
+	b.trim_scene_textures()
+	_check(b.textures.is_empty() and dropped.get_ref() == null, "scene change releases unused textures")
+	_check(b.get_thumb("tile0") == held, "scene change reuses a displayed icon")
+	_check(b.get_thumb("tile999") != null, "scene change restores source tiles without baking")
 	held = null
 	var misses := 0
 	for lap in 4:

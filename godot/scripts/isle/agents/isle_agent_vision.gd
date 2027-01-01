@@ -40,6 +40,8 @@ func clear(cid: String) -> void:
 	if is_instance_valid(job.get("viewport")):
 		var vp := job.viewport as SubViewport
 		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if job.get("trim_after_capture", false):
+			vp.size = Vector2i(2, 2)
 		if vp.world_3d != null:
 			vp.world_3d = null
 		if vp.own_world_3d:
@@ -491,6 +493,7 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 		clear(cid)
 		job = {"ticket": _crypto.generate_random_bytes(12).hex_encode(), "started": now,
 			"site": site, "room": room, "lease": lease, "ready": false, "isolated_world": mode in ["offstage_indoor", "offstage_outdoor"]}
+		job.trim_after_capture = k.game.get("performance_tier") == "turbo"
 		if mode == "outdoor_shared" and k.get("terrain_chunks") != null:
 			job.terrain = k.terrain_chunks
 			if job.terrain.tile_map == null:
@@ -550,6 +553,8 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 			basis = base_yaw_b * Basis(Vector3.RIGHT, deg_to_rad(pitch))
 	cam.global_transform = Transform3D(basis, focus + basis.z * CAM_DIST_M)
 	cam.make_current()
+	if not stage_active and is_instance_valid(k.world_props):
+		k.world_props.refresh_capture_decorations(cam)
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var markers := []
 	_mark(cam, markers, actor.global_position + Vector3.UP, cid)

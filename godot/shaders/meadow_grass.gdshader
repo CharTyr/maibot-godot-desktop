@@ -48,6 +48,7 @@ uniform vec2 mouse_world_xz = vec2(9999.0, 9999.0);
 uniform sampler2D meadow_noise_lut : filter_nearest, repeat_enable;
 uniform bool has_noise_lut = false;
 uniform bool turbo_mode = false;
+uniform vec2 turbo_cast_offset = vec2(-0.98, 0.64);
 uniform bool stable_ground = false;
 
 uniform bool show_build_grid = false;
@@ -211,8 +212,8 @@ vec3 sampleBuildingChemistry(vec2 world_xz, out vec4 out_br0, out vec2 out_ax0, 
 			inside = 1.0;
 		}
 		chem = max(chem, 1.0 - smoothstep(-0.1, 1.45, box_d));
-		if (stable_ground) {
-			vec2 cast_delta = delta - CAST_OFFSET;
+		if (stable_ground || turbo_mode) {
+			vec2 cast_delta = delta - (stable_ground ? CAST_OFFSET : turbo_cast_offset);
 			vec2 roof = abs(vec2(dot(cast_delta, axis), dot(cast_delta, vec2(-axis.y, axis.x)))) - br.zw;
 			shadow = max(shadow, 1.0 - smoothstep(0.12, 0.52, length(max(roof, vec2(0.0)))));
 		}
@@ -332,11 +333,12 @@ vec4 sampleTreeChemistry(ivec2 cell, vec2 world_xz, float world_y, vec2 wp, out 
 			if (dapple < 0.0) {
 				dapple = 0.66 + 0.34 * smoothstep(0.30, 0.72, vnoise(wp * 0.14 + vec2(4.7, -9.2)));
 			}
-			vec2 dt_can = dt - (stable_ground ? CAST_OFFSET : vec2(-0.16, -0.32)) * r_sc;
+			vec2 cast_offset = stable_ground ? CAST_OFFSET : turbo_cast_offset;
+			vec2 dt_can = dt - ((stable_ground || turbo_mode) ? cast_offset : vec2(-0.16, -0.32)) * r_sc;
 			float can_rad = ((style == 0) ? 2.45 : ((style == 1) ? 2.22 : ((style == 2) ? 1.95 : 2.18))) * r_sc;
 			float c_sh = (1.0 - smoothstep(can_rad * 0.24, can_rad, length(dt_can) + org_r * 0.82)) * dapple;
-			if (stable_ground) {
-				float radius = min(can_rad * 0.82, 3.15 - length(CAST_OFFSET) * r_sc);
+			if (stable_ground || turbo_mode) {
+				float radius = min(can_rad * 0.82, 3.15 - length(cast_offset) * r_sc);
 				c_sh = (1.0 - smoothstep(radius * 0.58, radius, length(dt_can) + org_r)) * dapple;
 			}
 			canopy_shade = max(canopy_shade, c_sh);
@@ -1557,7 +1559,7 @@ void fragment() {
 		}
 	}
 
-	if (stable_ground) {
+	if (stable_ground || turbo_mode) {
 		// A single coverage mask avoids double-darkening overlapping shadows.
 		float coverage = max(treeCanopyShade, roofShade);
 		float cast = floor(coverage * 3.0 + 0.5 + bayer) / 3.0;

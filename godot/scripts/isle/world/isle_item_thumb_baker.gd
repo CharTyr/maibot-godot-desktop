@@ -73,6 +73,17 @@ func _exit_tree() -> void:
 	_teardown_studio()
 
 
+func trim_scene_textures() -> void:
+	# Keep source tiles and pending work. Controls still displaying an icon retain its identity.
+	for key in textures:
+		_external[key] = weakref(textures[key])
+	textures.clear()
+	_tex_lru.clear()
+	_prune_external()
+	if not _baking and _bake_queue.is_empty():
+		_teardown_studio()
+
+
 func trim_for_low_memory() -> int:
 	## Releases in-memory baked thumbnail ImageTextures and tears down the idle 3D micro-studio
 	## SubViewport (e.g. when entering Desktop Pet Mode). Disk tiles remain intact and get_thumb()

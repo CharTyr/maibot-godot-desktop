@@ -1936,6 +1936,8 @@ func set_performance_tier(tier: String) -> void:
 		set_world_ambient_energy(_ambient_energy)
 	if sun_light != null:
 		sun_light.shadow_enabled = _use_sun_shadows()
+	if is_instance_valid(isle_kernel):
+		isle_kernel.set_lightweight_visuals(is_turbo)
 
 
 func reset_free_cam_zoom() -> void:

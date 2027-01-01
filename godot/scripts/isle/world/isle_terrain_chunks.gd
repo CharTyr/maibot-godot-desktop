@@ -43,6 +43,7 @@ var _horizon_ground_mi: MeshInstance3D = null
 var _horizon_cliff_mi: MeshInstance3D = null
 var _active_center_acre: Vector2i = Vector2i(-99, -99)
 var _active_radius: int = 1
+var trim_distant_visuals := false
 var last_acre_rebuild_ms: float = 0.0
 var _grid_data_img: Image = null
 var _grid_data_bytes: PackedByteArray = PackedByteArray()
@@ -1599,7 +1600,8 @@ func invalidate_hidden_chunks() -> void:
 	_pregen_complete_valid = false
 	for ak in _chunks.keys():
 		var a := ak as Vector2i
-		if not bool((_chunks[a] as Dictionary).get("visible", false)):
+		var chunk: Dictionary = _chunks[a]
+		if not chunk.visible and not _capture_restore_chunks.has(chunk):
 			_invalidate_chunk_visuals(a)
 
 
@@ -1847,6 +1849,9 @@ func _hide_outside_window() -> void:
 			cd.visible = false
 			if not _capture_restore_chunks.has(cd):
 				cd.root.visible = false
+				# Keep the predictive ring warm. Evict meshes only after the new window is complete.
+				if trim_distant_visuals and maxi(delta.x, delta.y) > _active_radius + 1 and cd.clean and _capture_requests.is_empty():
+					_invalidate_chunk_visuals(key)
 
 
 func has_pending_window() -> bool:

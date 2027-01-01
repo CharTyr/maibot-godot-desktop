@@ -158,6 +158,8 @@ func _keep_patrol_waypoint_clear(anchor: Vector3, offset: Vector3) -> Vector3:
 				else:
 					p = anchor + Vector3(offset.x * 0.20, offset.y, offset.z * 0.20)
 	p = _push_clear_of_buildings(p, MIN_PATROL_BLDG_CLEAR_M, false)
+	if _ground_sample_mode == 2 and terrain_grid != null and terrain_grid.has_method("resolve_creature_world_pos"):
+		p = terrain_grid.call("resolve_creature_world_pos", p, MIN_PATROL_BLDG_CLEAR_M, true, false) as Vector3
 	var final_gy := _sample_ground_y(p.x, p.z, anchor.y)
 	if p.y < final_gy + MIN_PATROL_GROUND_CLEAR_M:
 		p.y = final_gy + MIN_PATROL_GROUND_CLEAR_M
@@ -196,15 +198,27 @@ func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: Pac
 			if parts.size() > 0 and is_instance_valid(parts[0]):
 				(parts[0] as Node).queue_free()
 		birds.clear()
-	petals = flowers
+	petals = PackedVector3Array()
+	var has_tile_obs: bool = (_ground_sample_mode == 2 and terrain_grid != null and terrain_grid.has_method("is_creature_obstacle_world"))
+	for fl_pt in flowers:
+		if not has_tile_obs or not bool(terrain_grid.call("is_creature_obstacle_world", fl_pt, 0.32)):
+			petals.append(fl_pt)
 	var safe_crowns := PackedVector3Array()
 	for pt in trees:
 		if has_perch_clearance(pt, 0.90):
-			safe_crowns.append(pt)
+			if not has_tile_obs or not bool(terrain_grid.call("is_creature_obstacle_world", pt + Vector3(0.0, 0.35, 0.0), 0.35)):
+				safe_crowns.append(pt)
 	crowns = safe_crowns
-	pools = river
-	lights = reeds.duplicate()
-	lights.append_array(flowers)
+	pools = PackedVector3Array()
+	var has_water_obs: bool = (_ground_sample_mode == 2 and terrain_grid != null and terrain_grid.has_method("is_water_obstacle_world"))
+	for rv_pt in river:
+		if not has_water_obs or not bool(terrain_grid.call("is_water_obstacle_world", rv_pt.x, rv_pt.z, 0.45)):
+			pools.append(rv_pt)
+	lights = PackedVector3Array()
+	for rd_pt in reeds:
+		if not has_tile_obs or not bool(terrain_grid.call("is_creature_obstacle_world", rd_pt + Vector3(0.0, 0.6, 0.0), 0.32)):
+			lights.append(rd_pt)
+	lights.append_array(petals)
 	# Restrained ACNH-style decorative ambient wildlife caps tuned by biome:
 	# Lake favors waterside skimmers, woodland songbirds & evening reed fireflies;
 	# Island favors sunny flower butterflies & coastal bluebirds/robins!
@@ -315,6 +329,8 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			var alt_f := sin(u_f * PI) * 3.4
 			var p_fl := perch_p + Vector3(fdir.x * out_d + fperp.x * arc_s, alt_f, fdir.y * out_d + fperp.y * arc_s)
 			p_fl = _push_clear_of_buildings(p_fl, MIN_BIRD_ROOF_CLEAR_M, true)
+			if _ground_sample_mode == 2 and terrain_grid != null and terrain_grid.has_method("resolve_creature_world_pos"):
+				p_fl = terrain_grid.call("resolve_creature_world_pos", p_fl, MIN_PATROL_BLDG_CLEAR_M, true, false) as Vector3
 			var gy_fl := _sample_ground_y(p_fl.x, p_fl.z, perch_p.y)
 			if p_fl.y < gy_fl + 0.45:
 				p_fl.y = gy_fl + 0.45
@@ -331,6 +347,8 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			var turn := u * TAU
 			p += Vector3(sin(turn) * 2.18, sin(PI * u) * 1.15, 1.87 * (1.0 - cos(turn)))
 			p = _push_clear_of_buildings(p, MIN_BIRD_ROOF_CLEAR_M, true)
+			if _ground_sample_mode == 2 and terrain_grid != null and terrain_grid.has_method("resolve_creature_world_pos"):
+				p = terrain_grid.call("resolve_creature_world_pos", p, MIN_PATROL_BLDG_CLEAR_M, true, false) as Vector3
 			var gy_b := _sample_ground_y(p.x, p.z, perch_p.y)
 			if p.y < gy_b + 0.35:
 				p.y = gy_b + 0.35
@@ -341,6 +359,9 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 0.71, h_yaw, true)
 		else:
 			p = _push_clear_of_buildings(p, MIN_BIRD_ROOF_CLEAR_M, true)
+			if _ground_sample_mode == 2 and terrain_grid != null and terrain_grid.has_method("resolve_creature_world_pos"):
+				p = terrain_grid.call("resolve_creature_world_pos", p + Vector3(0.0, 0.30, 0.0), MIN_PATROL_BLDG_CLEAR_M, true, false) as Vector3
+				p.y -= 0.30
 			var hop := 0.17 * maxf(0.0, sin(t * 9.0)) * smoothstep(0.63, 0.95, sin(t * 2.4))
 			p.y += hop
 			parts[0].position = p

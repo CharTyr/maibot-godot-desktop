@@ -10819,13 +10819,13 @@ func _eval_fishing_charge_target(hit: Dictionary) -> void:
 	_fish_charge_dist_m = dist_m
 	var cand := Vector3(ppos.x + _fish_charge_dir.x * dist_m, ppos.y, ppos.z + _fish_charge_dir.y * dist_m)
 	var cc := IsleTileMapScript.world_to_cell(cand.x, cand.z)
-	var valid := amap.in_bounds(cc.x, cc.y) and not IsleFishingScript.detect_water_habitat(amap, cc).is_empty()
+	var valid := amap.in_bounds(cc.x, cc.y) and not IsleFishingScript.detect_water_habitat(amap, cc).is_empty() and not amap.is_water_obstacle_world(cand.x, cand.z, 0.25)
 	# On very quick bank presses (<0.14 charge), forgive slight shoreline offset up to +1.2m into water
 	if not valid and _fish_charge_t < 0.14:
 		for extra_d in [0.55, 1.10]:
 			var snap_c := Vector3(ppos.x + _fish_charge_dir.x * (dist_m + extra_d), ppos.y, ppos.z + _fish_charge_dir.y * (dist_m + extra_d))
 			var sc := IsleTileMapScript.world_to_cell(snap_c.x, snap_c.z)
-			if amap.in_bounds(sc.x, sc.y) and not IsleFishingScript.detect_water_habitat(amap, sc).is_empty():
+			if amap.in_bounds(sc.x, sc.y) and not IsleFishingScript.detect_water_habitat(amap, sc).is_empty() and not amap.is_water_obstacle_world(snap_c.x, snap_c.z, 0.25):
 				cand = snap_c
 				cc = sc
 				_fish_charge_dist_m = dist_m + extra_d

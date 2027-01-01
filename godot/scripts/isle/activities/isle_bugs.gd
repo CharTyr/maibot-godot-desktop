@@ -155,6 +155,8 @@ func _push_fleeing_bug(rec: Dictionary, away_from: Vector3) -> void:
 		"uid": String(rec.get("uid", "")),
 		"bug_id": bid,
 		"habitat": String(rec.get("habitat", "flying")),
+		"host_pid": String(rec.get("host_pid", "")),
+		"base_cell": rec.get("cell", IsleTileMapScript.world_to_cell(wp.x, wp.z)),
 		"ethology": eth,
 		"flee_mode": fmode,
 		"world_pos": wp,
@@ -375,10 +377,13 @@ func spawn_bug_at(bug_id: String, cell: Vector2i, tile_map: IsleTileMapScript, d
 					best_fd = fd
 					perch_pos = Vector3(fwp.x, tile_map.world_surface_y(fwp.x, fwp.z) + 0.38, fwp.z)
 					perch_cell = Vector2i(fcx, fcz)
+	var host_p := tile_map.get_any_placement_at(cell.x, cell.y)
+	var host_pid := String(host_p.get("id", ""))
 	var rec := {
 		"uid": uid,
 		"bug_id": bug_id,
 		"habitat": hab,
+		"host_pid": host_pid,
 		"ethology": eth,
 		"cell": cell,
 		"world_pos": wp,
@@ -450,6 +455,28 @@ func clear_hostile_pursuits() -> void:
 		active_bugs.erase(d)
 
 
+static func _bug_ground_step_clear(tile_map: IsleTileMapScript, pos: Vector3, base_cell: Vector2i, host_hab: String, host_pid: String = "") -> bool:
+	if tile_map == null:
+		return true
+	var c := IsleTileMapScript.world_to_cell(pos.x, pos.z)
+	if not tile_map.in_bounds(c.x, c.y):
+		return false
+	if tile_map.is_water_cell(c.x, c.y):
+		return false
+	if tile_map.in_bounds(base_cell.x, base_cell.y) and tile_map.get_height(c.x, c.y) != tile_map.get_height(base_cell.x, base_cell.y):
+		return false
+	if tile_map.get_ground(c.x, c.y) == IsleTileMapScript.Ground.AIRPORT_DOCK:
+		return false
+	var eff_pid := host_pid
+	if eff_pid.is_empty() and host_hab in ["flowers", "stumps", "rocks"]:
+		eff_pid = String(tile_map.get_any_placement_at(base_cell.x, base_cell.y).get("id", ""))
+	if host_hab in ["flowers", "stumps", "rocks"] and c == base_cell:
+		return not tile_map.is_creature_obstacle_world(pos, 0.22, eff_pid)
+	if not tile_map.get_walkable_land(c.x, c.y):
+		return false
+	return not tile_map.is_creature_obstacle_world(pos, 0.28, eff_pid)
+
+
 func tick_bugs(
 	time_sec: float,
 	delta: float = 0.0,
@@ -481,14 +508,38 @@ func tick_bugs(
 				fwp.x += vxz.x * delta
 				fwp.z += vxz.y * delta
 				fwp.y += float(fb.get("vel_y", 2.4)) * delta + sin(elapsed * 22.0) * 0.03
+				if tile_map != null:
+					fwp = tile_map.resolve_creature_world_pos(fwp, 0.30, true, false)
 			elif fmode == "hop_away":
-				fwp.x += vxz.x * delta
-				fwp.z += vxz.y * delta
+				var f_hpid := String(fb.get("host_pid", ""))
+				var f_bcell: Vector2i = fb.get("base_cell", IsleTileMapScript.world_to_cell(fwp.x, fwp.z)) as Vector2i
+				var f_hab := String(fb.get("habitat", "ground"))
+				var cand_fh := Vector3(fwp.x + vxz.x * delta, float(fb.get("base_y", fwp.y)), fwp.z + vxz.y * delta)
+				if tile_map != null and not _bug_ground_step_clear(tile_map, cand_fh, f_bcell, f_hab, f_hpid):
+					var perp_fh := Vector2(-vxz.y, vxz.x)
+					cand_fh = Vector3(fwp.x + perp_fh.x * delta, float(fb.get("base_y", fwp.y)), fwp.z + perp_fh.y * delta)
+					if _bug_ground_step_clear(tile_map, cand_fh, f_bcell, f_hab, f_hpid):
+						vxz = perp_fh
+						fb["vel_xz"] = vxz
+					else:
+						cand_fh.x = fwp.x
+						cand_fh.z = fwp.z
 				var hop_u := fposmod(elapsed * 3.1, 1.0)
-				fwp.y = float(fb.get("base_y", fwp.y)) + sin(hop_u * PI) * 0.62
+				fwp = Vector3(cand_fh.x, float(fb.get("base_y", fwp.y)) + sin(hop_u * PI) * 0.62, cand_fh.z)
 			elif fmode == "scurry_away":
-				fwp.x += vxz.x * delta
-				fwp.z += vxz.y * delta
+				var f_hpid_s := String(fb.get("host_pid", ""))
+				var f_bcell_s: Vector2i = fb.get("base_cell", IsleTileMapScript.world_to_cell(fwp.x, fwp.z)) as Vector2i
+				var f_hab_s := String(fb.get("habitat", "ground"))
+				var cand_fs := Vector3(fwp.x + vxz.x * delta, fwp.y, fwp.z + vxz.y * delta)
+				if tile_map != null and not _bug_ground_step_clear(tile_map, cand_fs, f_bcell_s, f_hab_s, f_hpid_s):
+					var perp_fs := Vector2(-vxz.y, vxz.x)
+					cand_fs = Vector3(fwp.x + perp_fs.x * delta, fwp.y, fwp.z + perp_fs.y * delta)
+					if _bug_ground_step_clear(tile_map, cand_fs, f_bcell_s, f_hab_s, f_hpid_s):
+						vxz = perp_fs
+						fb["vel_xz"] = vxz
+					else:
+						cand_fs = fwp
+				fwp = cand_fs
 			fb["world_pos"] = fwp
 			keep_flee.append(fb)
 		fleeing_bugs = keep_flee
@@ -538,6 +589,8 @@ func tick_bugs(
 				wp.x += d2.x * step
 				wp.z += d2.y * step
 				wp.y = player_world_pos.y + 1.25 + sin(time_sec * 24.0) * 0.14
+				if tile_map != null:
+					wp = tile_map.resolve_creature_world_pos(wp, 0.30, true, false)
 				rec["world_pos"] = wp
 				rec["cell"] = IsleTileMapScript.world_to_cell(wp.x, wp.z)
 			active_bugs[uid] = rec
@@ -569,11 +622,22 @@ func tick_bugs(
 							rec["is_prowling"] = false
 							rec["behavior_timer"] = 1.0 + h1 * 1.4
 						else:
-							rec["is_prowling"] = true
 							var ang_t := h1 * TAU
 							var rad_t := 0.55 + h2 * 0.95
-							rec["wp_target"] = fc + Vector3(cos(ang_t) * rad_t, 0.0, sin(ang_t) * rad_t)
-							rec["behavior_timer"] = 1.1 + h2 * 0.9
+							var base_ct: Vector2i = rec.get("cell", IsleTileMapScript.world_to_cell(fc.x, fc.z)) as Vector2i
+							var picked_t := false
+							for tri_t in range(4):
+								var cand_t := fc + Vector3(cos(ang_t + float(tri_t) * 1.57) * rad_t, 0.0, sin(ang_t + float(tri_t) * 1.57) * rad_t)
+								if _bug_ground_step_clear(tile_map, cand_t, base_ct, hab):
+									rec["wp_target"] = cand_t
+									picked_t = true
+									break
+							if picked_t:
+								rec["is_prowling"] = true
+								rec["behavior_timer"] = 1.1 + h2 * 0.9
+							else:
+								rec["is_prowling"] = false
+								rec["behavior_timer"] = 1.2
 					else:
 						rec["behavior_timer"] = b_tm
 					if bool(rec.get("is_prowling", false)):
@@ -582,9 +646,13 @@ func tick_bugs(
 						if d_t.length() > 0.06:
 							var stp := minf(d_t.length(), 1.05 * maxf(delta, 0.016))
 							var dn := d_t.normalized()
-							wp.x += dn.x * stp
-							wp.z += dn.y * stp
-							wp.y = fc.y
+							var cand_step_t := Vector3(wp.x + dn.x * stp, fc.y, wp.z + dn.y * stp)
+							var base_ct2: Vector2i = rec.get("cell", IsleTileMapScript.world_to_cell(wp.x, wp.z)) as Vector2i
+							if _bug_ground_step_clear(tile_map, cand_step_t, base_ct2, hab):
+								wp = cand_step_t
+							else:
+								rec["is_prowling"] = false
+								rec["behavior_timer"] = 0.8
 						else:
 							rec["is_prowling"] = false
 					rec["world_pos"] = wp
@@ -621,8 +689,17 @@ func tick_bugs(
 				var nz := wp.z + d2.y * step
 				if tile_map != null:
 					var cur_c := IsleTileMapScript.world_to_cell(wp.x, wp.z)
-					var nxt_c := IsleTileMapScript.world_to_cell(nx, nz)
-					if not tile_map.in_bounds(nxt_c.x, nxt_c.y) or tile_map.is_water_cell(nxt_c.x, nxt_c.y) or tile_map.get_height(nxt_c.x, nxt_c.y) != tile_map.get_height(cur_c.x, cur_c.y):
+					var moved_ch := false
+					for deg_off in [0.0, 42.0, -42.0, 78.0, -78.0]:
+						var sd := d2.rotated(deg_to_rad(float(deg_off)))
+						var tx_ch := wp.x + sd.x * step
+						var tz_ch := wp.z + sd.y * step
+						if _bug_ground_step_clear(tile_map, Vector3(tx_ch, fc.y, tz_ch), cur_c, "ground"):
+							nx = tx_ch
+							nz = tz_ch
+							moved_ch = true
+							break
+					if not moved_ch:
 						remove_uids.append(String(uid))
 						continue
 				wp.x = nx
@@ -648,6 +725,8 @@ func tick_bugs(
 			var spd_m := 0.68 if is_glider else (1.24 if is_brisk else 1.0)
 			if ai == "perch_flower" and ppos.is_finite():
 				wp = wp.lerp(ppos, clampf(dt_eff * 3.8, 0.0, 1.0))
+				if tile_map != null:
+					wp = tile_map.resolve_creature_world_pos(wp, 0.26, true, false)
 				if not bool(rec.get("pollination_emitted", false)) and pcell.x >= 0:
 					rec["pollination_emitted"] = true
 					if not pollinated_cells.has(pcell):
@@ -672,7 +751,11 @@ func tick_bugs(
 					alt_off + sin(u_f * 2.9) * 0.24 + cos(u_f * 1.4) * 0.12,
 					cos(u_f * 0.78) * rz + sin(u_f * 1.85) * 0.28
 				)
+				if tile_map != null:
+					target_p = tile_map.resolve_creature_world_pos(target_p, 0.30, true, false)
 				wp = wp.lerp(target_p, clampf(dt_eff * (2.6 * spd_m), 0.0, 1.0))
+				if tile_map != null:
+					wp = tile_map.resolve_creature_world_pos(wp, 0.28, true, false)
 				if bt <= 0.0 and ppos.is_finite():
 					rec["ai_state"] = "perch_flower"
 					rec["pollination_emitted"] = false
@@ -703,12 +786,16 @@ func tick_bugs(
 					rec["behavior_timer"] = (0.95 if is_banded else 1.45) + _eth_hash(_eth_seq * 43 + int(ph * 70.0)) * (1.15 if is_banded else 1.65)
 				else:
 					wp += dv_d.normalized() * minf(dist_d, dart_spd * dt_eff)
+					if tile_map != null:
+						wp = tile_map.resolve_creature_world_pos(wp, 0.30, true, false)
 					rec["behavior_timer"] = bt
 			else:
 				# Crisp hovering scan with micro-vibration
 				ai = "hover"
 				rec["ai_state"] = "hover"
 				wp.y = fc.y + 0.12 + sin(time_sec * 9.5 + ph) * 0.045
+				if tile_map != null:
+					wp = tile_map.resolve_creature_world_pos(wp, 0.28, true, false)
 				if bt <= 0.0:
 					_eth_seq += 1
 					var h1 := _eth_hash(_eth_seq * 61 + int(ph * 90.0))
@@ -717,8 +804,17 @@ func tick_bugs(
 					var rad_d := (1.6 + h2 * 2.2) if is_banded else (1.1 + h2 * 1.5)
 					var cand_d := fc + Vector3(cos(ang_d) * rad_d, 0.12 + (h2 - 0.5) * 0.35, sin(ang_d) * rad_d)
 					# Banded dragonflies instinctively dart tangentially away if player gets close!
+					var base_ang_d := ang_d
 					if is_banded and has_live_player and Vector2(cand_d.x - player_world_pos.x, cand_d.z - player_world_pos.z).length() < 2.2:
-						cand_d = fc - Vector3(cos(ang_d) * rad_d, 0.0, sin(ang_d) * rad_d)
+						base_ang_d = ang_d + PI
+						cand_d = fc + Vector3(cos(base_ang_d) * rad_d, 0.12 + (h2 - 0.5) * 0.35, sin(base_ang_d) * rad_d)
+					if tile_map != null:
+						for tri_d in range(4):
+							var try_d := fc + Vector3(cos(base_ang_d + float(tri_d) * 1.57) * rad_d, 0.12 + (h2 - 0.5) * 0.35, sin(base_ang_d + float(tri_d) * 1.57) * rad_d)
+							if not tile_map.is_creature_obstacle_world(try_d, 0.36):
+								cand_d = try_d
+								break
+						cand_d = tile_map.resolve_creature_world_pos(cand_d, 0.34, true, false)
 					rec["wp_target"] = cand_d
 					rec["ai_state"] = "dart"
 					ai = "dart"
@@ -736,6 +832,8 @@ func tick_bugs(
 				rec["perch_cell"] = pcell_b
 			if ai == "perch_flower" and ppos_b.is_finite():
 				wp = wp.lerp(ppos_b, clampf(dt_eff * 5.2, 0.0, 1.0))
+				if tile_map != null:
+					wp = tile_map.resolve_creature_world_pos(wp, 0.26, true, false)
 				if not bool(rec.get("pollination_emitted", false)) and pcell_b.x >= 0:
 					rec["pollination_emitted"] = true
 					if not pollinated_cells.has(pcell_b):
@@ -757,7 +855,11 @@ func tick_bugs(
 					0.24 - dip * 0.26 + sin(u_b * 3.4) * 0.07,
 					sin(u_b * 2.0) * 0.34 * (1.0 - dip * 0.72)
 				)
+				if tile_map != null:
+					target_b = tile_map.resolve_creature_world_pos(target_b, 0.28, true, false)
 				wp = wp.lerp(target_b, clampf(dt_eff * 5.2, 0.0, 1.0))
+				if tile_map != null:
+					wp = tile_map.resolve_creature_world_pos(wp, 0.26, true, false)
 				if bt <= 0.0 and ppos_b.is_finite():
 					rec["ai_state"] = "perch_flower"
 					rec["pollination_emitted"] = false
@@ -781,6 +883,8 @@ func tick_bugs(
 				-0.18 + sin(u_ff * 2.1) * 0.18,
 				cos(u_ff * 0.85) * 0.95
 			)
+			if tile_map != null:
+				wp = tile_map.resolve_creature_world_pos(wp, 0.32, true, false)
 			rec["world_pos"] = wp
 
 		elif eth == "cricket_hop":
@@ -807,12 +911,23 @@ func tick_bugs(
 					var h2 := _eth_hash(_eth_seq * 67 + int(ph * 60.0) + 5)
 					var ang_h := h1 * TAU
 					var rad_h := 0.35 + h2 * 0.65
-					rec["hop_start"] = wp
-					rec["wp_target"] = fc + Vector3(cos(ang_h) * rad_h, 0.0, sin(ang_h) * rad_h)
-					rec["hop_t"] = 0.0
-					rec["hop_dur"] = 0.34 + h2 * 0.10
-					rec["ai_state"] = "hop"
-					ai = "hop"
+					var base_ch: Vector2i = rec.get("cell", IsleTileMapScript.world_to_cell(fc.x, fc.z)) as Vector2i
+					var hpid_h := String(rec.get("host_pid", ""))
+					var picked_h := false
+					for tri_h in range(6):
+						var cand_h := fc + Vector3(cos(ang_h + float(tri_h) * 1.047) * rad_h, 0.0, sin(ang_h + float(tri_h) * 1.047) * rad_h)
+						var mid_h := (wp + cand_h) * 0.5
+						if _bug_ground_step_clear(tile_map, cand_h, base_ch, hab, hpid_h) and _bug_ground_step_clear(tile_map, mid_h, base_ch, hab, hpid_h):
+							rec["hop_start"] = wp
+							rec["wp_target"] = cand_h
+							rec["hop_t"] = 0.0
+							rec["hop_dur"] = 0.34 + h2 * 0.10
+							rec["ai_state"] = "hop"
+							ai = "hop"
+							picked_h = true
+							break
+					if not picked_h:
+						rec["behavior_timer"] = 2.0
 				else:
 					rec["behavior_timer"] = bt
 			rec["world_pos"] = wp
@@ -832,9 +947,17 @@ func tick_bugs(
 				else:
 					var step_c := minf(dv_c.length(), cr_spd * dt_eff)
 					var dn_c := dv_c.normalized()
-					wp.x += dn_c.x * step_c
-					wp.z += dn_c.y * step_c
-					rec["behavior_timer"] = bt
+					var cand_step_c := Vector3(wp.x + dn_c.x * step_c, wp.y, wp.z + dn_c.y * step_c)
+					var base_cc: Vector2i = rec.get("cell", IsleTileMapScript.world_to_cell(fc.x, fc.z)) as Vector2i
+					var hpid_c := String(rec.get("host_pid", ""))
+					if _bug_ground_step_clear(tile_map, cand_step_c, base_cc, hab, hpid_c):
+						wp.x = cand_step_c.x
+						wp.z = cand_step_c.z
+						rec["behavior_timer"] = bt
+					else:
+						rec["ai_state"] = "idle"
+						ai = "idle"
+						rec["behavior_timer"] = 1.6
 			else:
 				if bt <= 0.0:
 					_eth_seq += 1
@@ -842,10 +965,20 @@ func tick_bugs(
 					var h2 := _eth_hash(_eth_seq * 83 + int(ph * 40.0) + 9)
 					var ang_c := h1 * TAU
 					var rad_c := max_rad * (0.35 + h2 * 0.65)
-					rec["wp_target"] = fc + Vector3(cos(ang_c) * rad_c, 0.0, sin(ang_c) * rad_c)
-					rec["ai_state"] = "crawl"
-					ai = "crawl"
-					rec["behavior_timer"] = 2.0 + h2 * 1.8
+					var base_cc2: Vector2i = rec.get("cell", IsleTileMapScript.world_to_cell(fc.x, fc.z)) as Vector2i
+					var hpid_c2 := String(rec.get("host_pid", ""))
+					var picked_c := false
+					for tri_c in range(6):
+						var cand_c := fc + Vector3(cos(ang_c + float(tri_c) * 1.047) * rad_c, 0.0, sin(ang_c + float(tri_c) * 1.047) * rad_c)
+						if _bug_ground_step_clear(tile_map, cand_c, base_cc2, hab, hpid_c2):
+							rec["wp_target"] = cand_c
+							rec["ai_state"] = "crawl"
+							ai = "crawl"
+							rec["behavior_timer"] = 2.0 + h2 * 1.8
+							picked_c = true
+							break
+					if not picked_c:
+						rec["behavior_timer"] = 2.2
 				else:
 					rec["behavior_timer"] = bt
 			rec["world_pos"] = wp
@@ -1083,9 +1216,19 @@ func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMa
 			for _rs in range(18):
 				var rx := clampi(player_cell.x + rng.randi_range(-13, 13), 8, IsleTileMapScript.WIDTH - 9)
 				var rz := clampi(player_cell.y + rng.randi_range(-13, 13), 8, IsleTileMapScript.HEIGHT - 9)
-				if tile_map.get_ground(rx, rz) == IsleTileMapScript.Ground.ROCK_SHORE and tile_map.get_any_placement_at(rx, rz).is_empty():
+				if tile_map.get_ground(rx, rz) == IsleTileMapScript.Ground.ROCK_SHORE and tile_map.get_walkable_land(rx, rz) and tile_map.get_any_placement_at(rx, rz).is_empty():
 					if Vector2(float(rx - player_cell.x), float(rz - player_cell.y)).length() >= 3.5:
-						candidates.append(Vector2i(rx, rz))
+						if not tile_map.is_creature_obstacle_world(tile_map.cell_center_world(rx, rz) + Vector3(0.0, 0.45, 0.0), 0.30):
+							candidates.append(Vector2i(rx, rz))
+		if hab == "trees" and not candidates.is_empty():
+			var clear_trees: Array[Vector2i] = []
+			for tc in candidates:
+				var tp_p := tile_map.get_any_placement_at(tc.x, tc.y)
+				var tpid := String(tp_p.get("id", ""))
+				var bark_p := tile_map.cell_center_world(tc.x, tc.y) + Vector3(0.0, 1.25, 0.45)
+				if not tile_map.is_creature_obstacle_world(bark_p, 0.25, tpid):
+					clear_trees.append(tc)
+			candidates = clear_trees
 		if not candidates.is_empty():
 			return candidates[rng.randi_range(0, candidates.size() - 1)]
 		return Vector2i(-1, -1)
@@ -1097,33 +1240,45 @@ func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMa
 			var dz_c := clampi(player_cell.y + rng.randi_range(-14, 14), 8, IsleTileMapScript.HEIGHT - 9)
 			if Vector2(float(dx_c - player_cell.x), float(dz_c - player_cell.y)).length() < 3.5:
 				continue
+			if not tile_map.get_walkable_land(dx_c, dz_c) or not tile_map.get_any_placement_at(dx_c, dz_c).is_empty():
+				continue
 			var gd := tile_map.get_ground(dx_c, dz_c)
 			if gd in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.ROCK_SHORE, IsleTileMapScript.Ground.BEACH]:
+				if tile_map.is_creature_obstacle_world(tile_map.cell_center_world(dx_c, dz_c) + Vector3(0.0, 1.05, 0.0), 0.35):
+					continue
 				for d_w: Vector2i in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 2), Vector2i(2, 0), Vector2i(-2, 0)]:
 					var nx: int = dx_c + d_w.x
 					var nz: int = dz_c + d_w.y
-					if tile_map.in_bounds(nx, nz):
+					if tile_map.in_bounds(nx, nz) and not tile_map.is_water_obstacle_cell(nx, nz):
 						var ng := tile_map.get_ground(nx, nz)
 						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (tile_map.is_lake() and ng == IsleTileMapScript.Ground.SEA):
 							return Vector2i(dx_c, dz_c)
 
-	for _i in range(20):
+	for _i in range(28):
 		var cx := clampi(player_cell.x + rng.randi_range(-13, 13), 8, IsleTileMapScript.WIDTH - 9)
 		var cz := clampi(player_cell.y + rng.randi_range(-13, 13), 8, IsleTileMapScript.HEIGHT - 9)
 		if Vector2(float(cx - player_cell.x), float(cz - player_cell.y)).length() < 3.0:
 			continue
 		var g := tile_map.get_ground(cx, cz)
 		if hab == "water_surface":
+			if tile_map.is_water_obstacle_cell(cx, cz):
+				continue
 			if g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND:
 				return Vector2i(cx, cz)
 			if tile_map.is_lake() and g == IsleTileMapScript.Ground.SEA:
 				# Lakeside fireflies & water-surface critters hug the calm emerald shoreline!
 				for d_sh in [Vector2i(0, -1), Vector2i(0, -2), Vector2i(1, 0), Vector2i(-1, 0)]:
-					if tile_map.in_bounds(cx + d_sh.x, cz + d_sh.y) and not tile_map.is_water_cell(cx + d_sh.x, cz + d_sh.y):
+					var sx: int = cx + d_sh.x
+					var sz: int = cz + d_sh.y
+					if tile_map.in_bounds(sx, sz) and not tile_map.is_water_cell(sx, sz) and tile_map.get_ground(sx, sz) != IsleTileMapScript.Ground.AIRPORT_DOCK:
 						return Vector2i(cx, cz)
 		else:
+			if not tile_map.get_walkable_land(cx, cz) or not tile_map.get_any_placement_at(cx, cz).is_empty():
+				continue
 			if g == IsleTileMapScript.Ground.GRASS or g == IsleTileMapScript.Ground.BEACH or (tile_map.is_lake() and g == IsleTileMapScript.Ground.ROCK_SHORE):
-				return Vector2i(cx, cz)
+				var chk_y := 1.05 if hab == "flying" else 0.15
+				if not tile_map.is_creature_obstacle_world(tile_map.cell_center_world(cx, cz) + Vector3(0.0, chk_y, 0.0), 0.35):
+					return Vector2i(cx, cz)
 	return Vector2i(-1, -1)
 
 

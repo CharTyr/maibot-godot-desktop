@@ -136,7 +136,7 @@ func rebuild(p_tile_map: IsleTileMapScript, p_tile_nav: IsleTileNavScript = null
 			var ci := row_off + cx
 			if g_arr[ci] != IsleTileMapScript.Ground.SEA:
 				continue
-			if br_cells.has(ci) or vbr_cells.has(ci):
+			if br_cells.has(ci) or vbr_cells.has(ci) or tile_map.is_water_obstacle_cell(cx, cz):
 				continue
 			if absi(cx - airport_c.x) <= 3 and cz >= airport_c.y - 3 and cz <= airport_c.y + 6:
 				continue
@@ -187,7 +187,11 @@ func is_swimmable(cx: int, cz: int) -> bool:
 
 func is_swimmable_world(wx: float, wz: float) -> bool:
 	var c := IsleTileMapScript.world_to_cell(wx, wz)
-	return is_swimmable(c.x, c.y)
+	if not is_swimmable(c.x, c.y):
+		return false
+	if tile_map != null and tile_map.is_water_obstacle_world(wx, wz, 0.20):
+		return false
+	return true
 
 
 func is_entry_cell(c: Vector2i) -> bool:

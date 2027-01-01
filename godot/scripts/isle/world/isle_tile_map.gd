@@ -82,6 +82,14 @@ var _rooftop_occ_by_cell: Dictionary = {} # cell_idx -> blocking rooftop placeme
 var _rooftop_ground_by_cell: Dictionary = {} # cell_idx -> non-blocking rooftop rug/decor pid
 var _rooftop_homes_ref: Variant = null
 var tour_uses_ferry: bool = false # Transport on a tour follows the home island, independent of the destination biome.
+var _dock_obstacle_boxes_cache: Array[Dictionary] = []
+var _dock_cache_valid: bool = false
+var _dock_cache_rev: int = -1
+var _dock_cache_ferry: bool = false
+var _dock_cache_lm_size: int = -1
+var _dock_cache_region: String = ""
+var _dock_cache_pier_side: String = ""
+var _voxel_obs_by_cell: Dictionary = {} # cell_idx -> Array[Dictionary] of precomputed 1m voxel OBBs
 var terrain_revision: int = 0
 var nav_revision: int = 0 # Monotonic across clear(); bumped on terrain/blocking placement/ramp/bridge edits
 var semantic_revision: int = 0 # Monotonic across clear(); bumped on path_arr & non-blocking flora edits
@@ -142,6 +150,11 @@ func clear() -> void:
 	_clear_placement_buckets()
 	landmarks.clear()
 	tour_uses_ferry = false
+	_dock_obstacle_boxes_cache.clear()
+	_dock_cache_valid = false
+	_dock_cache_rev = -1
+	_dock_cache_lm_size = -1
+	_voxel_obs_by_cell.clear()
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
 	surface_children.clear()
@@ -156,6 +169,7 @@ func clear() -> void:
 	_runtime_blocked_by_idx.clear()
 	_voxel_surface_by_idx.clear()
 	_voxel_bridge_cells.clear()
+	_voxel_obs_by_cell.clear()
 	_rooftop_surface_by_idx.clear()
 	_rooftop_occ_by_cell.clear()
 	_rooftop_ground_by_cell.clear()
@@ -1333,6 +1347,483 @@ func is_runtime_blocked_cell(cx: int, cz: int) -> bool:
 	return _runtime_blocked_by_idx.has(idx(cx, cz))
 
 
+static func _make_obstacle_obb(center_xz: Vector2, rot_y: float, hw: float, hd: float, min_y: float, top_y: float, kind: String) -> Dictionary:
+	var axis := Vector2(cos(rot_y), -sin(rot_y))
+	return {
+		"center": center_xz,
+		"axis": axis,
+		"hw": hw,
+		"hd": hd,
+		"min_y": min_y,
+		"top_y": top_y,
+		"kind": kind,
+	}
+
+
+static func obb_contains_xz(bx: Dictionary, wx: float, wz: float, pad_m: float = 0.0) -> bool:
+	var ctr: Vector2 = bx["center"] as Vector2
+	var axis: Vector2 = bx["axis"] as Vector2
+	var z_axis := Vector2(-axis.y, axis.x)
+	var hw := float(bx["hw"]) + pad_m
+	var hd := float(bx["hd"]) + pad_m
+	var rel := Vector2(wx, wz) - ctr
+	return absf(axis.dot(rel)) < hw and absf(z_axis.dot(rel)) < hd
+
+
+static func obb_push_out_xz(bx: Dictionary, wx: float, wz: float, pad_m: float = 0.0) -> Vector2:
+	var ctr: Vector2 = bx["center"] as Vector2
+	var axis: Vector2 = bx["axis"] as Vector2
+	var z_axis := Vector2(-axis.y, axis.x)
+	var hw := float(bx["hw"]) + pad_m
+	var hd := float(bx["hd"]) + pad_m
+	var rel := Vector2(wx, wz) - ctr
+	var lx := axis.dot(rel)
+	var lz := z_axis.dot(rel)
+	if absf(lx) >= hw or absf(lz) >= hd:
+		return Vector2(wx, wz)
+	var pen_x := hw - absf(lx)
+	var pen_z := hd - absf(lz)
+	if pen_x <= pen_z:
+		lx = hw if lx >= 0.0 else -hw
+	else:
+		lz = hd if lz >= 0.0 else -hd
+	return ctr + axis * lx + z_axis * lz
+
+
+func get_dock_craft_obstacle_boxes() -> Array[Dictionary]:
+	## Single source of truth for moored dock craft (Lake Ferry Boat, Seaplane, Harbor Twin Berths),
+	## gangplanks, piers, jetties, channel buoys, and offshore dock boulders so ALL creatures
+	## (fish, diving sea creatures, bugs, wild birds, livestock, ambient fauna) avoid clipping them.
+	var cur_region: String = String(landmarks.get("region", ""))
+	var cur_pier_side: String = String(landmarks.get("pier_side", "east"))
+	var cur_lm_size: int = landmarks.size()
+	if _dock_cache_valid \
+		and _dock_cache_rev == terrain_revision \
+		and _dock_cache_ferry == tour_uses_ferry \
+		and _dock_cache_lm_size == cur_lm_size \
+		and _dock_cache_region == cur_region \
+		and _dock_cache_pier_side == cur_pier_side:
+		return _dock_obstacle_boxes_cache
+	_dock_cache_valid = true
+	_dock_cache_rev = terrain_revision
+	_dock_cache_ferry = tour_uses_ferry
+	_dock_cache_lm_size = cur_lm_size
+	_dock_cache_region = cur_region
+	_dock_cache_pier_side = cur_pier_side
+	_dock_obstacle_boxes_cache.clear()
+
+	var is_tour := landmarks.has("tour_archetype")
+	if landmarks.has("airport_tile"):
+		var wp := airport_base_world()
+		var wp_xz := Vector2(wp.x, wp.z)
+		var by := wp.y
+		if is_harbor_bay():
+			# HarborTwinBerthPier: central promenade (z=-1.25..7.45) + twin berth side fingers (x=±9.65, z=2.75..6.35) + windsock + West Seaplane + East Ferry + Buoy
+			_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(0.0, 3.10), 0.0, 4.42, 4.35, by - 0.60, by + 2.80, "dock_pier"))
+			_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(-4.15, 0.45), 0.0, 0.40, 0.40, by - 0.10, by + 3.65, "dock_pier"))
+			_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(0.0, 4.55), 0.0, 9.65, 1.85, by - 0.60, by + 1.40, "dock_pier"))
+			_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(-7.45, 9.15), 0.36, 2.85, 2.45, by - 0.60, by + 2.25, "dock_craft"))
+			var f_axis_h := Vector2(cos(-0.22), -sin(-0.22))
+			var f_z_h := Vector2(-f_axis_h.y, f_axis_h.x)
+			var f_ctr_h := wp_xz + Vector2(7.65, 8.95) + f_axis_h * (-0.05) + f_z_h * 0.72
+			_dock_obstacle_boxes_cache.append(_make_obstacle_obb(f_ctr_h, -0.22, 1.40, 3.25, by - 0.60, by + 3.55, "dock_craft"))
+			var buoy_c := world_to_cell(wp.x + 17.2, wp.z + 9.20)
+			if in_bounds(buoy_c.x, buoy_c.y) and get_ground(buoy_c.x, buoy_c.y) == Ground.SEA:
+				_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(17.2, 9.20), 0.0, 0.65, 0.65, by - 0.60, by + 1.60, "dock_buoy"))
+		else:
+			var uses_ferry := tour_uses_ferry if is_tour else is_lake()
+			if uses_ferry:
+				# LakesideFerryDock / TourLakesideDock: cedar pier (z=-1.05..7.50) + gangplank + LakeFerryBoat (+ home offshore rocks)
+				_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(-0.05, 3.22), 0.0, 2.45, 4.28, by - 0.60, by + 2.60, "dock_pier"))
+				_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(2.94, 4.55), 0.0, 0.95, 0.72, by - 0.60, by + 0.95, "dock_craft"))
+				var f_axis := Vector2(cos(0.08), -sin(0.08))
+				var f_z := Vector2(-f_axis.y, f_axis.x)
+				var f_ctr := wp_xz + Vector2(4.95, 4.65) + f_axis * (-0.05) + f_z * 0.72
+				_dock_obstacle_boxes_cache.append(_make_obstacle_obb(f_ctr, 0.08, 1.40, 3.25, by - 0.60, by + 3.55, "dock_craft"))
+				if not is_tour:
+					for rk_v in [Vector2(16.8, 7.6), Vector2(19.4, 6.4)]:
+						var rkp := rk_v as Vector2
+						var rc := world_to_cell(wp.x + rkp.x, wp.z + rkp.y)
+						if in_bounds(rc.x, rc.y) and get_ground(rc.x, rc.y) == Ground.SEA:
+							_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + rkp, 0.0, 1.05, 1.05, by - 0.60, by + 1.25, "dock_rock"))
+			else:
+				# AirportSeaplaneDock / TourSeaplaneDock: timber pier + windsock mast + step-dock + MaiSeaplane (+ home buoy & reef rocks)
+				_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(0.0, 3.35), 0.0, 2.45, 4.50, by - 0.60, by + 2.60, "dock_pier"))
+				if not is_tour:
+					_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(-2.12, 0.85), 0.0, 0.38, 0.38, by - 0.10, by + 3.55, "dock_pier"))
+				_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(-0.85, 8.95), 0.44, 2.85, 2.45, by - 0.60, by + 2.25, "dock_craft"))
+				if not is_tour:
+					var bc := world_to_cell(wp.x + 16.6, wp.z + 8.85)
+					if in_bounds(bc.x, bc.y) and get_ground(bc.x, bc.y) == Ground.SEA:
+						_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + Vector2(16.6, 8.85), 0.0, 0.65, 0.65, by - 0.60, by + 1.60, "dock_buoy"))
+					for rf_v in [Vector2(19.2, 9.2), Vector2(21.4, 8.0)]:
+						var rfp := rf_v as Vector2
+						var rfc := world_to_cell(wp.x + rfp.x, wp.z + rfp.y)
+						if in_bounds(rfc.x, rfc.y) and get_ground(rfc.x, rfc.y) == Ground.SEA:
+							_dock_obstacle_boxes_cache.append(_make_obstacle_obb(wp_xz + rfp, 0.0, 1.05, 1.05, by - 0.60, by + 1.25, "dock_rock"))
+
+	# Lakeside Fishing Jetty (half-width 1.15m keeps adjacent 2m water cells fishable while blocking clipping!)
+	var lj_v: Variant = landmarks.get("lake_jetty_tile", null)
+	if lj_v is Array and (lj_v as Array).size() >= 2:
+		var jx := int((lj_v as Array)[0])
+		var jz := int((lj_v as Array)[1])
+		if in_bounds(jx, jz):
+			var jwp := cell_center_world(jx, jz)
+			_dock_obstacle_boxes_cache.append(_make_obstacle_obb(Vector2(jwp.x, jwp.z + 2.25), 0.0, 1.15, 2.95, jwp.y - 0.60, jwp.y + 1.55, "dock_pier"))
+
+	# Ocean Fishing Pier (Island maps ONLY — Harbor uses pier_tile as a south-end fishing tag on HarborTwinBerthPier!)
+	if not is_harbor_bay():
+		var pt_v: Variant = landmarks.get("pier_tile", null)
+		if pt_v is Array and (pt_v as Array).size() >= 2:
+			var px := int((pt_v as Array)[0])
+			var pz := int((pt_v as Array)[1])
+			if in_bounds(px, pz):
+				var pier_west := cur_pier_side == "west"
+				var x0 := (px - 4) if pier_west else px
+				var x1 := px if pier_west else (px + 4)
+				if in_bounds(x0, pz) and in_bounds(x1, pz) and (get_ground(x0, pz) == Ground.AIRPORT_DOCK or get_ground(x1, pz) == Ground.AIRPORT_DOCK):
+					var mid_x := ORIGIN_X + (float(x0 + x1) * 0.5 + 0.5) * TILE_SIZE_M
+					var mid_z := ORIGIN_Z + (float(pz) + 0.5) * TILE_SIZE_M
+					var py := tier_y(get_height(px, pz))
+					_dock_obstacle_boxes_cache.append(_make_obstacle_obb(Vector2(mid_x, mid_z), 0.0, 5.20, 1.10, py - 0.60, py + 1.60, "dock_pier"))
+
+	return _dock_obstacle_boxes_cache
+
+
+func is_water_obstacle_world(wx: float, wz: float, pad_m: float = 0.25) -> bool:
+	var c := world_to_cell(wx, wz)
+	if not in_bounds(c.x, c.y):
+		return true
+	var ci := idx(c.x, c.y)
+	if _bridge_cells.has(ci) or _voxel_bridge_cells.has(ci) or _voxel_surface_by_idx.has(ci):
+		return true
+	if _runtime_blocked_by_idx.has(ci) or is_cell_blocked_by_placement(c.x, c.y):
+		return true
+	for bx in get_dock_craft_obstacle_boxes():
+		if obb_contains_xz(bx, wx, wz, pad_m):
+			return true
+	return false
+
+
+func is_water_obstacle_cell(cx: int, cz: int, pad_m: float = 0.45) -> bool:
+	if not in_bounds(cx, cz):
+		return true
+	var ci := idx(cx, cz)
+	if _bridge_cells.has(ci) or _voxel_bridge_cells.has(ci) or _voxel_surface_by_idx.has(ci):
+		return true
+	if _runtime_blocked_by_idx.has(ci) or is_cell_blocked_by_placement(cx, cz):
+		return true
+	var xz := cell_center_xz(cx, cz)
+	for bx in get_dock_craft_obstacle_boxes():
+		if obb_contains_xz(bx, xz.x, xz.y, pad_m):
+			return true
+	return false
+
+
+func _append_placement_obstacle_boxes(p: Dictionary, out: Array[Dictionary], base_y_override: float = INF) -> void:
+	var cx := int(p.get("cx", 0))
+	var cz := int(p.get("cz", 0))
+	var w := maxi(1, int(p.get("w", 1)))
+	var h := maxi(1, int(p.get("h", 1)))
+	var kind := String(p.get("kind", ""))
+	var iid := String(p.get("item_id", ""))
+	var by := base_y_override if is_finite(base_y_override) else tier_y(get_height(clampi(cx, 0, WIDTH - 1), clampi(cz, 0, HEIGHT - 1)))
+	var ctr := Vector2(
+		ORIGIN_X + (float(cx) + float(w) * 0.5) * TILE_SIZE_M,
+		ORIGIN_Z + (float(cz) + float(h) * 0.5) * TILE_SIZE_M
+	)
+	var rot_deg := int(p.get("rot", 0))
+	if kind == "harbor_port_arch":
+		# Walk-under harbor port arch: overhead beam/roof + twin flanking piers
+		out.append(_make_obstacle_obb(ctr, 0.0, float(w) * 0.96, float(h) * 0.92, by + 3.15, by + 5.55, "placement"))
+		var px_off := maxf(0.45, float(w) * 0.92 - 0.45)
+		out.append(_make_obstacle_obb(ctr + Vector2(-px_off, 0.0), 0.0, 0.48, float(h) * 0.85, by - 0.30, by + 3.30, "placement"))
+		out.append(_make_obstacle_obb(ctr + Vector2(px_off, 0.0), 0.0, 0.48, float(h) * 0.85, by - 0.30, by + 3.30, "placement"))
+		return
+	if iid == "furn_south_wood_gazebo":
+		# North back row (dz==0) is solid back wall; south apron (dz>0) is walkable under overhead roof canopy!
+		var back_ctr := Vector2(ctr.x, ORIGIN_Z + (float(cz) + 0.5) * TILE_SIZE_M)
+		out.append(_make_obstacle_obb(back_ctr, 0.0, float(w) * 0.92, 0.92, by - 0.30, by + 3.55, "placement"))
+		if h > 1:
+			var porch_ctr := Vector2(ctr.x, ORIGIN_Z + (float(cz) + 1.0 + float(h - 1) * 0.5) * TILE_SIZE_M)
+			out.append(_make_obstacle_obb(porch_ctr, 0.0, float(w) * 0.92, float(h - 1) * 0.92, by + 2.15, by + 3.55, "placement"))
+		return
+	if iid in ["furn_wisteria_pergola", "furn_arcade_breezeway"] or iid.ends_with("_arch"):
+		# Walk-under canopy/ridge (up to 4.45m) + flanking support pillars on left/right edges!
+		var roof_top := by + 4.45
+		out.append(_make_obstacle_obb(ctr, 0.0, float(w) * 0.92, float(h) * 0.90, by + 2.10, roof_top, "placement"))
+		var post_x := maxf(0.45, float(w) * 0.88 - 0.32)
+		if iid == "furn_wisteria_pergola":
+			var post_z := maxf(0.35, float(h) * 0.85 - 0.30)
+			for sx_p in [-1.0, 1.0]:
+				for sz_p in [-1.0, 1.0]:
+					out.append(_make_obstacle_obb(ctr + Vector2(sx_p * post_x, sz_p * post_z), 0.0, 0.32, 0.32, by - 0.30, by + 2.45, "placement"))
+		else:
+			out.append(_make_obstacle_obb(ctr + Vector2(-post_x, 0.0), 0.0, 0.36, float(h) * 0.80, by - 0.30, by + 2.45, "placement"))
+			out.append(_make_obstacle_obb(ctr + Vector2(post_x, 0.0), 0.0, 0.36, float(h) * 0.80, by - 0.30, by + 2.45, "placement"))
+		return
+
+	var hw := float(w) * 0.88
+	var hd := float(h) * 0.88
+	var rot_rad := 0.0
+	var min_y := by - 0.30
+	var top_y := by + 2.20
+	if kind in BUILDING_PLACEMENT_KINDS or kind in ["harbor_grand_lighthouse", "harbor_clock_tower", "harbor_arch_wing", "harbor_pavilion_backdrop"]:
+		hw = float(w) * 0.98
+		hd = float(h) * 0.95
+		if kind in ["player_tent", "villager_tent", "campsite"]:
+			top_y = by + 3.40
+		elif kind in ["harbor_grand_lighthouse", "harbor_clock_tower"]:
+			top_y = by + 11.50
+		elif kind in ["harbor_arch_wing", "harbor_pavilion_backdrop"]:
+			top_y = by + 5.60
+		else:
+			var rs_b := get_rooftop_surface(cx, cz)
+			if not rs_b.is_empty():
+				top_y = float(rs_b.get("top_y", by + 4.88))
+			else:
+				var md_v: Variant = p.get("meta", {})
+				var md_b: Dictionary = (md_v as Dictionary) if (md_v is Dictionary) else {}
+				var fl_b := int(md_b.get("floors", 1))
+				var st_b := int(md_b.get("stage", int(p.get("stage", 1))))
+				top_y = by + (9.40 if (fl_b >= 2 or st_b >= 4) else 6.40)
+	elif kind in ["tree", "fruit_tree", "hardwood_tree", "cedar_tree", "money_tree", "palm_tree"]:
+		hw = 0.65
+		hd = 0.65
+		top_y = by + 4.40
+	elif kind == "fence":
+		hw = 0.88
+		hd = 0.88
+		top_y = by + 1.25
+	elif kind == "rock":
+		hw = 0.72
+		hd = 0.72
+		top_y = by + 1.15
+	elif kind == "stump":
+		hw = 0.58
+		hd = 0.58
+		top_y = by + 0.65
+	elif iid in ["farm_coop", "farm_barn", "furn_open_market_stall"]:
+		top_y = by + 3.45
+	elif iid == "farm_feeder":
+		top_y = by + 1.50
+	elif iid == "farm_bath":
+		top_y = by + 1.15
+	elif iid == "farm_box":
+		top_y = by + 2.45
+	elif kind == "furniture" and (rot_deg % 90 != 0) and (w > 1 or h > 1):
+		# 45-degree diagonal outdoor furniture: use rotated tight OBB instead of oversized diag AABB
+		rot_rad = deg_to_rad(float(rot_deg))
+		hw = maxf(0.55, float(mini(w, h)) * 0.68)
+		hd = maxf(0.55, float(maxi(w, h)) * 0.74)
+	out.append(_make_obstacle_obb(ctr, rot_rad, hw, hd, min_y, top_y, "placement"))
+
+
+func _rebuild_voxel_obs_for_cell(cx: int, cz: int) -> void:
+	## Precomputes exact 1m vertical-run OBBs for cell (cx, cz) so per-frame creature queries are O(1) with zero string allocs!
+	if not in_bounds(cx, cz):
+		return
+	var ci := idx(cx, cz)
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary) or (store_v as Dictionary).is_empty():
+		_voxel_obs_by_cell.erase(ci)
+		return
+	var store := store_v as Dictionary
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary) or (ch_v as Dictionary).is_empty():
+		_voxel_obs_by_cell.erase(ci)
+		return
+	var ch := ch_v as Dictionary
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	var datum_y := tier_y(get_height(cx, cz))
+	var has_rt := _rooftop_surface_by_idx.has(ci)
+	var rt_vy := 99
+	var rt_top_y := datum_y
+	if has_rt:
+		var rs_d: Dictionary = _rooftop_surface_by_idx[ci] as Dictionary
+		rt_vy = 5 if int(rs_d.get("floors", 1)) == 1 else 9
+		rt_top_y = float(rs_d.get("top_y", datum_y + 4.88))
+	var walk_surf: Dictionary = _voxel_surface_by_idx.get(ci, {}) as Dictionary
+	var walk_top_vy := int(walk_surf.get("top_vy", -1)) if not walk_surf.is_empty() else -1
+	var meta_v: Variant = store.get("_meta", null)
+	var meta_d: Dictionary = (meta_v as Dictionary) if (meta_v is Dictionary) else {}
+	var cell_boxes: Array[Dictionary] = []
+	for sz in range(2):
+		for sx in range(2):
+			var solid_vys: PackedByteArray = PackedByteArray()
+			solid_vys.resize(13)
+			solid_vys.fill(0)
+			for vy in range(12):
+				var pk := int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0))
+				if pk <= 0:
+					continue
+				# Skip walkable deck/stair floor layers themselves so ground creatures standing ON a voxel bridge/deck aren't pushed off!
+				if walk_top_vy >= 0 and vy <= walk_top_vy:
+					continue
+				var sh := (pk >> 5) & 0x0F
+				if sh == 6:
+					var mrec: Variant = meta_d.get("%d,%d,%d" % [cx * 2 + sx, vy, cz * 2 + sz], null)
+					if mrec is Dictionary and bool((mrec as Dictionary).get("bolted", false)):
+						solid_vys[vy] = 1
+						if vy + 1 < 12:
+							solid_vys[vy + 1] = 1 # Bolted 2m door blocks both lower & upper 1m layers!
+					continue
+				solid_vys[vy] = 1
+			var v_ctr := Vector2(
+				ORIGIN_X + float(cx * 2 + sx) + 0.5,
+				ORIGIN_Z + float(cz * 2 + sz) + 0.5
+			)
+			# Emit separate boxes per contiguous vertical run so air gaps under canopies/arches remain open!
+			var vy_i := 0
+			while vy_i < 12:
+				if solid_vys[vy_i] == 0:
+					vy_i += 1
+					continue
+				var run_start := vy_i
+				var is_rt_run := has_rt and run_start >= rt_vy
+				while vy_i < 12 and solid_vys[vy_i] == 1 and (has_rt and vy_i >= rt_vy) == is_rt_run:
+					vy_i += 1
+				var run_end := vy_i - 1
+				var min_y_v := (rt_top_y + float(run_start - rt_vy)) if is_rt_run else (datum_y + float(run_start))
+				var top_y_v := (rt_top_y + float(run_end - rt_vy + 1)) if is_rt_run else (datum_y + float(run_end + 1))
+				cell_boxes.append(_make_obstacle_obb(v_ctr, 0.0, 0.52, 0.52, min_y_v - 0.08, top_y_v, "voxel"))
+	if cell_boxes.is_empty():
+		_voxel_obs_by_cell.erase(ci)
+	else:
+		_voxel_obs_by_cell[ci] = cell_boxes
+
+
+func get_local_creature_obstacle_boxes(wx: float, wz: float, radius_cells: int = 2, ignore_pid: String = "") -> Array[Dictionary]:
+	## Fast O(1)-cached local obstacle OBB set around (wx, wz): nearby dock craft/piers + blocking placements/furniture/buildings/trees + rooftop furniture + plaza landmarks + precomputed 1m voxels.
+	var out: Array[Dictionary] = []
+	var max_dock_dist := float(maxi(1, radius_cells)) * TILE_SIZE_M + 12.0
+	for dbx in get_dock_craft_obstacle_boxes():
+		var dctr: Vector2 = dbx["center"] as Vector2
+		if absf(wx - dctr.x) <= max_dock_dist and absf(wz - dctr.y) <= max_dock_dist:
+			out.append(dbx)
+	var cc := world_to_cell(wx, wz)
+	var r := maxi(1, radius_cells)
+	var seen_pids: Dictionary = {}
+	var x0 := maxi(0, cc.x - r)
+	var x1 := mini(WIDTH - 1, cc.x + r)
+	var z0 := maxi(0, cc.y - r)
+	var z1 := mini(HEIGHT - 1, cc.y + r)
+	var has_rt_occ := not _rooftop_occ_by_cell.is_empty()
+	var has_vox_obs := not _voxel_obs_by_cell.is_empty()
+	var has_rt_blk := not _runtime_blocked_by_idx.is_empty()
+	var check_plaza := false
+	if not is_harbor_bay() and landmarks.has("plaza_origin"):
+		var po := get_plaza_origin()
+		check_plaza = absi(cc.x - (po.x + 3)) <= r + 5 and absi(cc.y - (po.y + 2)) <= r + 4
+	# Extra -X margin (+2 cells) solely for wide furn_wisteria_pergola (indexed on dx==0 in _ground_by_cell)
+	var gx0 := maxi(0, x0 - 2)
+	for tz in range(z0, z1 + 1):
+		var row_off := tz * WIDTH
+		for tx in range(gx0, x1 + 1):
+			var ci := row_off + tx
+			if _ground_by_cell.has(ci):
+				var pid_g := String(_ground_by_cell[ci])
+				if pid_g != ignore_pid and not seen_pids.has(pid_g) and placements.has(pid_g):
+					var p_g: Dictionary = placements[pid_g] as Dictionary
+					var iid_g := String(p_g.get("item_id", ""))
+					var k_g := String(p_g.get("kind", ""))
+					if tx >= x0 or iid_g == "furn_wisteria_pergola":
+						if k_g == "harbor_port_arch" or iid_g in ["furn_south_wood_gazebo", "furn_wisteria_pergola", "furn_arcade_breezeway"] or iid_g.ends_with("_arch"):
+							seen_pids[pid_g] = true
+							_append_placement_obstacle_boxes(p_g, out)
+			if tx < x0:
+				continue
+			if check_plaza and is_plaza_landmark_cell(tx, tz):
+				var p_xz := cell_center_xz(tx, tz)
+				var p_by := tier_y(height_arr[ci])
+				out.append(_make_obstacle_obb(p_xz, 0.0, 1.00, 1.00, p_by - 0.30, p_by + 5.80, "plaza"))
+			if _occ_by_cell.has(ci):
+				var pid_o := String(_occ_by_cell[ci])
+				if pid_o != ignore_pid and not seen_pids.has(pid_o) and placements.has(pid_o):
+					seen_pids[pid_o] = true
+					var p_o: Dictionary = placements[pid_o] as Dictionary
+					if bool(p_o.get("blocking", true)) or String(p_o.get("item_id", "")) == "furn_south_wood_gazebo":
+						_append_placement_obstacle_boxes(p_o, out)
+			if has_rt_occ and _rooftop_occ_by_cell.has(ci):
+				var pid_r := String(_rooftop_occ_by_cell[ci])
+				if pid_r != ignore_pid and not seen_pids.has(pid_r) and placements.has(pid_r):
+					seen_pids[pid_r] = true
+					var p_r: Dictionary = placements[pid_r] as Dictionary
+					var rs_r: Dictionary = _rooftop_surface_by_idx.get(ci, {}) as Dictionary
+					var rt_by := float(rs_r.get("top_y", tier_y(height_arr[ci]) + 4.88))
+					_append_placement_obstacle_boxes(p_r, out, rt_by)
+			var had_vox_in_cell := false
+			if has_vox_obs and _voxel_obs_by_cell.has(ci):
+				had_vox_in_cell = true
+				for vbx in (_voxel_obs_by_cell[ci] as Array):
+					out.append(vbx as Dictionary)
+			if not had_vox_in_cell and has_rt_blk and _runtime_blocked_by_idx.has(ci) and not _voxel_surface_by_idx.has(ci):
+				var rb_xz := cell_center_xz(tx, tz)
+				var rb_by := tier_y(height_arr[ci])
+				out.append(_make_obstacle_obb(rb_xz, 0.0, 0.82, 0.82, rb_by - 0.30, rb_by + 2.10, "runtime_blocked"))
+	return out
+
+
+func is_creature_obstacle_world(pos: Vector3, pad_m: float = 0.28, ignore_pid: String = "") -> bool:
+	var c := world_to_cell(pos.x, pos.z)
+	if not in_bounds(c.x, c.y):
+		return true
+	var boxes := get_local_creature_obstacle_boxes(pos.x, pos.z, 1, ignore_pid)
+	for bx in boxes:
+		var min_y := float(bx["min_y"])
+		var top_y := float(bx["top_y"])
+		if pos.y < min_y - 0.15 or pos.y > top_y + 0.22:
+			continue
+		if obb_contains_xz(bx, pos.x, pos.z, pad_m):
+			return true
+	return false
+
+
+func resolve_creature_world_pos(pos: Vector3, pad_m: float = 0.32, can_fly_over: bool = false, water_only: bool = false, ignore_pid: String = "") -> Vector3:
+	## Smoothly steers a creature position clear of dock craft, furniture, buildings, trees, and 1m voxel walls.
+	## Airborne creatures (`can_fly_over = true`) lift smoothly over obstacles they are already near/above
+	## and steer horizontally around taller structures without sudden vertical pops.
+	var out := pos
+	var boxes := get_local_creature_obstacle_boxes(out.x, out.z, 1, ignore_pid)
+	if boxes.is_empty():
+		return out
+	for _pass in range(2):
+		var moved := false
+		for bx in boxes:
+			var min_y := float(bx["min_y"])
+			var top_y := float(bx["top_y"])
+			if out.y < min_y - 0.15 or out.y > top_y + 0.25:
+				continue
+			if not obb_contains_xz(bx, out.x, out.z, pad_m):
+				continue
+			var pushed := obb_push_out_xz(bx, out.x, out.z, pad_m)
+			var xz_shift := Vector2(out.x, out.z).distance_to(pushed)
+			if can_fly_over:
+				var lift_need := (top_y + 0.30) - out.y
+				if lift_need <= 0.95 or (lift_need <= 1.55 and lift_need <= xz_shift):
+					out.y = maxf(out.y, top_y + 0.30)
+				else:
+					out.x = pushed.x
+					out.z = pushed.y
+				moved = true
+			else:
+				if water_only:
+					var pc := world_to_cell(pushed.x, pushed.y)
+					if in_bounds(pc.x, pc.y) and is_water_cell(pc.x, pc.y) and not is_water_obstacle_world(pushed.x, pushed.y, pad_m * 0.6):
+						out.x = pushed.x
+						out.z = pushed.y
+						moved = true
+				else:
+					out.x = pushed.x
+					out.z = pushed.y
+					moved = true
+		if not moved:
+			break
+	return out
+
+
 func get_walkable_land(cx: int, cz: int) -> bool:
 	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_plaza_landmark_cell(cx, cz):
 		return false
@@ -2076,6 +2567,7 @@ func sync_voxel_cell(cx: int, cz: int) -> Dictionary:
 		if surface_changed or bridge_changed:
 			terrain_revision += 1
 		_mark_nav_dirty_rect(cx, cz, cx, cz)
+	_rebuild_voxel_obs_for_cell(cx, cz)
 	return {"surface_changed": surface_changed, "bridge_changed": bridge_changed}
 
 
@@ -2098,6 +2590,7 @@ func sync_voxel_runtime_blocks_from_landmarks() -> void:
 		_runtime_blocked_cells.erase(sk)
 	_voxel_surface_by_idx.clear()
 	_voxel_bridge_cells.clear()
+	_voxel_obs_by_cell.clear()
 	_rooftop_surface_by_idx.clear()
 	_rooftop_occ_by_cell.clear()
 	_rooftop_ground_by_cell.clear()
@@ -2140,6 +2633,7 @@ func sync_voxel_runtime_blocks_from_landmarks() -> void:
 				_voxel_bridge_cells[ci] = true
 		elif is_voxel_low_nav_blocker_at(c.x, c.y):
 			_runtime_blocked_cells["vox_%d_%d" % [c.x, c.y]] = c
+		_rebuild_voxel_obs_for_cell(c.x, c.y)
 	_rebuild_runtime_blocked_index()
 	_mark_all_nav_dirty()
 

@@ -16,7 +16,7 @@ var backing=false
 static func shore_clear(tm,base,hero):
 	if absf(hero.y-base.y)>.55: return false
 	var end=TM.world_to_cell(hero.x,hero.z)
-	if not tm.get_walkable_land(end.x,end.y) or tm.is_bridge_cell(end.x,end.y): return false
+	if not tm.get_walkable_land(end.x,end.y) or tm.is_bridge_cell(end.x,end.y) or tm.is_water_cell(end.x,end.y) or tm.get_ground(end.x,end.y)==TM.Ground.AIRPORT_DOCK: return false
 	var distance=Vector2(hero.x-base.x,hero.z-base.z).length()
 	if distance<1.32 or distance>RANGE_M: return false
 	# A bird already beside the beach needs a little room to open its bill.
@@ -29,9 +29,9 @@ static func shore_clear(tm,base,hero):
 		var c=TM.world_to_cell(p.x,p.z)
 		if tm.is_bridge_cell(c.x,c.y) or tm.get_ground(c.x,c.y)==TM.Ground.WATERFALL: return false
 		if tm.is_water_cell(c.x,c.y):
-			if dry or absf(tm.cell_surface_y(c.x,c.y)-base.y)>.25: return false
+			if dry or absf(tm.cell_surface_y(c.x,c.y)-base.y)>.25 or tm.is_water_obstacle_world(p.x,p.z,.48): return false
 		else:
-			if span-i*.25>1.95 or not tm.get_walkable_land(c.x,c.y): return false
+			if span-i*.25>1.95 or not tm.get_walkable_land(c.x,c.y) or tm.get_ground(c.x,c.y)==TM.Ground.AIRPORT_DOCK or tm.is_creature_obstacle_world(p,.36): return false
 			dry=true
 	return true
 

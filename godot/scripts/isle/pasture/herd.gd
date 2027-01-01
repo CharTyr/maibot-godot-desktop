@@ -64,8 +64,8 @@ func make_yard(h,p):
 				shade.append(c)
 				continue
 			var swim=tm.is_water_cell(to.x,to.y)
-			if swim and (not (wet or ramp) or tm.is_bridge_cell(to.x,to.y) or tm.get_ground(to.x,to.y)==TM.Ground.WATERFALL or tm.get_height(to.x,to.y)!=tm.get_height(c.x,c.y)): continue
-			if not swim and (wet or not tm.get_walkable_land(to.x,to.y) or tm.walk_height(c.x,c.y)!=tm.walk_height(to.x,to.y)): continue
+			if swim and (not (wet or ramp) or tm.is_water_obstacle_cell(to.x,to.y) or tm.get_ground(to.x,to.y)==TM.Ground.WATERFALL or tm.get_height(to.x,to.y)!=tm.get_height(c.x,c.y)): continue
+			if not swim and (wet or not tm.get_walkable_land(to.x,to.y) or tm.get_ground(to.x,to.y)==TM.Ground.AIRPORT_DOCK or tm.walk_height(c.x,c.y)!=tm.walk_height(to.x,to.y)): continue
 
 			cells[to]=cells[c]+1
 			q.append(to)
@@ -448,19 +448,30 @@ func tick(dt,root,cat):
 		if u.shaking>0:
 			mode="甩水"
 			u.shaking-=dt
+		var body_pad: float = .42 if a.kind in ["cow","sheep"] else .28
 		for neighbor in units.values():
 			if neighbor.n==n or u.room!=0 or neighbor.room!=0: continue
 			var diff=n.position-neighbor.n.position
 			if diff.length_squared()<.72:
 				var side=diff.normalized() if diff.length()>.02 else Vector3.RIGHT.rotated(Vector3.UP,a.spots)
 				var dst=n.position+side*dt*.55
-				if TM.world_to_cell(dst.x,dst.z)==u.cell and not still: n.position=dst
+				if TM.world_to_cell(dst.x,dst.z)==u.cell and not still and not tm.is_creature_obstacle_world(dst,body_pad,a.home): n.position=dst
 		if u.room==0 and h.dirty>=2 and mode in ["睡觉","反刍"] and u.cell==y.door:
-			n.position.x=move_toward(n.position.x,point(u.cell).x+(.62 if a.spots%2 else -.62),dt*.4)
+			var dirty_x: float = move_toward(n.position.x,point(u.cell).x+(.62 if a.spots%2 else -.62),dt*.4)
+			var dirty_p: Vector3 = Vector3(dirty_x,n.position.y,n.position.z)
+			if not tm.is_creature_obstacle_world(dirty_p,body_pad,a.home):
+				n.position.x=dirty_x
 		var age=t-u.spawn
 		if u.room==0 and not r.adult(a) and age<1.2 and a.parents.size() and units.has(a.parents[0]):
 			var mother=units[a.parents[0]]
-			n.position=mother.n.position+Vector3.RIGHT*.7*smoothstep(0.,1.2,age)
+			var birth_p: Vector3 = mother.n.position+Vector3.RIGHT*.7*smoothstep(0.,1.2,age)
+			var birth_c: Vector2i = TM.world_to_cell(birth_p.x,birth_p.z)
+			if not tm.get_walkable_land(birth_c.x,birth_c.y) or tm.is_water_cell(birth_c.x,birth_c.y) or tm.walk_height(birth_c.x,birth_c.y)!=tm.walk_height(mother.cell.x,mother.cell.y) or tm.is_creature_obstacle_world(birth_p,.26,a.home):
+				birth_p=mother.n.position-Vector3.RIGHT*.7*smoothstep(0.,1.2,age)
+				birth_c=TM.world_to_cell(birth_p.x,birth_p.z)
+				if not tm.get_walkable_land(birth_c.x,birth_c.y) or tm.is_water_cell(birth_c.x,birth_c.y) or tm.walk_height(birth_c.x,birth_c.y)!=tm.walk_height(mother.cell.x,mother.cell.y) or tm.is_creature_obstacle_world(birth_p,.26,a.home):
+					birth_p=mother.n.position
+			n.position=birth_p
 			u.cell=mother.cell
 			u.route=[]
 			u.wait=.3

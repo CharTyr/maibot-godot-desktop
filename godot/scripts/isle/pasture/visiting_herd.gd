@@ -53,7 +53,7 @@ func populate(rows):
 		var cell=door
 		for i in range(index,-1,-1):
 			var c=door+Vector2i(Vector2((i+1)/2*(1 if i%2 else -1),0).rotated(-deg_to_rad(home.rot)).round())
-			if k.tile_map.get_walkable_land(c.x,c.y) and k.tile_map.walk_height(c.x,c.y)==k.tile_map.walk_height(door.x,door.y):
+			if k.tile_map.get_walkable_land(c.x,c.y) and k.tile_map.get_ground(c.x,c.y)!=k.tile_map.Ground.AIRPORT_DOCK and k.tile_map.walk_height(c.x,c.y)==k.tile_map.walk_height(door.x,door.y) and not k.tile_map.is_creature_obstacle_world(k.tile_map.cell_center_world(c.x,c.y),.32,home.id):
 				cell=c
 				break
 		var model=S.new().build(k.world_props.catalog,look)

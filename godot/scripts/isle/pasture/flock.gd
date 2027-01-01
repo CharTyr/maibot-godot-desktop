@@ -26,6 +26,17 @@ func clear():
 static func pos_of(v):
 	return Vector3(v.pos[0],v.pos[1],v.pos[2])
 
+
+static func _pick_clear_offset(tm, base_p: Vector3, offsets: Array, ignore_pid: String = "") -> Vector3:
+	for ov in offsets:
+		var cand: Vector3 = base_p + (ov as Vector3)
+		var cc := TM.world_to_cell(cand.x, cand.z)
+		if not tm.in_bounds(cc.x, cc.y) or tm.is_water_cell(cc.x, cc.y):
+			continue
+		if not tm.is_creature_obstacle_world(cand, .34, ignore_pid):
+			return cand
+	return Vector3.INF
+
 func choose_sites(focus,tm,s):
 	var sites=[]
 	var center=TM.world_to_cell(focus.x,focus.z)
@@ -42,10 +53,13 @@ func choose_sites(focus,tm,s):
 			var feature="ground"
 			if tm.get_ground(c.x,c.y)==TM.Ground.WATERFALL: continue
 			if tm.is_water_cell(c.x,c.y) and not tm.is_bridge_cell(c.x,c.y):
+				if tm.is_water_obstacle_cell(c.x,c.y) or tm.is_water_obstacle_world(p.x,p.z,.52): continue
 				type="湖" if tm.is_freshwater_cell(c.x,c.y) else "海"
 				if tm.is_lake() and type=="海": sites.append(["湖",p,"","",1,"water"])
 				for d in DIRS:
-					if tm.get_walkable_land(c.x+d.x,c.y+d.y):
+					var adj_x: int = c.x+d.x
+					var adj_z: int = c.y+d.y
+					if tm.get_walkable_land(adj_x,adj_z) and tm.get_ground(adj_x,adj_z)!=TM.Ground.AIRPORT_DOCK:
 						sites.append(["岸",p,"","",0,"shore"])
 						break
 			elif id in ["farm_feeder","farm_box","farm_bath"]:
@@ -53,6 +67,7 @@ func choose_sites(focus,tm,s):
 				var fixture=tm.placements[item.id]
 				p=tm.cell_center_world(fixture.cx,fixture.cz)
 				p.y+={"farm_feeder":1.55,"farm_box":2.49,"farm_bath":1.20}[id]
+				if tm.is_creature_obstacle_world(p,.32,item.id): continue
 				feature=id
 				if id=="farm_box": type="林"
 				if id=="farm_box": bias=5
@@ -63,27 +78,36 @@ func choose_sites(focus,tm,s):
 				type="院"
 				feature="eave"
 				p.y+=3.05 if id in A.SHEDS else 4.45
+				if tm.is_creature_obstacle_world(p,.32,item.id): continue
 				bias=2
 			elif item.get("kind") in TREES:
 				if int(item.get("stage",4))<3: continue
 				type="果" if item.kind=="fruit_tree" or item.get("subtype","")=="fruit" else "林"
 				feature="fruit" if type=="果" and item.get("fruit_count",3)>0 else "tree"
 				p+=Vector3(.57,4.22,.71)
+				if tm.is_creature_obstacle_world(p,.35,item.id): continue
 				if type=="果": sites.append(["林",p,item.id,id,0,feature])
 			elif item.get("kind")=="crop" and id=="start_wheat" and item.get("meta",{}).get("stage",0)>=3:
 				type="院"
 				feature="grain"
 				bias=2
-				p.z+=.76
+				var crop_off: Vector3 = _pick_clear_offset(tm,p,[Vector3(0.,0.,.76),Vector3(0.,0.,-.76),Vector3(.76,0.,0.),Vector3(-.76,0.,0.),Vector3.ZERO],item.id)
+				if not crop_off.is_finite(): continue
+				p=crop_off
 			elif item.get("kind") in ["bush","shrub","flower"]:
 				type="果"
 				feature="bush"
-				p.z+=.66
+				var bush_off: Vector3 = _pick_clear_offset(tm,p,[Vector3(0.,0.,.66),Vector3(0.,0.,-.66),Vector3(.66,0.,0.),Vector3(-.66,0.,0.),Vector3.ZERO],item.id)
+				if not bush_off.is_finite(): continue
+				p=bush_off
 			elif item.get("kind")=="fence":
 				type="院"
 				feature="fence"
 				p.y+=1.15
+				if tm.is_creature_obstacle_world(p,.32,item.id): continue
 			elif tm.get_walkable_land(c.x,c.y) and (x*7+z*3)%4==0:
+				if tm.get_ground(c.x,c.y)==TM.Ground.AIRPORT_DOCK or not item.is_empty(): continue
+				if tm.is_creature_obstacle_world(p,.45): continue
 				type="院"
 			if type=="" or hero.distance_to(p)<(1.8 if k.player_actor.is_seated_or_seating() else 3.6): continue
 			sites.append([type,p,item.get("id",""),id,bias,feature])
@@ -226,7 +250,7 @@ func tick(dt,root,cat):
 		var base=pos_of(v)
 		var c=TM.world_to_cell(base.x,base.z)
 		var water=v.place in ["海","湖","岸"]
-		if (v.pid!="" and (not tm.placements.has(v.pid) or tm.get_any_placement_at(c.x,c.y).get("id")!=v.pid)) or water!=tm.is_water_cell(c.x,c.y) or (v.pid=="" and not water and not tm.get_walkable_land(c.x,c.y)):
+		if (v.pid!="" and (not tm.placements.has(v.pid) or tm.get_any_placement_at(c.x,c.y).get("id")!=v.pid)) or water!=tm.is_water_cell(c.x,c.y) or (water and tm.is_water_obstacle_cell(c.x,c.y)) or (v.pid=="" and not water and (not tm.get_walkable_land(c.x,c.y) or tm.is_creature_obstacle_world(base,.35))):
 			v.length=minf(v.length,v.age+1.4)
 		if v.age>=v.length:
 			s.visits.erase(uid)
@@ -315,7 +339,9 @@ func tick(dt,root,cat):
 					mode="飞行"
 					blend=smoothstep(0.,.28,1.-descent)
 			if descent>0. and tm.get_walkable_land(c.x,c.y+1):
-				offset=(tm.cell_center_world(c.x,c.y+1)-base)*descent
+				var land_pt: Vector3 = tm.cell_center_world(c.x,c.y+1)
+				if not tm.is_creature_obstacle_world(land_pt,.38):
+					offset=(land_pt-base)*descent
 		if fly>0 or v.flush>0:
 			mode="飞行"
 			blend=smoothstep(0.,.23,fly)
@@ -353,7 +379,25 @@ func tick(dt,root,cat):
 		var airborne=mode in Motion.AIR or (v.ate and mode=="叼走谷粒" and (not v.has("target") or t-v.get("carry",0.)<1.))
 		var rest_yaw=sin(t*.7)*.66+(-.68 if int(uid)%2 else .68)
 		if initial and fly>0.: rest_yaw=atan2(-11.,4. if t<3. else -4.)
-		Motion.place(n,base+offset,airborne,rest_yaw,dt,initial)
+		var feat_s: String = String(v.get("feature",""))
+		var host_pid: String = String(v.get("pid",""))
+		var final_pos: Vector3 = base + offset
+		var fc_w: Vector2i = TM.world_to_cell(final_pos.x, final_pos.z)
+		if airborne:
+			# Keep ignoring host perch structure while launching/landing close to it so birds never snap sideways at touchdown;
+			# always avoid every non-host building, dock boat, seaplane, furniture piece & voxel wall.
+			var keep_host_ignore: bool = not host_pid.is_empty() and (offset.length() < 1.55 or (fly > 0. and fly < .28))
+			var air_ignore: String = host_pid if keep_host_ignore else ""
+			final_pos = tm.resolve_creature_world_pos(final_pos, .42, true, false, air_ignore)
+		elif water:
+			if tm.is_water_obstacle_world(final_pos.x, final_pos.z, .44) or not tm.in_bounds(fc_w.x, fc_w.y) or not tm.is_water_cell(fc_w.x, fc_w.y):
+				final_pos = tm.resolve_creature_world_pos(final_pos, .44, false, true, "")
+				var fc_w2: Vector2i = TM.world_to_cell(final_pos.x, final_pos.z)
+				if tm.is_water_obstacle_world(final_pos.x, final_pos.z, .40) or not tm.in_bounds(fc_w2.x, fc_w2.y) or not tm.is_water_cell(fc_w2.x, fc_w2.y):
+					final_pos = base
+		elif feat_s in ["ground", "grain", "bush"]:
+			final_pos = tm.resolve_creature_world_pos(final_pos, .38, false, false, host_pid)
+		Motion.place(n,final_pos,airborne,rest_yaw,dt,initial)
 		S.pose(n,t,mode,0.,blend)
 		if mode=="叼走谷粒" and v.ate:
 			n.get_node("Catch").visible=true
@@ -363,7 +407,7 @@ func tick(dt,root,cat):
 		var grouping=mode in PAIRS and space>0
 		v.extra=int(grouping or v.kind in ["spotted","azure","wild","swan","pelican","light"] or v.item=="farm_box")
 		space-=int(grouping)
-		companions(n,cat,t,mode if grouping else "",blend,v.item=="farm_box",dt)
+		companions(n,cat,t,mode if grouping else "",blend,v.item=="farm_box",dt,tm,water,host_pid)
 		if not k.is_desktop_pet_active() and mode=="洗浴" and int(t*4)!=int((t-dt)*4): k.world_props.spawn_action_puff(n.position,"water")
 	for uid in nodes.keys():
 		if not s.visits.has(uid):
@@ -385,9 +429,10 @@ func tick(dt,root,cat):
 # Local formation in the lead bird's coordinates. Reuse the same companions
 # when an action repeats, and clear their visibility on takeoff or interruption.
 const PAIRS=["幼鸭列队","交颈","集体捕鱼","并排晒背","结伴飞越","喂雏","离巢","枝头对鸣"]
-static func companions(n,cat,t,mode,blend,nest=false,dt=0.):
+static func companions(n,cat,t,mode,blend,nest=false,dt=0.,tm=null,water=false,ignore_pid=""):
 	var total=(3 if mode=="幼鸭列队" else 1) if mode in PAIRS else 0
 	if total==0 and not n.has_node("Friend0"): return
+	var in_air: bool = mode in Motion.AIR
 	for i in 3:
 		var friend=n.get_node_or_null("Friend"+str(i))
 		if i>=total:
@@ -397,7 +442,7 @@ static func companions(n,cat,t,mode,blend,nest=false,dt=0.):
 			friend=S.new().bird(cat,n.get_meta("species"),total>1)
 			friend.name="Friend"+str(i)
 			n.add_child(friend)
-		var tracking=dt>0. and mode in Motion.AIR
+		var tracking=dt>0. and in_air
 		var previous=friend.global_position if tracking and friend.visible else Vector3.INF
 		friend.visible=blend>.01
 		var size=.43 if total>1 or nest else 1.
@@ -424,6 +469,30 @@ static func companions(n,cat,t,mode,blend,nest=false,dt=0.):
 				friend.position=Vector3(1.57,.33,-.63)
 			"集体捕鱼":
 				friend.position=Vector3(.82,0,-.63)
+		if tm!=null and friend.visible and n.is_inside_tree():
+			var gp: Vector3 = n.to_global(friend.position)
+			if in_air:
+				var safe_gp: Vector3 = tm.resolve_creature_world_pos(gp, .36, true, false, ignore_pid)
+				if not safe_gp.is_equal_approx(gp):
+					friend.position = n.to_local(safe_gp)
+			elif water:
+				var fc_c: Vector2i = TM.world_to_cell(gp.x, gp.z)
+				if tm.is_water_obstacle_world(gp.x, gp.z, .36) or not tm.in_bounds(fc_c.x, fc_c.y) or not tm.is_water_cell(fc_c.x, fc_c.y):
+					if mode == "幼鸭列队":
+						# Keep ducklings trailing behind mother duck (never flip ahead!); compact trail or hide if blocked
+						var compact: Vector3 = Vector3(friend.position.x * .5, friend.position.y, friend.position.z * .62)
+						var cgp: Vector3 = n.to_global(compact)
+						var c_c: Vector2i = TM.world_to_cell(cgp.x, cgp.z)
+						if tm.in_bounds(c_c.x, c_c.y) and tm.is_water_cell(c_c.x, c_c.y) and not tm.is_water_obstacle_world(cgp.x, cgp.z, .34):
+							friend.position = compact
+						else:
+							friend.visible = false
+					else:
+						friend.visible = false
+			else:
+				var fc_l: Vector2i = TM.world_to_cell(gp.x, gp.z)
+				if not tm.in_bounds(fc_l.x, fc_l.y) or tm.is_water_cell(fc_l.x, fc_l.y) or tm.is_creature_obstacle_world(gp, .34, ignore_pid):
+					friend.visible = false
 		if previous.is_finite():
 			var delta=friend.global_position-previous
 			if delta.x*delta.x+delta.z*delta.z>1e-10:

@@ -10484,6 +10484,8 @@ func _scan_fauna_anchors(scan: AnchorScan, radius: int, include_fish_lanes: bool
 			var g := tile_map.get_ground(cx, cz)
 			var lv := tile_map.get_height(cx, cz)
 			if g == IsleTileMapScript.Ground.SEA:
+				if tile_map.is_water_obstacle_cell(cx, cz):
+					continue
 				var near_shore := false
 				for ds: Vector2i in _DIRS_8:
 					var sx: int = cx + ds.x
@@ -10498,13 +10500,15 @@ func _scan_fauna_anchors(scan: AnchorScan, radius: int, include_fish_lanes: bool
 					else:
 						coast.append(shore_pt)
 			elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
+				if tile_map.is_water_obstacle_cell(cx, cz):
+					continue
 				var here := tile_map.cell_center_world(cx, cz)
 				water.append(here)
 				if include_fish_lanes and g != IsleTileMapScript.Ground.WATERFALL:
 					for d_step: Vector2i in _DIRS_LANE:
 						var nx: int = cx + d_step.x
 						var nz: int = cz + d_step.y
-						if nx <= max_x and nz <= max_z:
+						if nx <= max_x and nz <= max_z and not tile_map.is_water_obstacle_cell(nx, nz):
 							var ng := tile_map.get_ground(nx, nz)
 							if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
 								if tile_map.get_height(nx, nz) == lv:
@@ -10517,13 +10521,15 @@ func _scan_fauna_anchors(scan: AnchorScan, radius: int, include_fish_lanes: bool
 						var f_other := tile_map.cell_center_world(fx, fz)
 						falls.append((here + f_other) * 0.5)
 			elif g == IsleTileMapScript.Ground.GRASS:
+				if not tile_map.get_walkable_land(cx, cz) or not tile_map.get_any_placement_at(cx, cz).is_empty():
+					continue
 				var h_cell := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
 				if bank.size() < 48 and (h_cell % 3 == 0) and lv <= 1:
 					var near_w := false
 					for d4b: Vector2i in _DIRS_4:
 						var bx_w: int = cx + d4b.x
 						var bz_w: int = cz + d4b.y
-						if not tile_map.in_bounds(bx_w, bz_w):
+						if not tile_map.in_bounds(bx_w, bz_w) or tile_map.is_water_obstacle_cell(bx_w, bz_w):
 							continue
 						var bg := tile_map.get_ground(bx_w, bz_w)
 						if bg == IsleTileMapScript.Ground.RIVER or bg == IsleTileMapScript.Ground.POND or (is_lake_map and bg == IsleTileMapScript.Ground.SEA):
@@ -10532,7 +10538,9 @@ func _scan_fauna_anchors(scan: AnchorScan, radius: int, include_fish_lanes: bool
 					if near_w:
 						bank.append(tile_map.cell_center_world(cx, cz))
 				elif blossoms.size() < 24 and (h_cell % 47 == 0) and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE:
-					blossoms.append(tile_map.cell_center_world(cx, cz) + Vector3(0.0, 0.35, 0.0))
+					var bl_pt := tile_map.cell_center_world(cx, cz) + Vector3(0.0, 0.35, 0.0)
+					if not tile_map.is_creature_obstacle_world(bl_pt, 0.45):
+						blossoms.append(bl_pt)
 
 		scan.rows += 1
 		if deadline > 0 and Time.get_ticks_usec() >= deadline:

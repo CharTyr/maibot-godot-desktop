@@ -539,7 +539,7 @@ func cancel_cast() -> void:
 static func _is_navigable_water(tile_map: IsleTileMapScript, cx: int, cz: int, req_h: int = -1) -> bool:
 	if tile_map == null or not tile_map.in_bounds(cx, cz):
 		return false
-	if tile_map.is_bridge_cell(cx, cz):
+	if tile_map.is_water_obstacle_cell(cx, cz):
 		return false
 	var g := tile_map.get_ground(cx, cz)
 	if g != IsleTileMapScript.Ground.SEA and g != IsleTileMapScript.Ground.POND and g != IsleTileMapScript.Ground.RIVER:
@@ -552,7 +552,7 @@ static func _is_navigable_water(tile_map: IsleTileMapScript, cx: int, cz: int, r
 static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) -> String:
 	if tile_map == null or not tile_map.in_bounds(cell.x, cell.y):
 		return ""
-	if tile_map.is_bridge_cell(cell.x, cell.y):
+	if tile_map.is_water_obstacle_cell(cell.x, cell.y):
 		return ""
 	var g := tile_map.get_ground(cell.x, cell.y)
 	if g == IsleTileMapScript.Ground.SEA:
@@ -1045,12 +1045,15 @@ func cast_rod_for(
 	if String(eq.get("tool_kind", "")) != "rod":
 		return {"ok": false, "reason": "need_rod"}
 	var wcell := target_water_cell
+	var use_exact_bobber := false
 	if exact_bobber_world.is_finite():
 		var ec := IsleTileMapScript.world_to_cell(exact_bobber_world.x, exact_bobber_world.z)
-		if not detect_water_habitat(tile_map, ec).is_empty():
+		if not detect_water_habitat(tile_map, ec).is_empty() and not tile_map.is_water_obstacle_world(exact_bobber_world.x, exact_bobber_world.z, 0.25):
 			wcell = ec
+			use_exact_bobber = true
 	if wcell.x < 0 or detect_water_habitat(tile_map, wcell).is_empty():
 		wcell = find_water_cell_ahead(player_cell, facing_dir, tile_map)
+		use_exact_bobber = false
 	if wcell.x < 0:
 		return {"ok": false, "reason": "no_water_ahead"}
 
@@ -1060,7 +1063,7 @@ func cast_rod_for(
 	cs["cast_habitat"] = detect_water_habitat(tile_map, wcell)
 	cs["cast_bobber_cell"] = wcell
 	var bpos: Vector3
-	if exact_bobber_world.is_finite():
+	if use_exact_bobber:
 		bpos = Vector3(exact_bobber_world.x, tile_map.world_surface_y(exact_bobber_world.x, exact_bobber_world.z) + 0.08, exact_bobber_world.z)
 	else:
 		bpos = tile_map.cell_center_world(wcell.x, wcell.y)
@@ -1145,6 +1148,15 @@ static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vect
 	var req_h := tile_map.get_height(cx, cz)
 	if not _is_navigable_water(tile_map, tx, tz, req_h):
 		return false
+	if tile_map.is_water_obstacle_world(p1.x, p1.z, 0.35):
+		return false
+	var seg_len := Vector2(p1.x - p0.x, p1.z - p0.z).length()
+	if seg_len > 0.5:
+		var steps := clampi(int(ceilf(seg_len)), 2, 16)
+		for si in range(1, steps):
+			var sp_u := p0.lerp(p1, float(si) / float(steps))
+			if tile_map.is_water_obstacle_world(sp_u.x, sp_u.z, 0.32):
+				return false
 	if cx == tx and cz == tz:
 		return true
 	var dx := gx1 - gx0
@@ -1352,8 +1364,16 @@ func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScri
 			keep_fs.append(fs)
 		fleeing_shadows = keep_fs
 
+	var blocked_uids: Array[String] = []
 	for uid in active_shadows.keys():
 		var sh := active_shadows[uid] as Dictionary
+		if tile_map != null:
+			var sp_chk: Vector3 = sh.get("world_pos", Vector3.ZERO) as Vector3
+			var sc_chk := IsleTileMapScript.world_to_cell(sp_chk.x, sp_chk.z)
+			if not _is_navigable_water(tile_map, sc_chk.x, sc_chk.y) or tile_map.is_water_obstacle_world(sp_chk.x, sp_chk.z, 0.25):
+				if not _is_shadow_hooked_by_any(String(uid)):
+					blocked_uids.append(String(uid))
+					continue
 		var ai := String(sh.get("ai_state", "idle"))
 		var cur_f := float(sh.get("facing", 0.0))
 		var tgt_f := float(sh.get("target_facing", cur_f))
@@ -1429,6 +1449,8 @@ func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScri
 				sh["turn_timer"] = rng.randf_range(2.4, 4.6)
 			else:
 				sh["turn_timer"] = tt
+	for buid in blocked_uids:
+		active_shadows.erase(buid)
 
 
 static func decode_vec3(raw: Variant, fallback: Vector3 = Vector3.ZERO) -> Vector3:

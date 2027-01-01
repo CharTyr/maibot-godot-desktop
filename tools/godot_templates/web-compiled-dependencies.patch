@@ -1210,3 +1210,18 @@ index 496bf89..a5e27ac 100644
  	}
  #endif
  }
+diff --git a/drivers/gles3/storage/render_scene_buffers_gles3.cpp b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
+index 296206a..4a9cba1 100644
+--- a/drivers/gles3/storage/render_scene_buffers_gles3.cpp
++++ b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
+@@ -461,6 +461,10 @@ void RenderSceneBuffersGLES3::_clear_intermediate_buffers() {
+ }
+ 
+ void RenderSceneBuffersGLES3::check_backbuffer(bool p_need_color, bool p_need_depth) {
++	if ((!p_need_color && !p_need_depth) || (backbuffer3d.fbo != 0 && (!p_need_color || backbuffer3d.color != 0) && (!p_need_depth || backbuffer3d.depth != 0))) {
++		return;
++	}
++
+ 	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
+ 
+ 	// Setup our back buffer

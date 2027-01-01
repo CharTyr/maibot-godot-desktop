@@ -2787,14 +2787,14 @@ func _draw_offscreen_hero_indicator() -> void:
 	var left_out: Vector2 = arr_g["left_out"] as Vector2
 	var right_out: Vector2 = arr_g["right_out"] as Vector2
 	var sh_off := Vector2(0.0, 1.0)
-	draw_colored_polygon(PackedVector2Array([tip_out + sh_off, left_out + sh_off, right_out + sh_off]), shadow_c)
-	draw_colored_polygon(PackedVector2Array([tip_out, left_out, right_out]), rim_c)
+	draw_primitive(PackedVector2Array([tip_out + sh_off, left_out + sh_off, right_out + sh_off]), PackedColorArray([shadow_c, shadow_c, shadow_c]), PackedVector2Array())
+	draw_primitive(PackedVector2Array([tip_out, left_out, right_out]), PackedColorArray([rim_c, rim_c, rim_c]), PackedVector2Array())
 
 	var arr_fill_base := Color("#FA9B70") if _offscreen_hovered else Color("#F08A5D")
 	var arr_fill := Color(arr_fill_base.r, arr_fill_base.g, arr_fill_base.b, alpha)
 	var tip_in: Vector2 = arr_g["tip_in"] as Vector2
 	var left_in: Vector2 = arr_g["left_in"] as Vector2
 	var right_in: Vector2 = arr_g["right_in"] as Vector2
-	draw_colored_polygon(PackedVector2Array([tip_in, left_in, right_in]), arr_fill)
+	draw_primitive(PackedVector2Array([tip_in, left_in, right_in]), PackedColorArray([arr_fill, arr_fill, arr_fill]), PackedVector2Array())
 
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

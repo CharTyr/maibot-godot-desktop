@@ -151,6 +151,10 @@ func finish_animation_immediately() -> void:
 	queue_redraw()
 
 
+func is_active_for_render_budget() -> bool:
+	return is_open or _pop_animating
+
+
 func get_popup_bounds() -> Rect2:
 	return _panel_rect
 

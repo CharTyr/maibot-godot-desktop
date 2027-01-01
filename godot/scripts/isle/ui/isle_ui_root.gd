@@ -3511,7 +3511,7 @@ func _needs_continuous_ui_viewport() -> bool:
 		return true
 	if is_title_screen_open() or is_onboarding_checkin_open() or is_any_modal_open() or is_modal_open("terraforming_bar"):
 		return true
-	if (dialogue != null and dialogue.visible) or (context_menu != null and context_menu.visible):
+	if (dialogue != null and dialogue.visible) or (context_menu != null and context_menu.is_active_for_render_budget()):
 		return true
 	if (desktop_confirm_overlay != null and desktop_confirm_overlay.visible) or (pentatonic_bar != null and pentatonic_bar.visible):
 		return true

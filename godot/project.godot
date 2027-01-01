@@ -68,6 +68,7 @@ pointing/emulate_mouse_from_touch=true
 renderer/rendering_method="forward_plus"
 renderer/rendering_method.mobile="gl_compatibility"
 renderer/rendering_method.web="gl_compatibility"
+driver/depth_prepass/enable.web=false
 gl_compatibility/item_buffer_size=4096
 limits/global_shader_variables/buffer_size=256
 textures/canvas_textures/default_texture_filter=0

@@ -117,6 +117,77 @@ GODOT_BIN="$(resolve_godot)"
 BLENDER_BIN="$(resolve_blender)"
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mai_valley_build.XXXXXX")"
 LAST_LOG=""
+AUDIO_SNAPSHOT_FILE="$WORK_TMP/audio_settings_sha256.manifest"
+HOST_HOME="${HOME:-}"
+
+sha256_file() {
+  local target="$1"
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print $1}'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print $1}'
+  else
+    "$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$target"
+  fi
+}
+
+snapshot_host_audio_settings() {
+  : > "$AUDIO_SNAPSHOT_FILE"
+  local roots=()
+  if [ -n "$HOST_HOME" ]; then
+    roots+=("$HOST_HOME/Library/Application Support/Godot/app_userdata")
+    roots+=("$HOST_HOME/.local/share/godot/app_userdata")
+  fi
+  if [ -n "${XDG_DATA_HOME:-}" ]; then
+    roots+=("$XDG_DATA_HOME/godot/app_userdata")
+  fi
+  local root_p found_p digest seen_paths=""
+  for root_p in "${roots[@]+"${roots[@]}"}"; do
+    [ -d "$root_p" ] || continue
+    while IFS= read -r found_p; do
+      [ -f "$found_p" ] || continue
+      case "$seen_paths" in
+        *"|$found_p|"*) continue ;;
+      esac
+      seen_paths="${seen_paths}|${found_p}|"
+      digest="$(sha256_file "$found_p")"
+      printf '%s\t%s\n' "$digest" "$found_p" >> "$AUDIO_SNAPSHOT_FILE"
+    done < <(find "$root_p" -maxdepth 3 -name "audio_settings.json" -type f 2>/dev/null || true)
+  done
+}
+
+verify_host_audio_settings() {
+  [ -f "$AUDIO_SNAPSHOT_FILE" ] || return 0
+  local expected_sha target_p actual_sha failed=0
+  while IFS=$'\t' read -r expected_sha target_p; do
+    [ -n "$target_p" ] || continue
+    if [ ! -f "$target_p" ]; then
+      echo "ERROR: Host audio_settings.json disappeared during build: $target_p" >&2
+      failed=1
+      continue
+    fi
+    actual_sha="$(sha256_file "$target_p")"
+    if [ "$actual_sha" != "$expected_sha" ]; then
+      echo "ERROR: Host audio_settings.json mutated during build: $target_p ($expected_sha -> $actual_sha)" >&2
+      failed=1
+    fi
+  done < "$AUDIO_SNAPSHOT_FILE"
+  return "$failed"
+}
+
+assert_clean_godot_log() {
+  local log_file="$1"
+  local label="$2"
+  [ -f "$log_file" ] || return 0
+  if grep -qE 'SCRIPT ERROR:|PARSE ERROR:' "$log_file"; then
+    echo "ERROR: Anti-false-green failure in '${label}': log contains SCRIPT ERROR:/PARSE ERROR:" >&2
+    grep -nE 'SCRIPT ERROR:|PARSE ERROR:' "$log_file" | head -n 10 >&2 || true
+    return 1
+  fi
+  return 0
+}
+
+snapshot_host_audio_settings
 
 on_error() {
   local rc=$?
@@ -127,6 +198,7 @@ on_error() {
   exit "$rc"
 }
 cleanup() {
+  verify_host_audio_settings || true
   rm -rf "$WORK_TMP"
 }
 trap on_error ERR
@@ -218,13 +290,34 @@ LAST_LOG="$WORK_TMP/godot_import.log"
 run_isolated "godot_import" 60 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" --import > "$LAST_LOG" 2>&1 || true
 LAST_LOG=""
 if [ -f "$ROOT_DIR/godot/tools/audit_r21_meshes.gd" ]; then
-  run_isolated "audit_r21_meshes" 45 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" --script res://tools/audit_r21_meshes.gd
+  LAST_LOG="$WORK_TMP/audit_r21_meshes.log"
+  run_isolated "audit_r21_meshes" 45 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" --script res://tools/audit_r21_meshes.gd > "$LAST_LOG" 2>&1
+  assert_clean_godot_log "$LAST_LOG" "audit_r21_meshes"
+  cat "$LAST_LOG"
+  LAST_LOG=""
 fi
 
 echo "=== [6/7] Running 7-Gate Mechanical Contract Linter & Pure-Python Tool Unit Tests ==="
 GODOT_BIN="$GODOT_BIN" "$PYTHON_BIN" "$ROOT_DIR/tools/lint_valley_contracts.py" --with-godot
-"$PYTHON_BIN" -m unittest discover -s "$ROOT_DIR/tools" -p "test_ws_relay_and_sdk.py"
-"$PYTHON_BIN" -m unittest discover -s "$ROOT_DIR/tools" -p "test_resident_context_and_wait.py"
+for py_test in \
+  test_ws_relay_and_sdk.py \
+  test_resident_context_and_wait.py \
+  test_web_pages_chunk_cache.py \
+  test_benchmark_web.py \
+  test_build_macos_app.py \
+  test_build_desktop_release.py \
+  test_verify_runner.py \
+  test_verify_qa_visual.py; do
+  if [ -f "$ROOT_DIR/tools/$py_test" ]; then
+    "$PYTHON_BIN" -m unittest discover -s "$ROOT_DIR/tools" -p "$py_test"
+  fi
+done
+"$PYTHON_BIN" "$ROOT_DIR/tools/pack_footsteps_zstd.py" --verify
+if command -v node >/dev/null 2>&1; then
+  node "$ROOT_DIR/tools/web_shell_check.cjs"
+else
+  echo "  [SKIP] node not available; skipping web_shell_check.cjs"
+fi
 
 echo "=== [7/7] Running Mai Valley Isle Headless Verification Suite & Agent Bundle ==="
 CORE_ISLE_CHECKS=(
@@ -251,7 +344,6 @@ CORE_ISLE_CHECKS=(
   isle_home_visit_commerce_bulletin_check
   isle_m7_genetics_farm_check
   isle_m7_gyroids_cafe_check
-  isle_m8_soak_events_check
   isle_m9_heritage_polish_check
   isle_household_check
   isle_multi_resident_phase1_check
@@ -309,10 +401,17 @@ EXTRA_ISLE_CHECKS=(
   isle_boundary_streaming_check
   isle_ecology_check
   isle_tree_grounding_check
+  isle_pasture_check
+  isle_diy_turntable_check
+  # Note: isle_pasture_live_check and isle_pasture_ecology_check require
+  # --volatile-world + graphical rendering (texture_2d_get returns null headless;
+  # isle_pasture_live_check also fails 17 assertions headless).
+  # isle_android_ground_check requires graphical --rendering-method mobile.
 )
 EXTENDED_ISLE_CHECKS=(
-  # Startup, perf & rendering gates
+  # Startup, perf, soak & rendering gates
   isle_boot_warmup_check
+  isle_m8_soak_events_check
   isle_staged_startup_check
   isle_terrain_pregen_check
   isle_flora_and_save_cache_check
@@ -345,6 +444,7 @@ EXTENDED_ISLE_CHECKS=(
 )
 SWARM_ISLE_CHECKS=(
   isle_swarm_property_invariants_check
+  isle_swarm_stateful_models_check
   isle_craft_six_pillars_check
   isle_swarm_10k_chaos_bots_check
   isle_swarm_1000_rat_matches_check
@@ -387,6 +487,7 @@ run_isle_check() {
   LAST_LOG="$log_file"
   echo "  -> $script_name"
   run_isolated "$script_name" "$secs" "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${script_name}.gd" -- --no-resident-gateway > "$log_file" 2>&1
+  assert_clean_godot_log "$log_file" "$script_name"
   LAST_LOG=""
   echo "  [PASS] $script_name"
 }
@@ -434,6 +535,9 @@ run_isle_batch() {
           local rc=0
           wait "$pid" || rc=$?
           reaped=1
+          if [ "$rc" -eq 0 ] && ! assert_clean_godot_log "$lg" "$nm"; then
+            rc=1
+          fi
           if [ "$rc" -ne 0 ]; then
             echo "  [FAIL] $nm (rc=$rc)" >&2
             if [ "$failed_rc" -eq 0 ]; then
@@ -480,6 +584,9 @@ run_isle_batch() {
       local t_secs
       t_secs="$(check_timeout_secs "$t")"
       run_isolated "$t" "$t_secs" "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s "tools/${t}.gd" -- --no-resident-gateway > "$slg" 2>&1 || src=$?
+      if [ "$src" -eq 0 ] && ! assert_clean_godot_log "$slg" "$t"; then
+        src=1
+      fi
       if [ "$src" -ne 0 ]; then
         echo "  [FAIL] $t (rc=$src)" >&2
         failed_name="$t"
@@ -520,20 +627,21 @@ run_isle_batch() {
 }
 
 run_isle_batch "core" "${CORE_ISLE_CHECKS[@]}"
-run_isolated "umbrella_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/umbrella_check.gd -- --no-resident-gateway
-run_isolated "desktop_pet_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/desktop_pet_check.gd -- --no-resident-gateway
+run_isle_check "umbrella_check"
+run_isle_check "desktop_pet_check"
 
 if [ "$FULL_SUITE" -eq 1 ]; then
   run_isle_batch "extra" "${EXTRA_ISLE_CHECKS[@]}"
   run_isle_batch "extended" "${EXTENDED_ISLE_CHECKS[@]}"
   run_isle_batch "swarm" "${SWARM_ISLE_CHECKS[@]}"
-  run_isolated "isle_full_day_check" 120 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/isle_full_day_check.gd -- --no-resident-gateway
-  run_isolated "character_maker_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/character_maker_check.gd -- --no-resident-gateway
-  run_isolated "midi_sequencer_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/midi_sequencer_check.gd -- --no-resident-gateway
+  run_isle_check "isle_full_day_check"
+  run_isle_check "character_maker_check"
+  run_isle_check "midi_sequencer_check"
   run_isolated "verify_isle_agent" 180 "$PYTHON_BIN" "$ROOT_DIR/tools/verify_isle_agent.py"
   run_isolated "verify_isle_m4_sdk" 180 "$PYTHON_BIN" "$ROOT_DIR/tools/verify_isle_m4_sdk.py"
   run_isolated "verify_agent_overhaul_e2e" 180 "$PYTHON_BIN" "$ROOT_DIR/tools/verify_agent_overhaul_e2e.py"
 fi
 
+verify_host_audio_settings
 "$PYTHON_BIN" "$ROOT_DIR/tools/build_resident_agent.py"
 echo "=== [DONE] Mai Valley Build, Contract Gate & Isle Verification Pipeline Passed! ==="

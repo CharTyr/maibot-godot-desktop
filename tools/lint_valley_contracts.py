@@ -67,6 +67,182 @@ _M1_PNG_MEM_CACHE: Dict[str, Tuple[int, int, int]] = {}
 
 
 # =============================================================================
+# Per-Run File / Comment-Strip Cache & Pre-Compiled Hot Regexes
+# =============================================================================
+class _ScanCache:
+    """Shared per-run cache so every file is read, stripped, and parsed at most once."""
+
+    def __init__(self, valley_root: Path) -> None:
+        self.valley_root = valley_root
+        self.godot_dir = valley_root / "godot"
+        self._texts: Dict[Path, str] = {}
+        self._lines: Dict[Path, List[str]] = {}
+        self._stripped_lines: Dict[Path, List[str]] = {}
+        self._stripped_texts: Dict[Path, str] = {}
+        self._c_stripped: Dict[Path, str] = {}
+        self._jsons: Dict[Path, Any] = {}
+        self._funcs_by_line: Dict[Path, Dict[int, str]] = {}
+        self._lists: Dict[str, List[Path]] = {}
+
+    def text(self, path: Path) -> str:
+        t = self._texts.get(path)
+        if t is None:
+            t = path.read_text(encoding="utf-8")
+            self._texts[path] = t
+        return t
+
+    def lines(self, path: Path) -> List[str]:
+        ls = self._lines.get(path)
+        if ls is None:
+            ls = self.text(path).splitlines()
+            self._lines[path] = ls
+        return ls
+
+    def stripped_lines(self, path: Path) -> List[str]:
+        sl = self._stripped_lines.get(path)
+        if sl is None:
+            sl = [strip_gdscript_comment(ln) for ln in self.lines(path)]
+            self._stripped_lines[path] = sl
+        return sl
+
+    def stripped_text(self, path: Path) -> str:
+        st = self._stripped_texts.get(path)
+        if st is None:
+            st = "\n".join(self.stripped_lines(path))
+            self._stripped_texts[path] = st
+        return st
+
+    def c_stripped(self, path: Path) -> str:
+        cs = self._c_stripped.get(path)
+        if cs is None:
+            cs = strip_c_comments(self.text(path))
+            self._c_stripped[path] = cs
+        return cs
+
+    def json_doc(self, path: Path) -> Any:
+        if path not in self._jsons:
+            self._jsons[path] = json.loads(self.text(path))
+        return self._jsons[path]
+
+    def enclosing_funcs(self, path: Path) -> Dict[int, str]:
+        fm = self._funcs_by_line.get(path)
+        if fm is None:
+            fm = _map_gdscript_enclosing_funcs(self.stripped_lines(path), already_stripped=True)
+            self._funcs_by_line[path] = fm
+        return fm
+
+    def gd_scripts(self, rel_sub: str = "scripts") -> List[Path]:
+        key = f"gd:{rel_sub}"
+        res = self._lists.get(key)
+        if res is None:
+            base = self.godot_dir / rel_sub
+            res = sorted(base.rglob("*.gd")) if base.is_dir() else []
+            self._lists[key] = res
+        return res
+
+    def shader_files(self) -> List[Path]:
+        key = "shaders"
+        res = self._lists.get(key)
+        if res is None:
+            sdir = self.godot_dir / "shaders"
+            res = (
+                sorted(list(sdir.glob("*.gdshader")) + list(sdir.glob("*.gdshaderinc")))
+                if sdir.is_dir()
+                else []
+            )
+            self._lists[key] = res
+        return res
+
+    def isle_data_jsons(self) -> List[Path]:
+        key = "isle_data_jsons"
+        res = self._lists.get(key)
+        if res is None:
+            ddir = self.godot_dir / "assets/isle_data"
+            res = sorted(ddir.glob("*.json")) if ddir.is_dir() else []
+            self._lists[key] = res
+        return res
+
+
+_BALANCED_CALL_RE_CACHE: Dict[Tuple[str, ...], re.Pattern[str]] = {}
+_C_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_C_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_FUNC_DEF_RE = re.compile(r"^(?:static\s+)?func\s+([A-Za-z0-9_]+)")
+_ANY_FUNC_DEF_LINE_RE = re.compile(r"^\s*(?:static\s+)?func\s+")
+_M1_HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+_M1_ZERO_VEC3_RE = re.compile(r"vec3\s*\(\s*0(?:\.0*)?(?:\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)?\s*\)")
+_M1_ZERO_VEC4_OPAQUE_RE = re.compile(
+    r"vec4\s*\(\s*(?:vec3\s*\(\s*0(?:\.0*)?(?:\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)?\s*\)|0(?:\.0*)?\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)\s*,\s*([0-9.]+)\s*\)"
+)
+_M1_FLOOR_VEC3_RE = re.compile(
+    r"max\s*\([^;]*?vec3\s*\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\)"
+)
+_M1_SH_OUT_ASSIGN_RE = re.compile(r"^(?:ALBEDO|COLOR(?:\.rgb)?)\s*=")
+_M1_SH_PURE_BLACK_RE = re.compile(
+    r"^(?:ALBEDO|COLOR\.rgb)\s*=\s*vec3\s*\(\s*0(?:\.0*)?(?:\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)?\s*\)\s*;"
+)
+_M1_COLOR_BLACK_RE = re.compile(r"\bColor\.BLACK\b")
+_M1_HEX_BLACK_LIT_RE = re.compile(r"""["'](?:#?000000([0-9a-fA-F]{2})?|#000([0-9a-fA-F])?)["']""")
+_M1_COLOR_CTOR_RE = re.compile(r"\b(Color8?)\s*\(([^()]*)\)")
+_M1_HSV_HSL_RE = re.compile(r"\bColor\.(from_hsv|from_ok_hsl)\s*\(([^()]*)\)")
+_M2_INSTANCE_UNIFORM_RE = re.compile(r"\binstance\s+uniform\b")
+_M5_ITEM_ID_FIND_RE = re.compile(
+    r"(?:\b(?:iid|item_id|piid|ciid|fiid|_vignette_item_id)\b(?:\.to_lower\(\))?\.(?:find|findn|contains|containsn)\("
+    r"|[\"'][^\"']+[\"']\s+in\s+(?:iid|item_id|piid|ciid|fiid|_vignette_item_id)\b)"
+)
+_M5_NINTENDO_BAN_RE = re.compile(
+    r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider|jack(?![-_]o[-'_]{1,2}lantern)|franklin|jingle(?![ _]bells)|zipper|pave)(?![a-z0-9])",
+    re.I,
+)
+_M5_NINTENDO_BAN_SUBSTRS: Tuple[str, ...] = (
+    "mabel", "sable", "labelle", "saharah", "flick", "gulliver", "celeste", "pascal",
+    "able_sisters", "kicks", "leif", "redd", "brewster", "blathers", "isabelle",
+    "timmy", "tommy", "orville", "wilbur", "tom_nook", "kk_slider", "jack", "franklin",
+    "jingle", "zipper", "pave",
+)
+_CALL_TOKEN_RE = re.compile(r'["\'#()]')
+_M6_RAW_NATIVE_CTRL_RE = re.compile(
+    r"\b(?:ItemList|PopupMenu|OptionButton|ColorPickerButton|AcceptDialog|ConfirmationDialog|TabContainer|Tree)\.new\s*\(|\.set_item_tooltip\s*\("
+)
+_M6_BANNED_RX = re.compile(
+    r"(\b(?:19770|19780|127\.0\.0\.1|localhost|Lloid|Nook|JSON-RPC|TODO|FIXME|inst_uid|mvpm(?:_v\d+)?)\b|#000000\b|#000\b|\bsha256:|\b(?:1\.0x|1\.4x|1\.9x)\b)",
+    re.I,
+)
+_M6_RETIRED_DURABILITY_RE = re.compile(r"耐久(?:\s|[:：])")
+_M6_INTERNAL_USER_PATH_RE = re.compile(
+    r"(?:\bconst\s+[A-Z0-9_]*(?:PATH|DIR)\b|\btmp_path\s*:?=|\b(?:FileAccess|DirAccess)\.|ProjectSettings\.globalize_path\s*\()"
+)
+_M6_RAW_OS_TOOLTIP_RE = re.compile(r"""(?:\b|\.)tooltip_text\s*=\s*(?!""|'')(\S)""")
+_M6_EASE_IN_RE = re.compile(r"\bTween\.EASE_IN\b")
+_M6_STYLEBOX_FLAT_RE = re.compile(r"\bStyleBoxFlat\.new\s*\(")
+_M6_DECL_SKIP_RE = re.compile(r"^\s*(class_name|extends|signal)\b")
+_M6_IDENT_OK_RE = re.compile(r"^[a-z0-9_:/.-]+$")
+_M6_HEX_OK_RE = re.compile(r"^#[0-9a-fA-F]{6,8}$")
+_M6_PROP_ASSIGN_RE = re.compile(
+    r"(?:\.(text|tooltip_text|display_label|placeholder_text)|\b(display_label|tooltip_text))\s*(?<![=!<>])\+?=(?!=)\s*(.+)$"
+)
+_M6_STR_STRIP_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_M6_FONT_NUM_RE = re.compile(r"(?<![A-Za-z0-9_.\-])(\d+)(?![A-Za-z0-9_.])")
+_M6_ICON_LIT1_RE = re.compile(r'"([a-z0-9_]+)"')
+_M6_ICON_LIT2_RE = re.compile(r'"([a-z0-9_]*)"\s+if\s+.+\s+else\s+"([a-z0-9_]*)"')
+_M6_ICON_LIT3_RE = re.compile(r'\.get\s*\(\s*"[^"]*"\s*,\s*"([a-z0-9_]+)"\s*\)')
+_M8_RETIRED_LADDER_RE = re.compile(r'"(?:tool_ladder|diy_ladder)"')
+_M8_NATIVE_API_RE = re.compile(
+    r"\b(?:HTTPClient\.new\s*\(|connect_to_host\s*\(|TCPServer\b|StreamPeerTCP\b|UDPServer\b|WorkerThreadPool\.|OS\.execute\s*\(|OS\.shell_open\s*\()"
+)
+_M8_NATIVE_API_HINTS = (
+    "HTTPClient",
+    "connect_to_host",
+    "TCPServer",
+    "StreamPeerTCP",
+    "UDPServer",
+    "WorkerThreadPool",
+    "OS.execute",
+    "OS.shell_open",
+)
+_M8_WEB_GUARD_RE = re.compile(r"""OS\.has_feature\(\s*["']web["']\s*\)|ValleyDesktopCaps""")
+
+
+# =============================================================================
 # PNG RGBA8 Decoder (Pillow/NumPy fast path + zero-dep stdlib fallback)
 # =============================================================================
 class RgbaBuffer:
@@ -291,6 +467,10 @@ def count_opaque_pure_black_file(
 # =============================================================================
 def strip_gdscript_comment(line: str) -> str:
     """Remove trailing GDScript '#' comment while preserving '#' inside string literals."""
+    if "#" not in line:
+        return line
+    if '"' not in line and "'" not in line:
+        return line[: line.index("#")]
     in_str: Optional[str] = None
     esc = False
     for idx, ch in enumerate(line):
@@ -302,7 +482,7 @@ def strip_gdscript_comment(line: str) -> str:
             elif ch == in_str:
                 in_str = None
         else:
-            if ch in ('"', "'"):
+            if ch == '"' or ch == "'":
                 in_str = ch
             elif ch == "#":
                 return line[:idx]
@@ -310,8 +490,10 @@ def strip_gdscript_comment(line: str) -> str:
 
 
 def strip_c_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
-    text = re.sub(r"//[^\n]*", "", text)
+    if "/*" in text:
+        text = _C_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    if "//" in text:
+        text = _C_LINE_COMMENT_RE.sub("", text)
     return text
 
 
@@ -348,50 +530,81 @@ def parse_godot_ini(path: Path) -> Dict[str, Dict[str, str]]:
 
 def extract_balanced_calls(txt: str, func_names: Sequence[str]) -> List[Tuple[str, int, str]]:
     """Extract (func_name, line_no, raw_arg_str) with balanced parens and comment/string awareness."""
+    if "(" not in txt:
+        return []
+    key = tuple(func_names)
+    pattern = _BALANCED_CALL_RE_CACHE.get(key)
+    if pattern is None:
+        # Sort longest-first and build compact prefix-friendly regex
+        escaped = sorted((re.escape(f) for f in key), key=len, reverse=True)
+        pattern = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(escaped) + r")\s*\(")
+        _BALANCED_CALL_RE_CACHE[key] = pattern
     results: List[Tuple[str, int, str]] = []
-    pattern = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(f) for f in func_names) + r")\s*\(")
+    txt_len = len(txt)
+    prev_pos = 0
+    line_no = 1
+    tok_search = _CALL_TOKEN_RE.search
     for m in pattern.finditer(txt):
+        m_start = m.start()
+        m_end = m.end()
         # Skip function declarations (`func _show_toast(...)`)
-        line_start = txt.rfind("\n", 0, m.start()) + 1
-        prefix = txt[line_start : m.start()].strip()
+        line_start = txt.rfind("\n", 0, m_start) + 1
+        prefix = txt[line_start:m_start].strip()
         if prefix.endswith("func") or prefix.startswith("func ") or prefix.startswith("static func "):
             continue
-        # Ensure we weren't matched inside a comment or string on that line
-        code_prefix = strip_gdscript_comment(txt[line_start : m.end()])
-        if len(code_prefix) < (m.end() - line_start):
-            continue
+        # Ensure we weren't matched inside a comment on that line
+        line_prefix = txt[line_start:m_end]
+        if "#" in line_prefix:
+            code_prefix = strip_gdscript_comment(line_prefix)
+            if len(code_prefix) < len(line_prefix):
+                continue
         fname = m.group(1)
-        start = m.end()
+        start = m_end
         depth = 1
         i = start
-        in_str: Optional[str] = None
-        esc = False
-        while i < len(txt) and depth > 0:
-            ch = txt[i]
-            if in_str is not None:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == in_str:
-                    in_str = None
+        # Jump directly between quotes, '#', '(', and ')' via C-speed regex search
+        while depth > 0 and i < txt_len:
+            tm = tok_search(txt, i)
+            if tm is None:
+                i = txt_len
+                break
+            pos = tm.start()
+            ch = txt[pos]
+            if ch == "(":
+                depth += 1
+                i = pos + 1
+            elif ch == ")":
+                depth -= 1
+                i = pos + 1
+            elif ch == "#":
+                nl = txt.find("\n", pos)
+                if nl == -1:
+                    i = txt_len
+                    break
+                i = nl + 1
             else:
-                if ch in ('"', "'"):
-                    in_str = ch
-                elif ch == "#":
-                    nl = txt.find("\n", i)
-                    if nl == -1:
-                        i = len(txt)
+                # Skip string literal (respecting backslash escapes)
+                quote = ch
+                j = pos + 1
+                while j < txt_len:
+                    nxt = txt.find(quote, j)
+                    if nxt == -1:
+                        j = txt_len
                         break
-                    i = nl + 1
-                    continue
-                elif ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-            i += 1
+                    bs = 0
+                    k = nxt - 1
+                    while k >= pos + 1 and txt[k] == "\\":
+                        bs += 1
+                        k -= 1
+                    if bs & 1:
+                        j = nxt + 1
+                    else:
+                        j = nxt + 1
+                        break
+                i = j
         arg_str = txt[start : max(start, i - 1)]
-        line_no = txt[: m.start()].count("\n") + 1
+        line_no += txt.count("\n", prev_pos, m_start)
+        prev_pos = m_start
         results.append((fname, line_no, arg_str))
     return results
 
@@ -442,6 +655,8 @@ def split_top_level_args(arg_str: str) -> List[str]:
 
 
 def extract_string_literals(expr: str) -> List[str]:
+    if '"' not in expr and "'" not in expr:
+        return []
     out: List[str] = []
     in_str: Optional[str] = None
     esc = False
@@ -460,7 +675,7 @@ def extract_string_literals(expr: str) -> List[str]:
             else:
                 buf.append(ch)
         else:
-            if ch in ('"', "'"):
+            if ch == '"' or ch == "'":
                 in_str = ch
                 buf = []
     return out
@@ -469,7 +684,9 @@ def extract_string_literals(expr: str) -> List[str]:
 # =============================================================================
 # M1: pure_black_floor
 # =============================================================================
-def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
+def check_m1_pure_black_floor(valley_root: Path, cache: Optional[_ScanCache] = None) -> List[str]:
+    if cache is None:
+        cache = _ScanCache(valley_root)
     errors: List[str] = []
     godot_dir = valley_root / "godot"
 
@@ -478,7 +695,7 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
         godot_dir / "assets/palette/palette_lookup.json",
         valley_root / "assets_raw/palette.json",
     ]
-    hex_re = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+    hex_re = _M1_HEX_RE
 
     def _scan_json_colors(obj: Any, src_label: str, json_path: str = "$") -> None:
         if isinstance(obj, dict):
@@ -489,34 +706,31 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
                 _scan_json_colors(v, src_label, f"{json_path}[{idx}]")
         elif isinstance(obj, str):
             s = obj.strip()
-            m = hex_re.match(s)
-            if m:
-                h = m.group(1).lower()
-                if len(h) == 3:
-                    rgb_zero = h == "000"
-                    alpha_pos = True
-                elif len(h) == 6:
-                    rgb_zero = h == "000000"
-                    alpha_pos = True
-                else:
-                    rgb_zero = h[:6] == "000000"
-                    alpha_pos = int(h[6:8], 16) > 0
-                if rgb_zero and alpha_pos:
-                    errors.append(f"{src_label}:{json_path}: forbidden pure black color '{obj}'")
+            if s.startswith("#"):
+                m = hex_re.match(s)
+                if m:
+                    h = m.group(1).lower()
+                    if len(h) == 3:
+                        rgb_zero = h == "000"
+                        alpha_pos = True
+                    elif len(h) == 6:
+                        rgb_zero = h == "000000"
+                        alpha_pos = True
+                    else:
+                        rgb_zero = h[:6] == "000000"
+                        alpha_pos = int(h[6:8], 16) > 0
+                    if rgb_zero and alpha_pos:
+                        errors.append(f"{src_label}:{json_path}: forbidden pure black color '{obj}'")
 
     for pf in palette_files:
         if not pf.is_file():
             errors.append(f"Missing palette file: {pf}")
             continue
-        pdata = json.loads(pf.read_text(encoding="utf-8"))
-        _scan_json_colors(pdata, str(pf.relative_to(valley_root)))
+        _scan_json_colors(cache.json_doc(pf), str(pf.relative_to(valley_root)))
 
     # 1b. All Isle data JSONs under godot/assets/isle_data/*.json
-    isle_data_dir = godot_dir / "assets/isle_data"
-    if isle_data_dir.is_dir():
-        for jf in sorted(isle_data_dir.glob("*.json")):
-            jdata = json.loads(jf.read_text(encoding="utf-8"))
-            _scan_json_colors(jdata, str(jf.relative_to(valley_root)))
+    for jf in cache.isle_data_jsons():
+        _scan_json_colors(cache.json_doc(jf), str(jf.relative_to(valley_root)))
 
     # 2. All PNGs under godot/assets/ (Pillow C ImageChops + (mtime_ns, size) cache)
     assets_dir = godot_dir / "assets"
@@ -538,53 +752,49 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
 
     # 3. Shaders (.gdshader & .gdshaderinc)
     shaders_dir = godot_dir / "shaders"
-    shader_files = sorted(list(shaders_dir.glob("*.gdshader")) + list(shaders_dir.glob("*.gdshaderinc")))
+    shader_files = cache.shader_files()
     if not shader_files:
         errors.append("No shader files found under godot/shaders/")
-    zero_vec3_re = re.compile(r"vec3\s*\(\s*0(?:\.0*)?(?:\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)?\s*\)")
-    zero_vec4_opaque_re = re.compile(
-        r"vec4\s*\(\s*(?:vec3\s*\(\s*0(?:\.0*)?(?:\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)?\s*\)|0(?:\.0*)?\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)\s*,\s*([0-9.]+)\s*\)"
-    )
-    floor_vec3_re = re.compile(
-        r"max\s*\([^;]*?vec3\s*\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\)"
-    )
+    zero_vec3_re = _M1_ZERO_VEC3_RE
+    zero_vec4_opaque_re = _M1_ZERO_VEC4_OPAQUE_RE
+    floor_vec3_re = _M1_FLOOR_VEC3_RE
 
     for sh in shader_files:
-        clean_sh = strip_c_comments(sh.read_text(encoding="utf-8"))
+        clean_sh = cache.c_stripped(sh)
+        if "ALBEDO" not in clean_sh and "COLOR" not in clean_sh:
+            continue
+        rel_sh = str(sh.relative_to(valley_root))
         for lno, raw_line in enumerate(clean_sh.splitlines(), 1):
+            if "ALBEDO" not in raw_line and "COLOR" not in raw_line:
+                continue
             line = raw_line.strip()
             if not line:
                 continue
-            if re.match(r"^(?:ALBEDO|COLOR(?:\.rgb)?)\s*=", line):
-                # Direct pure-black assignment
-                if re.match(
-                    r"^(?:ALBEDO|COLOR\.rgb)\s*=\s*vec3\s*\(\s*0(?:\.0*)?(?:\s*,\s*0(?:\.0*)?\s*,\s*0(?:\.0*)?)?\s*\)\s*;",
-                    line,
-                ):
-                    errors.append(f"{sh.relative_to(valley_root)}:{lno}: pure black shader output '{line}'")
+            if _M1_SH_OUT_ASSIGN_RE.match(line):
+                if _M1_SH_PURE_BLACK_RE.match(line):
+                    errors.append(f"{rel_sh}:{lno}: pure black shader output '{line}'")
                     continue
                 mv4 = zero_vec4_opaque_re.search(line)
                 if mv4 and line.startswith("COLOR") and float(mv4.group(1)) > 0.0:
-                    errors.append(f"{sh.relative_to(valley_root)}:{lno}: pure black vec4 shader output '{line}'")
+                    errors.append(f"{rel_sh}:{lno}: pure black vec4 shader output '{line}'")
                     continue
-                # Clamp/max to vec3(0.0) without warm dark floor >= (0.04, 0.03, 0.03)
                 if zero_vec3_re.search(line) and ("clamp(" in line or "max(" in line):
                     m_fl = floor_vec3_re.search(line)
                     if m_fl is None:
                         errors.append(
-                            f"{sh.relative_to(valley_root)}:{lno}: final color clamps to vec3(0.0) without warm dark floor"
+                            f"{rel_sh}:{lno}: final color clamps to vec3(0.0) without warm dark floor"
                         )
                     else:
                         fr, fg, fb = float(m_fl.group(1)), float(m_fl.group(2)), float(m_fl.group(3))
                         if fr < 0.04 or fg < 0.03 or fb < 0.03:
                             errors.append(
-                                f"{sh.relative_to(valley_root)}:{lno}: dark floor vec3({fr},{fg},{fb}) below warm minimum"
+                                f"{rel_sh}:{lno}: dark floor vec3({fr},{fg},{fb}) below warm minimum"
                             )
 
     # Verify subpixel_upscale.gdshader explicitly enforces the warm dark floor
     upscale_sh = shaders_dir / "subpixel_upscale.gdshader"
     if upscale_sh.is_file():
-        up_clean = strip_c_comments(upscale_sh.read_text(encoding="utf-8"))
+        up_clean = cache.c_stripped(upscale_sh)
         m_up = floor_vec3_re.search(up_clean)
         if m_up is None:
             errors.append("shaders/subpixel_upscale.gdshader: missing global warm dark floor max(col, vec3(...))")
@@ -596,49 +806,55 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
                 )
 
     # 4. GDScript files in godot/scripts/*.gd
-    hex_black_lit_re = re.compile(r"""["'](?:#?000000([0-9a-fA-F]{2})?|#000([0-9a-fA-F])?)["']""")
-    color_ctor_re = re.compile(r"\b(Color8?)\s*\(([^()]*)\)")
-    hsv_hsl_re = re.compile(r"\bColor\.(from_hsv|from_ok_hsl)\s*\(([^()]*)\)")
+    hex_black_lit_re = _M1_HEX_BLACK_LIT_RE
+    color_ctor_re = _M1_COLOR_CTOR_RE
+    hsv_hsl_re = _M1_HSV_HSL_RE
+    color_black_re = _M1_COLOR_BLACK_RE
 
-    for gd in sorted((godot_dir / "scripts").rglob("*.gd")):
+    for gd in cache.gd_scripts("scripts"):
+        stripped_txt = cache.stripped_text(gd)
+        if "Color" not in stripped_txt and "000" not in stripped_txt:
+            continue
         rel_gd = str(gd.relative_to(valley_root))
-        lines = gd.read_text(encoding="utf-8").splitlines()
-        for lno, raw_line in enumerate(lines, 1):
-            code = strip_gdscript_comment(raw_line)
-            if not code.strip():
+        for lno, code in enumerate(cache.stripped_lines(gd), 1):
+            if "Color" not in code and "000" not in code:
                 continue
-            if re.search(r"\bColor\.BLACK\b", code):
+            if "Color" in code and color_black_re.search(code):
                 errors.append(f"{rel_gd}:{lno}: forbidden Color.BLACK")
-            for hm in hex_black_lit_re.finditer(code):
-                alpha_hex_2 = hm.group(1)
-                alpha_hex_1 = hm.group(2)
-                if alpha_hex_2 is not None and int(alpha_hex_2, 16) == 0:
-                    continue
-                if alpha_hex_1 is not None and int(alpha_hex_1, 16) == 0:
-                    continue
-                errors.append(f"{rel_gd}:{lno}: forbidden opaque pure-black hex literal {hm.group(0)}")
-            for hsm in hsv_hsl_re.finditer(code):
-                fn_nm = hsm.group(1)
-                hargs = [a.strip() for a in hsm.group(2).split(",") if a.strip()]
-                if len(hargs) in (3, 4):
-                    if len(hargs) == 4:
+            if "000" in code:
+                for hm in hex_black_lit_re.finditer(code):
+                    alpha_hex_2 = hm.group(1)
+                    alpha_hex_1 = hm.group(2)
+                    if alpha_hex_2 is not None and int(alpha_hex_2, 16) == 0:
+                        continue
+                    if alpha_hex_1 is not None and int(alpha_hex_1, 16) == 0:
+                        continue
+                    errors.append(f"{rel_gd}:{lno}: forbidden opaque pure-black hex literal {hm.group(0)}")
+            if "Color" not in code:
+                continue
+            if "from_" in code:
+                for hsm in hsv_hsl_re.finditer(code):
+                    fn_nm = hsm.group(1)
+                    hargs = [a.strip() for a in hsm.group(2).split(",") if a.strip()]
+                    if len(hargs) in (3, 4):
+                        if len(hargs) == 4:
+                            try:
+                                if float(hargs[3]) == 0.0:
+                                    continue  # Allow transparent alpha 0
+                            except ValueError:
+                                pass
                         try:
-                            if float(hargs[3]) == 0.0:
-                                continue  # Allow transparent alpha 0
+                            val_v = float(hargs[2])
                         except ValueError:
-                            pass
-                    try:
-                        val_v = float(hargs[2])
-                    except ValueError:
-                        val_v = None
-                    try:
-                        sat_v = float(hargs[1])
-                    except ValueError:
-                        sat_v = None
-                    if val_v is not None and (val_v == 0.0 or (sat_v is not None and sat_v == 0.0 and val_v <= 0.05)):
-                        errors.append(
-                            f"{rel_gd}:{lno}: forbidden pure-black / zero-value Color.{fn_nm}({hsm.group(2)})"
-                        )
+                            val_v = None
+                        try:
+                            sat_v = float(hargs[1])
+                        except ValueError:
+                            sat_v = None
+                        if val_v is not None and (val_v == 0.0 or (sat_v is not None and sat_v == 0.0 and val_v <= 0.05)):
+                            errors.append(
+                                f"{rel_gd}:{lno}: forbidden pure-black / zero-value Color.{fn_nm}({hsm.group(2)})"
+                            )
             for cm in color_ctor_re.finditer(code):
                 ctor_name = cm.group(1)
                 cargs = [a.strip() for a in cm.group(2).split(",") if a.strip()]
@@ -673,7 +889,9 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
 # =============================================================================
 # M2: pixel_viewport_and_font_contract
 # =============================================================================
-def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
+def check_m2_pixel_viewport_and_font_contract(valley_root: Path, cache: Optional[_ScanCache] = None) -> List[str]:
+    if cache is None:
+        cache = _ScanCache(valley_root)
     errors: List[str] = []
     godot_dir = valley_root / "godot"
     proj_path = godot_dir / "project.godot"
@@ -712,7 +930,7 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
     if not main_gd.is_file():
         errors.append("Missing godot/scripts/main_valley_v3.gd")
     else:
-        m_txt = "\n".join(strip_gdscript_comment(ln) for ln in main_gd.read_text(encoding="utf-8").splitlines())
+        m_txt = cache.stripped_text(main_gd)
         mw = re.search(r"\bconst\s+VP_W\s*(?::\s*int)?\s*=\s*(\d+)\b", m_txt)
         mh = re.search(r"\bconst\s+VP_H\s*(?::\s*int)?\s*=\s*(\d+)\b", m_txt)
         if not mw or not mh:
@@ -729,8 +947,8 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
                 f"main_valley_v3.gd: base_ortho_size={m_ortho.group(1) if m_ortho else None} (expected 17.375 = 278 / 16.0)"
             )
         # Density comes from VP_H / base_ortho_size. Check how the camera uses it.
-        lines = m_txt.splitlines()
-        scopes = _map_gdscript_enclosing_funcs(lines)
+        lines = cache.stripped_lines(main_gd)
+        scopes = cache.enclosing_funcs(main_gd)
 
         def camera_line(function: str, pattern: str) -> bool:
             return any(
@@ -773,22 +991,29 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
 
     # Verify every GDScript loading a .ttf or constructing FontFile disables AA, subpixel positioning, and hinting
     font_loader_count = 0
-    for gd in sorted((godot_dir / "scripts").rglob("*.gd")):
+    bad_font_tokens = (
+        "FONT_ANTIALIASING_GRAY",
+        "FONT_ANTIALIASING_LCD",
+        "SUBPIXEL_POSITIONING_AUTO",
+        "SUBPIXEL_POSITIONING_ONE_HALF",
+        "SUBPIXEL_POSITIONING_ONE_QUARTER",
+        "HINTING_LIGHT",
+        "HINTING_NORMAL",
+    )
+    for gd in cache.gd_scripts("scripts"):
+        clean_txt = cache.stripped_text(gd)
+        has_font_tok = (
+            "FONT_" in clean_txt or "SUBPIXEL_" in clean_txt or "HINTING_" in clean_txt
+        )
+        has_font_load = ".ttf" in clean_txt or "FontFile.new(" in clean_txt
+        if not has_font_tok and not has_font_load:
+            continue
         rel_gd = str(gd.relative_to(valley_root))
-        clean_lines = [strip_gdscript_comment(ln) for ln in gd.read_text(encoding="utf-8").splitlines()]
-        clean_txt = "\n".join(clean_lines)
-        for bad_token in (
-            "FONT_ANTIALIASING_GRAY",
-            "FONT_ANTIALIASING_LCD",
-            "SUBPIXEL_POSITIONING_AUTO",
-            "SUBPIXEL_POSITIONING_ONE_HALF",
-            "SUBPIXEL_POSITIONING_ONE_QUARTER",
-            "HINTING_LIGHT",
-            "HINTING_NORMAL",
-        ):
-            if bad_token in clean_txt:
-                errors.append(f"{rel_gd}: forbidden non-pixel font setting {bad_token}")
-        if ".ttf" in clean_txt or "FontFile.new(" in clean_txt:
+        if has_font_tok:
+            for bad_token in bad_font_tokens:
+                if bad_token in clean_txt:
+                    errors.append(f"{rel_gd}: forbidden non-pixel font setting {bad_token}")
+        if has_font_load:
             font_loader_count += 1
             for req_setting in (
                 "TextServer.FONT_ANTIALIASING_NONE",
@@ -804,8 +1029,7 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
     # 1. instance uniform == 0 across ALL .gdshader / .gdshaderinc (prevents WebGL2 UBO overflow)
     # 2. Zero potentially signed pow(base, exp) calls (undefined / NaN black pixels in WebGL2 / GLES3)
     # 3. Constant integer bounds on `for (int ...)` loops (prevents Windows ANGLE D3D11/FXC compile hangs)
-    shaders_dir = godot_dir / "shaders"
-    shader_files = sorted(list(shaders_dir.glob("*.gdshader")) + list(shaders_dir.glob("*.gdshaderinc")))
+    shader_files = cache.shader_files()
     safe_pow_wrapper_re = re.compile(
         r"^(?:max|clamp|abs|smoothstep|mix|fract|length|step|distance|saturate|exp|sqrt)\s*\("
     )
@@ -846,17 +1070,21 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
 
     for sh in shader_files:
         rel_sh = str(sh.relative_to(valley_root))
-        clean_sh = strip_c_comments(sh.read_text(encoding="utf-8"))
-        for lno, raw_ln in enumerate(clean_sh.splitlines(), 1):
-            if re.search(r"\binstance\s+uniform\b", raw_ln):
-                errors.append(f"{rel_sh}:{lno}: forbidden 'instance uniform' breaks WebGL2 gl_compatibility UBO budget")
-            m_for = for_int_re.search(raw_ln)
-            if m_for:
-                lo_s, hi_s = m_for.group(1).strip(), m_for.group(2).strip()
-                if not const_int_re.match(lo_s) or not const_int_re.match(hi_s):
-                    errors.append(
-                        f"{rel_sh}:{lno}: non-constant for-loop bounds ({lo_s} .. {hi_s}) — use constant int bounds with break/continue for Windows ANGLE FXC safety"
-                    )
+        clean_sh = cache.c_stripped(sh)
+        if "uniform" in clean_sh or "for" in clean_sh:
+            for lno, raw_ln in enumerate(clean_sh.splitlines(), 1):
+                if "uniform" in raw_ln and _M2_INSTANCE_UNIFORM_RE.search(raw_ln):
+                    errors.append(f"{rel_sh}:{lno}: forbidden 'instance uniform' breaks WebGL2 gl_compatibility UBO budget")
+                if "for" in raw_ln:
+                    m_for = for_int_re.search(raw_ln)
+                    if m_for:
+                        lo_s, hi_s = m_for.group(1).strip(), m_for.group(2).strip()
+                        if not const_int_re.match(lo_s) or not const_int_re.match(hi_s):
+                            errors.append(
+                                f"{rel_sh}:{lno}: non-constant for-loop bounds ({lo_s} .. {hi_s}) — use constant int bounds with break/continue for Windows ANGLE FXC safety"
+                            )
+        if "pow" not in clean_sh:
+            continue
         for _cname, lno, arg_str in extract_balanced_calls(clean_sh, ("pow",)):
             pargs = split_top_level_args(arg_str)
             if len(pargs) < 2:
@@ -1493,34 +1721,36 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
 # =============================================================================
 # M5: gdscript_compile_and_uid_gate
 # =============================================================================
-def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -> List[str]:
+def check_m5_gdscript_compile_and_uid_gate(
+    valley_root: Path, run_godot: bool, cache: Optional[_ScanCache] = None
+) -> List[str]:
+    if cache is None:
+        cache = _ScanCache(valley_root)
     errors: List[str] = []
     godot_dir = valley_root / "godot"
 
     # 1. Verify .uid sidecars for every .gd in scripts/ (and tools/) and .gdshader* in shaders/
     seen_uids: Dict[str, str] = {}
-    for sub, exts in (
-        ("scripts", {".gd"}),
-        ("tools", {".gd"}),
-        ("shaders", {".gdshader", ".gdshaderinc"}),
-    ):
-        sub_dir = godot_dir / sub
-        for f in sorted(sub_dir.rglob("*")):
-            if f.is_file() and f.suffix in exts:
-                uid_p = Path(str(f) + ".uid")
-                rel_f = str(f.relative_to(valley_root))
-                if not uid_p.is_file():
-                    errors.append(f"Missing .uid sidecar for {rel_f} (expected {uid_p.name})")
-                    continue
-                uid_val = uid_p.read_text(encoding="utf-8").strip()
-                if not uid_val.startswith("uid://") or len(uid_val) <= len("uid://"):
-                    errors.append(f"Invalid .uid content in {uid_p.relative_to(valley_root)}: {uid_val!r}")
-                elif uid_val in seen_uids:
-                    errors.append(
-                        f"Duplicate UID {uid_val} shared by {rel_f} and {seen_uids[uid_val]}"
-                    )
-                else:
-                    seen_uids[uid_val] = rel_f
+    uid_targets = (
+        cache.gd_scripts("scripts")
+        + cache.gd_scripts("tools")
+        + cache.shader_files()
+    )
+    for f in uid_targets:
+        uid_p = Path(str(f) + ".uid")
+        rel_f = str(f.relative_to(valley_root))
+        if not uid_p.is_file():
+            errors.append(f"Missing .uid sidecar for {rel_f} (expected {uid_p.name})")
+            continue
+        uid_val = uid_p.read_text(encoding="utf-8").strip()
+        if not uid_val.startswith("uid://") or len(uid_val) <= len("uid://"):
+            errors.append(f"Invalid .uid content in {uid_p.relative_to(valley_root)}: {uid_val!r}")
+        elif uid_val in seen_uids:
+            errors.append(
+                f"Duplicate UID {uid_val} shared by {rel_f} and {seen_uids[uid_val]}"
+            )
+        else:
+            seen_uids[uid_val] = rel_f
 
     # 2. Verify [debug] gdscript/warnings/* rules in godot/project.godot
     proj_p = godot_dir / "project.godot"
@@ -1542,16 +1772,15 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
     # 2b. Ban item-ID substring matching (.find/.findn/.contains/.containsn or `"..." in <id>`) in agents/*.gd
     # (Prevents "cabinet"/"bonnet" matching "net" or "piano_bench" matching "piano"; use db.item_has_tag or exact allowlists.)
     agents_dir = godot_dir / "scripts" / "isle" / "agents"
-    item_id_find_re = re.compile(
-        r"(?:\b(?:iid|item_id|piid|ciid|fiid|_vignette_item_id)\b(?:\.to_lower\(\))?\.(?:find|findn|contains|containsn)\("
-        r"|[\"'][^\"']+[\"']\s+in\s+(?:iid|item_id|piid|ciid|fiid|_vignette_item_id)\b)"
-    )
+    item_id_find_re = _M5_ITEM_ID_FIND_RE
     if agents_dir.is_dir():
         for ag_f in sorted(agents_dir.glob("*.gd")):
+            st_txt = cache.stripped_text(ag_f)
+            if "id" not in st_txt:
+                continue
             rel_ag = ag_f.relative_to(valley_root).as_posix()
-            for ln_no, raw_ln in enumerate(ag_f.read_text(encoding="utf-8").splitlines(), 1):
-                code_ln = strip_gdscript_comment(raw_ln)
-                if item_id_find_re.search(code_ln):
+            for ln_no, code_ln in enumerate(cache.stripped_lines(ag_f), 1):
+                if "id" in code_ln and item_id_find_re.search(code_ln):
                     errors.append(
                         f"{rel_ag}:{ln_no}: forbidden item-ID substring .find() match in agents/ "
                         "(use db.item_has_tag(...) or explicit item ID allowlist)"
@@ -1696,39 +1925,69 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
 
     # 5. Opus M5 Gate B: Zero-Nintendo-Naming scan across ALL scripts/isle/**/*.gd & assets/isle_data/*.json!
     # Exempt documented English compound words (jack-o'-lantern, jingle bells, built-in jingle) that are not ACNH NPC names.
-    nintendo_ban_re = re.compile(
-        r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider|jack(?![-_]o[-'_]{1,2}lantern)|franklin|jingle(?![ _]bells)|zipper|pave)(?![a-z0-9])",
-        re.I,
-    )
-    gate_b_files: List[Path] = []
-    for scan_sub in ("scripts/isle", "assets/isle_data"):
-        scan_root = godot_dir / scan_sub
-        if scan_root.is_dir():
-            for p_cand in sorted(scan_root.rglob("*")):
-                if p_cand.is_file() and p_cand.suffix in (".gd", ".json"):
-                    gate_b_files.append(p_cand)
+    nintendo_ban_re = _M5_NINTENDO_BAN_RE
+    isle_gd_and_json: List[Path] = cache.gd_scripts("scripts/isle") + cache.isle_data_jsons()
+    gate_b_files: List[Path] = list(isle_gd_and_json)
     fw_shader = godot_dir / "shaders/fireworks_sky.gdshader"
     if fw_shader.is_file():
         gate_b_files.append(fw_shader)
     for fp_m5 in gate_b_files:
-        rel_m5 = fp_m5.relative_to(godot_dir).as_posix()
-        for lno, raw_ln in enumerate(fp_m5.read_text(encoding="utf-8").splitlines(), 1):
-            if "built-in jingle" in raw_ln.lower():
+        full_txt = cache.text(fp_m5)
+        low = full_txt.lower()
+        n_low = len(low)
+        cand_hit = False
+        for sub in _M5_NINTENDO_BAN_SUBSTRS:
+            if sub not in low:
                 continue
-            m_nin = nintendo_ban_re.search(raw_ln)
-            if m_nin:
-                errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in Isle asset/code")
+            sl = len(sub)
+            idx_f = 0
+            while True:
+                p_f = low.find(sub, idx_f)
+                if p_f == -1:
+                    break
+                bc = low[p_f - 1] if p_f > 0 else " "
+                ac = low[p_f + sl] if p_f + sl < n_low else " "
+                if not (("a" <= bc <= "z") or ("0" <= bc <= "9")) and not (
+                    ("a" <= ac <= "z") or ("0" <= ac <= "9")
+                ):
+                    cand_hit = True
+                    break
+                idx_f = p_f + 1
+            if cand_hit:
+                break
+        if not cand_hit:
+            continue
+        last_lno = -1
+        prev_pos = 0
+        cur_lno = 1
+        rel_m5 = ""
+        for m_nin in nintendo_ban_re.finditer(full_txt):
+            m_start = m_nin.start()
+            cur_lno += full_txt.count("\n", prev_pos, m_start)
+            prev_pos = m_start
+            if cur_lno == last_lno:
+                continue
+            ls = full_txt.rfind("\n", 0, m_start) + 1
+            le = full_txt.find("\n", m_nin.end())
+            if le == -1:
+                le = len(full_txt)
+            if "built-in jingle" in full_txt[ls:le].lower():
+                continue
+            last_lno = cur_lno
+            if not rel_m5:
+                rel_m5 = fp_m5.relative_to(godot_dir).as_posix()
+            errors.append(f"godot/{rel_m5}:{cur_lno}: forbidden Nintendo name '{m_nin.group(0)}' in Isle asset/code")
 
-    # 5. Zero ACNH-exclusive currency term ("\u94c3\u94b1" -> "G") across ALL isle scripts & isle_data JSONs!
+    # 5b. Zero ACNH-exclusive currency term ("\u94c3\u94b1" -> "G") across ALL isle scripts & isle_data JSONs!
     acnh_currency_term = "\u94c3\u94b1"
-    for scan_sub in ("scripts/isle", "assets/isle_data"):
-        scan_root = godot_dir / scan_sub
-        if scan_root.is_dir():
-            for p_cand in sorted(scan_root.rglob("*")):
-                if p_cand.is_file() and p_cand.suffix in (".gd", ".json"):
-                    for lno, raw_ln in enumerate(p_cand.read_text(encoding="utf-8").splitlines(), 1):
-                        if acnh_currency_term in raw_ln:
-                            errors.append(f"godot/{p_cand.relative_to(godot_dir)}:{lno}: forbidden ACNH currency term '{acnh_currency_term}' (must use 'G')")
+    for p_cand in isle_gd_and_json:
+        full_txt = cache.text(p_cand)
+        if acnh_currency_term not in full_txt:
+            continue
+        rel_c = p_cand.relative_to(godot_dir)
+        for lno, raw_ln in enumerate(cache.lines(p_cand), 1):
+            if acnh_currency_term in raw_ln:
+                errors.append(f"godot/{rel_c}:{lno}: forbidden ACNH currency term '{acnh_currency_term}' (must use 'G')")
 
     return errors
 
@@ -1773,14 +2032,15 @@ WORKBENCH_DEV_ONLY_FUNCS: Set[str] = {
 VISIBLE_BRACKET_KEY_RE = re.compile(r"^\s*\[[^\]]{1,12}\]")
 
 
-def _map_gdscript_enclosing_funcs(lines: Sequence[str]) -> Dict[int, str]:
+def _map_gdscript_enclosing_funcs(lines: Sequence[str], *, already_stripped: bool = False) -> Dict[int, str]:
     out: Dict[int, str] = {}
     cur = "<top>"
     for idx, raw in enumerate(lines, 1):
-        code = strip_gdscript_comment(raw).strip()
-        mf = re.match(r"^(?:static\s+)?func\s+([A-Za-z0-9_]+)", code)
-        if mf:
-            cur = mf.group(1)
+        code = (raw if already_stripped else strip_gdscript_comment(raw)).strip()
+        if "func " in code:
+            mf = _FUNC_DEF_RE.match(code)
+            if mf:
+                cur = mf.group(1)
         out[idx] = cur
     return out
 
@@ -1806,7 +2066,11 @@ def _audit_ui_string(
         errors.append(f"{rel_file}:{line_no} ({ctx}): forbidden visible [Key] bracket prefix in {val!r}")
 
 
-def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
+def check_m6_consumer_ui_anti_slop_and_keycaps(
+    valley_root: Path, cache: Optional[_ScanCache] = None
+) -> List[str]:
+    if cache is None:
+        cache = _ScanCache(valley_root)
     errors: List[str] = []
     scripts_dir = valley_root / "godot/scripts"
 
@@ -1814,7 +2078,7 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
     theme_p = scripts_dir / "valley_pocket_ui_theme.gd"
     if not theme_p.is_file():
         return ["Missing godot/scripts/valley_pocket_ui_theme.gd"]
-    theme_txt = theme_p.read_text(encoding="utf-8")
+    theme_txt = cache.text(theme_p)
     m_pkb = re.search(r"class\s+PocketKeyButton\s+extends\s+Button\s*:(.*?)(?=\nclass\s+|\nstatic func\s+|\Z)", theme_txt, re.S)
     if not m_pkb:
         errors.append("valley_pocket_ui_theme.gd: missing class PocketKeyButton extends Button")
@@ -1848,11 +2112,31 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
     ]
     ui_targets: List[str] = [fn for fn in optional_legacy_ui_targets if (scripts_dir / fn).is_file()]
     isle_ui_dir = scripts_dir / "isle" / "ui"
+    isle_ui_files = cache.gd_scripts("scripts/isle/ui")
     if not isle_ui_dir.is_dir():
         errors.append("Missing scripts/isle/ui directory")
     else:
-        for igd in sorted(isle_ui_dir.rglob("*.gd")):
+        for igd in isle_ui_files:
             ui_targets.append(str(igd.relative_to(scripts_dir)))
+
+    ui_call_names = (
+        "PocketKeyButton.new",
+        "make_label",
+        "_make_label",
+        "_show_toast",
+        "_set_toast_direct",
+        "show_toast",
+        "_make_bag_action_btn",
+        "_add_pill_btn",
+        "M.draw_text",
+        "M.draw_badge_pill",
+        "M.draw_icon_keycap",
+        "M.draw_module_header",
+        "M.draw_stat_tile",
+        "M.draw_price_tag",
+        "M.draw_empty_state",
+        "M.draw_rich_text_line",
+    )
 
     for fn in ui_targets:
         fp = scripts_dir / fn
@@ -1860,101 +2144,84 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
             errors.append(f"Missing UI script: scripts/{fn}")
             continue
         rel_f = f"godot/scripts/{fn}"
-        txt = fp.read_text(encoding="utf-8")
-        lines = txt.splitlines()
-        func_by_line = _map_gdscript_enclosing_funcs(lines)
+        txt = cache.text(fp)
+        code_lines = cache.stripped_lines(fp)
+        func_by_line = cache.enclosing_funcs(fp) if fn == "workbench_ui_base.gd" else {}
+        is_isle_ui = fn.startswith("isle/ui/")
+        check_native_ctrl = is_isle_ui or fn == "valley_character_studio.gd"
 
         def _is_strict_consumer(line_num: int) -> bool:
             if fn == "workbench_ui_base.gd" and func_by_line.get(line_num, "") in WORKBENCH_DEV_ONLY_FUNCS:
                 return False
             return True
 
-        # Scan balanced UI text helper calls (including Millennium canvas draw helpers!)
-        calls = extract_balanced_calls(
-            txt,
-            (
-                "PocketKeyButton.new",
-                "make_label",
-                "_make_label",
-                "_show_toast",
-                "_set_toast_direct",
-                "show_toast",
-                "_make_bag_action_btn",
-                "_add_pill_btn",
-                "M.draw_text",
-                "M.draw_badge_pill",
-                "M.draw_icon_keycap",
-                "M.draw_module_header",
-                "M.draw_stat_tile",
-                "M.draw_price_tag",
-                "M.draw_empty_state",
-                "M.draw_rich_text_line",
-            ),
-        )
-        # Ban unthemed raw Godot native controls & .set_item_tooltip( in scripts/isle/ui/*.gd & valley_character_studio.gd
-        if fn.startswith("isle/ui/") or fn == "valley_character_studio.gd":
-            raw_native_ctrl_re = re.compile(
-                r"\b(?:ItemList|PopupMenu|OptionButton|ColorPickerButton|AcceptDialog|ConfirmationDialog|TabContainer|Tree)\.new\s*\(|\.set_item_tooltip\s*\("
-            )
-            for l_idx_n, raw_ln_n in enumerate(lines, 1):
-                code_ln_n = strip_gdscript_comment(raw_ln_n)
-                m_nc = raw_native_ctrl_re.search(code_ln_n)
+        # Single pass per line for native controls, strict isle/ui checks, and property assignments
+        for l_idx, code_ln in enumerate(code_lines, 1):
+            if not code_ln:
+                continue
+            if check_native_ctrl and (".new" in code_ln or "set_item_tooltip" in code_ln):
+                m_nc = _M6_RAW_NATIVE_CTRL_RE.search(code_ln)
                 if m_nc:
                     errors.append(
-                        f"{rel_f}:{l_idx_n}: Forbidden unthemed Godot native UI API '{m_nc.group(0).strip()}' (use Millennium custom controls)"
+                        f"{rel_f}:{l_idx}: Forbidden unthemed Godot native UI API '{m_nc.group(0).strip()}' (use Millennium custom controls)"
                     )
+            has_quote = '"' in code_ln or "'" in code_ln
+            if is_isle_ui and (has_quote or "tooltip_text" in code_ln or "EASE_IN" in code_ln or "StyleBoxFlat" in code_ln):
+                if not _M6_DECL_SKIP_RE.match(code_ln) and "preload(" not in code_ln:
+                    if "tooltip_text" in code_ln and _M6_RAW_OS_TOOLTIP_RE.search(code_ln):
+                        errors.append(
+                            f"{rel_f}:{l_idx}: Forbidden raw Godot OS tooltip_text assignment in Isle UI (use _hover_chip_layer)"
+                        )
+                    if "EASE_IN" in code_ln and _M6_EASE_IN_RE.search(code_ln):
+                        errors.append(
+                            f"{rel_f}:{l_idx}: Forbidden Tween.EASE_IN in Isle UI (use ease-out / EASE_OUT)"
+                        )
+                    if "StyleBoxFlat" in code_ln and _M6_STYLEBOX_FLAT_RE.search(code_ln):
+                        errors.append(
+                            f"{rel_f}:{l_idx}: Forbidden StyleBoxFlat.new() in Isle UI (use Millennium M.draw_* / M.make_pixel_input_style)"
+                        )
+                    if has_quote:
+                        for lit in extract_string_literals(code_ln):
+                            if lit.startswith("res://") or lit.startswith("uid://"):
+                                continue
+                            if lit in ("nook_miles_ticket", "nook_stop", "nook_miles"):
+                                continue
+                            # Block leaked user:// BEFORE identifier regex skip, allowing only internal FileAccess/const path lines.
+                            if "user://" in lit and not _M6_INTERNAL_USER_PATH_RE.search(code_ln):
+                                errors.append(
+                                    f"{rel_f}:{l_idx}: Forbidden leaked engine path 'user://' in UI literal {lit!r}"
+                                )
+                            if "耐久" in lit and _M6_RETIRED_DURABILITY_RE.search(lit):
+                                errors.append(
+                                    f"{rel_f}:{l_idx}: Forbidden retired tool durability copy in Isle UI literal {lit!r}"
+                                )
+                            m_ban = _M6_BANNED_RX.search(lit)
+                            if m_ban:
+                                errors.append(
+                                    f"{rel_f}:{l_idx}: Forbidden UI/dev/brand token '{m_ban.group(0)}' in string literal {lit!r}"
+                                )
+                            # Apply full consumer-UI keycap/jargon audit to ALL non-identifier literals (including const tables)!
+                            if not _M6_IDENT_OK_RE.match(lit) and not _M6_HEX_OK_RE.match(lit):
+                                _audit_ui_string(lit, rel_f, l_idx, "ui_string_literal", True, errors, strict_consumer=True)
+            if has_quote and "=" in code_ln and ("text" in code_ln or "display_label" in code_ln):
+                m_prop = _M6_PROP_ASSIGN_RE.search(code_ln)
+                if m_prop:
+                    prop_name = m_prop.group(1) or m_prop.group(2)
+                    rhs = m_prop.group(3)
+                    strict_c = _is_strict_consumer(l_idx)
+                    for lit in extract_string_literals(rhs):
+                        _audit_ui_string(
+                            lit,
+                            rel_f,
+                            l_idx,
+                            f".{prop_name} assignment",
+                            prop_name in ("display_label", "text"),
+                            errors,
+                            strict_consumer=strict_c,
+                        )
 
-        # Also audit ALL player-visible string literals inside isle/ui/*.gd (including const/var tables!) with full _audit_ui_string rules!
-        if fn.startswith("isle/ui/"):
-            banned_rx = re.compile(
-                r"(\b(?:19770|19780|127\.0\.0\.1|localhost|Lloid|Nook|JSON-RPC|TODO|FIXME|inst_uid|mvpm(?:_v\d+)?)\b|#000000\b|#000\b|\bsha256:|\b(?:1\.0x|1\.4x|1\.9x)\b)",
-                re.I,
-            )
-            retired_durability_re = re.compile(r"耐久(?:\s|[:：])")
-            internal_user_path_line_re = re.compile(
-                r"(?:\bconst\s+[A-Z0-9_]*(?:PATH|DIR)\b|\btmp_path\s*:?=|\b(?:FileAccess|DirAccess)\.|ProjectSettings\.globalize_path\s*\()"
-            )
-            raw_os_tooltip_re = re.compile(r"""(?:\b|\.)tooltip_text\s*=\s*(?!""|'')(\S)""")
-            ease_in_re = re.compile(r"\bTween\.EASE_IN\b")
-            stylebox_flat_re = re.compile(r"\bStyleBoxFlat\.new\s*\(")
-            for l_idx, raw_ln in enumerate(lines, 1):
-                code_ln = strip_gdscript_comment(raw_ln)
-                if re.match(r"^\s*(class_name|extends|signal)\b", code_ln) or "preload(" in code_ln:
-                    continue
-                if raw_os_tooltip_re.search(code_ln):
-                    errors.append(
-                        f"{rel_f}:{l_idx}: Forbidden raw Godot OS tooltip_text assignment in Isle UI (use _hover_chip_layer)"
-                    )
-                if ease_in_re.search(code_ln):
-                    errors.append(
-                        f"{rel_f}:{l_idx}: Forbidden Tween.EASE_IN in Isle UI (use ease-out / EASE_OUT)"
-                    )
-                if stylebox_flat_re.search(code_ln):
-                    errors.append(
-                        f"{rel_f}:{l_idx}: Forbidden StyleBoxFlat.new() in Isle UI (use Millennium M.draw_* / M.make_pixel_input_style)"
-                    )
-                for lit in extract_string_literals(code_ln):
-                    if lit.startswith("res://") or lit.startswith("uid://"):
-                        continue
-                    if lit in ("nook_miles_ticket", "nook_stop", "nook_miles"):
-                        continue
-                    # Block leaked user:// BEFORE identifier regex skip, allowing only internal FileAccess/const path lines.
-                    if "user://" in lit and not internal_user_path_line_re.search(code_ln):
-                        errors.append(
-                            f"{rel_f}:{l_idx}: Forbidden leaked engine path 'user://' in UI literal {lit!r}"
-                        )
-                    if retired_durability_re.search(lit):
-                        errors.append(
-                            f"{rel_f}:{l_idx}: Forbidden retired tool durability copy in Isle UI literal {lit!r}"
-                        )
-                    m_ban = banned_rx.search(lit)
-                    if m_ban:
-                        errors.append(
-                            f"{rel_f}:{l_idx}: Forbidden UI/dev/brand token '{m_ban.group(0)}' in string literal {lit!r}"
-                        )
-                    # Apply full consumer-UI keycap/jargon audit to ALL non-identifier literals (including const tables)!
-                    if not re.match(r"^[a-z0-9_:/.-]+$", lit) and not re.match(r"^#[0-9a-fA-F]{6,8}$", lit):
-                        _audit_ui_string(lit, rel_f, l_idx, "ui_string_literal", True, errors, strict_consumer=True)
+        # Scan balanced UI text helper calls (including Millennium canvas draw helpers!)
+        calls = extract_balanced_calls(txt, ui_call_names)
         for cname, lno, arg_str in calls:
             args = split_top_level_args(arg_str)
             strict_c = _is_strict_consumer(lno)
@@ -2009,28 +2276,6 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                     for lit in extract_string_literals(args[0]):
                         _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
 
-        # Also scan direct property assignments (.display_label =/+=, .tooltip_text =/+=, .text =/+=, .placeholder_text =/+=)
-        for lno, raw_line in enumerate(lines, 1):
-            code = strip_gdscript_comment(raw_line)
-            m_prop = re.search(
-                r"(?:\.(text|tooltip_text|display_label|placeholder_text)|\b(display_label|tooltip_text))\s*(?<![=!<>])\+?=(?!=)\s*(.+)$",
-                code,
-            )
-            if m_prop:
-                prop_name = m_prop.group(1) or m_prop.group(2)
-                rhs = m_prop.group(3)
-                strict_c = _is_strict_consumer(lno)
-                for lit in extract_string_literals(rhs):
-                    _audit_ui_string(
-                        lit,
-                        rel_f,
-                        lno,
-                        f".{prop_name} assignment",
-                        prop_name in ("display_label", "text"),
-                        errors,
-                        strict_consumer=strict_c,
-                    )
-
     # 3. Unified /kubai-icons Two-Tier Atlas (ICONS_20 / ICONS_12 / EXTRA_PIXEL_ICONS_12 / ICON_DUOTONE),
     #    Zero-Fallback Icon Resolution, IsleNookPhone.APPS, and No Direct `.get_icon(` Ratchet
     atlas_p = scripts_dir / "isle/ui/isle_pixel_icon_atlas.gd"
@@ -2049,9 +2294,9 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 return None
             return set(re.findall(r'^\t"([a-z0-9_]+)"\s*:', body, re.M))
 
-        atlas_txt = atlas_p.read_text(encoding="utf-8")
-        mtheme_txt = mtheme_p.read_text(encoding="utf-8")
-        phone_txt = phone_p.read_text(encoding="utf-8")
+        atlas_txt = cache.text(atlas_p)
+        mtheme_txt = cache.text(mtheme_p)
+        phone_txt = cache.text(phone_p)
         icons_20 = _extract_const_dict_keys(atlas_txt, "ICONS_20")
         icons_12_body = _extract_const_dict_body(atlas_txt, "ICONS_12")
         icons_12 = set(re.findall(r'^\t"([a-z0-9_]+)"\s*:', icons_12_body, re.M)) if icons_12_body is not None else None
@@ -2115,34 +2360,35 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 "MillenniumButton.new": (0, None),
                 "set_icon_and_tip": (0, None),
             }
+            icon_call_names = tuple(icon_call_specs.keys())
 
             def _extract_returned_icon_literals(expr: str) -> List[str]:
                 e = expr.strip()
-                m1 = re.fullmatch(r'"([a-z0-9_]+)"', e)
+                m1 = _M6_ICON_LIT1_RE.fullmatch(e)
                 if m1:
                     return [m1.group(1)]
-                m2 = re.fullmatch(r'"([a-z0-9_]*)"\s+if\s+.+\s+else\s+"([a-z0-9_]*)"', e)
+                m2 = _M6_ICON_LIT2_RE.fullmatch(e)
                 if m2:
                     return [x for x in (m2.group(1), m2.group(2)) if x]
-                m3 = re.search(r'\.get\s*\(\s*"[^"]*"\s*,\s*"([a-z0-9_]+)"\s*\)', e)
+                m3 = _M6_ICON_LIT3_RE.search(e)
                 if m3:
                     return [m3.group(1)]
                 return []
 
-            for igd in sorted((scripts_dir / "isle/ui").rglob("*.gd")):
+            for igd in isle_ui_files:
                 rel_ig = f"godot/scripts/{igd.relative_to(scripts_dir).as_posix()}"
-                ig_txt = igd.read_text(encoding="utf-8")
-                ig_lines = ig_txt.splitlines()
+                ig_txt = cache.text(igd)
+                ig_lines = cache.lines(igd)
                 # Forbid direct legacy `.get_icon(` fallback calls in scripts/isle/ui/*.gd
-                for lno, raw_ln in enumerate(ig_lines, 1):
-                    code_ln = strip_gdscript_comment(raw_ln)
-                    if ".get_icon(" in code_ln:
-                        errors.append(
-                            f"{rel_ig}:{lno}: direct `.get_icon(` call forbidden in scripts/isle/ui/ — route through IsleMillenniumTheme / IslePixelIconAtlas"
-                        )
+                if ".get_icon(" in ig_txt:
+                    for lno, code_ln in enumerate(cache.stripped_lines(igd), 1):
+                        if ".get_icon(" in code_ln:
+                            errors.append(
+                                f"{rel_ig}:{lno}: direct `.get_icon(` call forbidden in scripts/isle/ui/ — route through IsleMillenniumTheme / IslePixelIconAtlas"
+                            )
                 # Validate every literal icon name & >=20px native sprite resolution
-                for cname, lno, arg_str in extract_balanced_calls(ig_txt, tuple(icon_call_specs.keys())):
-                    if lno <= len(ig_lines) and re.match(r"^\s*(static\s+)?func\s+", ig_lines[lno - 1]):
+                for cname, lno, arg_str in extract_balanced_calls(ig_txt, icon_call_names):
+                    if lno <= len(ig_lines) and _ANY_FUNC_DEF_LINE_RE.match(ig_lines[lno - 1]):
                         continue
                     args = split_top_level_args(arg_str)
                     ic_idx, sz_idx = icon_call_specs[cname]
@@ -2162,7 +2408,7 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                         need_20 = cname in ("M.draw_empty_state", "draw_empty_state")
                         if not need_20 and sz_idx is not None and len(args) > sz_idx:
                             sz_s = args[sz_idx].strip()
-                            if re.fullmatch(r"\d+", sz_s) and int(sz_s) >= 20:
+                            if sz_s.isdigit() and int(sz_s) >= 20:
                                 need_20 = True
                         if need_20 and resolved_ic not in icons_20:
                             errors.append(
@@ -2200,7 +2446,8 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         "M.measure_pixel_key_badge": 1,
         "measure_pixel_key_badge": 1,
     }
-    font_audit_files = sorted((scripts_dir / "isle/ui").rglob("*.gd")) + [
+    font_size_call_names = tuple(font_size_call_arg_idx.keys())
+    font_audit_files = isle_ui_files + [
         scripts_dir / "valley_character_studio.gd",
         scripts_dir / "valley_pocket_ui_theme.gd",
         scripts_dir / "main_valley_v3.gd",
@@ -2209,10 +2456,10 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         if not f_gd.is_file():
             continue
         rel_fs = f"godot/scripts/{f_gd.relative_to(scripts_dir).as_posix()}"
-        fs_txt = f_gd.read_text(encoding="utf-8")
-        fs_lines = fs_txt.splitlines()
-        for cname, lno, arg_str in extract_balanced_calls(fs_txt, tuple(font_size_call_arg_idx.keys())):
-            if lno <= len(fs_lines) and re.match(r"^\s*(static\s+)?func\s+", fs_lines[lno - 1]):
+        fs_txt = cache.text(f_gd)
+        fs_lines = cache.lines(f_gd)
+        for cname, lno, arg_str in extract_balanced_calls(fs_txt, font_size_call_names):
+            if lno <= len(fs_lines) and _ANY_FUNC_DEF_LINE_RE.match(fs_lines[lno - 1]):
                 continue
             args = split_top_level_args(arg_str)
             arg_idx = font_size_call_arg_idx[cname]
@@ -2221,10 +2468,10 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
             if cname == "add_theme_font_size_override" and '"font_size"' not in args[0]:
                 continue
             expr = args[arg_idx].strip()
-            expr_no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', expr)
+            expr_no_str = _M6_STR_STRIP_RE.sub('""', expr) if '"' in expr else expr
             if "snap_font_size" in expr_no_str:
                 continue
-            for m_num in re.finditer(r"(?<![A-Za-z0-9_.\-])(\d+)(?![A-Za-z0-9_.])", expr_no_str):
+            for m_num in _M6_FONT_NUM_RE.finditer(expr_no_str):
                 fval = int(m_num.group(1))
                 if 4 <= fval <= 72 and fval not in allowed_pixel_font_sizes:
                     errors.append(
@@ -2233,14 +2480,14 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
 
     # 5. Structural Anti-Slop & MaiValley Brand-Unity Gate
     project_godot_p = valley_root / "godot/project.godot"
-    if not project_godot_p.is_file() or 'config/name="MaiValley"' not in project_godot_p.read_text(encoding="utf-8"):
+    if not project_godot_p.is_file() or 'config/name="MaiValley"' not in cache.text(project_godot_p):
         errors.append('godot/project.godot: must declare config/name="MaiValley" (unified brand title)')
 
     shell_html_p = valley_root / "web/shell.html"
     if not shell_html_p.is_file():
         errors.append("web/shell.html: missing Web shell file for MaiValley brand-unity gate")
     else:
-        shell_txt = shell_html_p.read_text(encoding="utf-8")
+        shell_txt = cache.text(shell_html_p)
         if "<title>MaiValley</title>" not in shell_txt:
             errors.append("web/shell.html: must declare <title>MaiValley</title>")
         if "麦麦谷" in shell_txt:
@@ -2262,17 +2509,20 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         "定格树形",
         "恢复生长",
     )
-    slop_audit_files = sorted((scripts_dir / "isle/ui").rglob("*.gd")) + [
+    slop_audit_files = isle_ui_files + [
         scripts_dir / "main_valley_v3.gd",
         scripts_dir / "isle/core/isle_kernel.gd",
     ]
     for s_gd in slop_audit_files:
         if not s_gd.is_file():
             continue
+        s_txt = cache.text(s_gd)
+        present_toks = [tok for tok in retired_structural_slop_tokens if tok in s_txt]
+        if not present_toks:
+            continue
         rel_sl = f"godot/scripts/{s_gd.relative_to(scripts_dir).as_posix()}"
-        for lno, raw_ln in enumerate(s_gd.read_text(encoding="utf-8").splitlines(), 1):
-            code_ln = strip_gdscript_comment(raw_ln)
-            for tok in retired_structural_slop_tokens:
+        for lno, code_ln in enumerate(cache.stripped_lines(s_gd), 1):
+            for tok in present_toks:
                 if tok in code_ln:
                     errors.append(
                         f"{rel_sl}:{lno}: retired structural slop token {tok!r} must not re-enter UI"
@@ -2661,7 +2911,11 @@ M8_LEGACY_CROSS_FILE_OVERLAPS: Set[str] = {
 }
 
 
-def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[str]:
+def check_m8_isle_data_and_modal_registry_contract(
+    valley_root: Path, cache: Optional[_ScanCache] = None
+) -> List[str]:
+    if cache is None:
+        cache = _ScanCache(valley_root)
     errors: List[str] = []
     godot_dir = valley_root / "godot"
     data_dir = godot_dir / "assets/isle_data"
@@ -2669,9 +2923,9 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
         return ["Missing godot/assets/isle_data directory"]
 
     json_docs: Dict[str, Any] = {}
-    for jf in sorted(data_dir.glob("*.json")):
+    for jf in cache.isle_data_jsons():
         try:
-            doc = json.loads(jf.read_text(encoding="utf-8"))
+            doc = cache.json_doc(jf)
         except ValueError as exc:
             errors.append(f"assets/isle_data/{jf.name}: invalid JSON ({exc})")
             continue
@@ -2924,9 +3178,9 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
 
     # Check retired IDs in raw JSON keys/values of miles & shops
     for fname in ("nook_miles.json", "items_core.json", "recipes_diy.json"):
-        raw_txt = (data_dir / fname).read_text(encoding="utf-8")
+        raw_txt = cache.text(data_dir / fname)
         for r_id in sorted(M8_RETIRED_IDS):
-            if re.search(rf'"{re.escape(r_id)}"', raw_txt):
+            if r_id in raw_txt and re.search(rf'"{re.escape(r_id)}"', raw_txt):
                 errors.append(f"assets/isle_data/{fname}: forbidden retired item reference '{r_id}'")
 
     # 4. MILES_CATALOG items in isle_nook_stop.gd must exist and have sell_price == 0
@@ -3033,37 +3287,39 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
     # 9. Native-only APIs (HTTPClient.new/connect_to_host, TCPServer, StreamPeerTCP, UDPServer,
     #    WorkerThreadPool, OS.execute, OS.shell_open) in runtime scripts require an explicit Web guard
     scripts_root = godot_dir / "scripts"
-    retired_ladder_re = re.compile(r'"(?:tool_ladder|diy_ladder)"')
-    native_api_re = re.compile(
-        r"\b(?:HTTPClient\.new\s*\(|connect_to_host\s*\(|TCPServer\b|StreamPeerTCP\b|UDPServer\b|WorkerThreadPool\.|OS\.execute\s*\(|OS\.shell_open\s*\()"
-    )
-    web_guard_re = re.compile(r"""OS\.has_feature\(\s*["']web["']\s*\)|ValleyDesktopCaps""")
+    retired_ladder_re = _M8_RETIRED_LADDER_RE
+    native_api_re = _M8_NATIVE_API_RE
+    web_guard_re = _M8_WEB_GUARD_RE
     if scripts_root.is_dir():
-        for gd_p in sorted(scripts_root.rglob("*.gd")):
+        for gd_p in cache.gd_scripts("scripts"):
             rel_gd = f"godot/{gd_p.relative_to(godot_dir).as_posix()}"
-            gd_txt = gd_p.read_text(encoding="utf-8")
-            gd_lines = gd_txt.splitlines()
-            code_lines = [strip_gdscript_comment(ln) for ln in gd_lines]
-            code_joined = "\n".join(code_lines)
-            if rel_gd not in M8_RETIRED_LADDER_SCRIPT_ALLOWLIST:
+            code_joined = cache.stripped_text(gd_p)
+            has_ladder = (rel_gd not in M8_RETIRED_LADDER_SCRIPT_ALLOWLIST) and ("ladder" in code_joined)
+            has_native_hint = any(tok in code_joined for tok in _M8_NATIVE_API_HINTS)
+            if not has_ladder and not has_native_hint:
+                continue
+            code_lines = cache.stripped_lines(gd_p)
+            if has_ladder:
                 for lno, cln in enumerate(code_lines, 1):
-                    m_lad = retired_ladder_re.search(cln)
-                    if m_lad:
-                        errors.append(
-                            f"{rel_gd}:{lno}: Forbidden retired ladder id {m_lad.group(0)} outside migration strip allowlist"
-                        )
-            native_hit_lno = 0
-            native_hit_tok = ""
-            for lno, cln in enumerate(code_lines, 1):
-                m_nat = native_api_re.search(cln)
-                if m_nat:
-                    native_hit_lno = lno
-                    native_hit_tok = m_nat.group(0).strip()
-                    break
-            if native_hit_lno > 0 and not web_guard_re.search(code_joined):
-                errors.append(
-                    f"{rel_gd}:{native_hit_lno}: Native-only API '{native_hit_tok}' requires OS.has_feature(\"web\") or ValleyDesktopCaps guard"
-                )
+                    if "ladder" in cln:
+                        m_lad = retired_ladder_re.search(cln)
+                        if m_lad:
+                            errors.append(
+                                f"{rel_gd}:{lno}: Forbidden retired ladder id {m_lad.group(0)} outside migration strip allowlist"
+                            )
+            if has_native_hint:
+                native_hit_lno = 0
+                native_hit_tok = ""
+                for lno, cln in enumerate(code_lines, 1):
+                    m_nat = native_api_re.search(cln)
+                    if m_nat:
+                        native_hit_lno = lno
+                        native_hit_tok = m_nat.group(0).strip()
+                        break
+                if native_hit_lno > 0 and not web_guard_re.search(code_joined):
+                    errors.append(
+                        f"{rel_gd}:{native_hit_lno}: Native-only API '{native_hit_tok}' requires OS.has_feature(\"web\") or ValleyDesktopCaps guard"
+                    )
 
     return errors
 
@@ -3105,14 +3361,15 @@ def run_all_checks(
     else:
         run_godot = bool(with_godot)
 
+    cache = _ScanCache(valley_root)
     check_table: List[Tuple[str, str, Callable[[], List[str]]]] = [
-        ("M1", "pure_black_floor", lambda: check_m1_pure_black_floor(valley_root)),
-        ("M2", "pixel_viewport_and_font_contract", lambda: check_m2_pixel_viewport_and_font_contract(valley_root)),
+        ("M1", "pure_black_floor", lambda: check_m1_pure_black_floor(valley_root, cache)),
+        ("M2", "pixel_viewport_and_font_contract", lambda: check_m2_pixel_viewport_and_font_contract(valley_root, cache)),
         ("M4", "catalog_capability_rpc_sdk_parity", lambda: check_m4_catalog_capability_rpc_sdk_parity(valley_root)),
-        ("M5", "gdscript_compile_and_uid_gate", lambda: check_m5_gdscript_compile_and_uid_gate(valley_root, run_godot)),
-        ("M6", "consumer_ui_anti_slop_and_keycaps", lambda: check_m6_consumer_ui_anti_slop_and_keycaps(valley_root)),
+        ("M5", "gdscript_compile_and_uid_gate", lambda: check_m5_gdscript_compile_and_uid_gate(valley_root, run_godot, cache)),
+        ("M6", "consumer_ui_anti_slop_and_keycaps", lambda: check_m6_consumer_ui_anti_slop_and_keycaps(valley_root, cache)),
         ("M7", "scene_topology_and_budgets", lambda: check_m7_scene_topology_and_budgets(valley_root)),
-        ("M8", "isle_data_and_modal_registry_contract", lambda: check_m8_isle_data_and_modal_registry_contract(valley_root)),
+        ("M8", "isle_data_and_modal_registry_contract", lambda: check_m8_isle_data_and_modal_registry_contract(valley_root, cache)),
     ]
 
     results: Dict[str, Dict[str, Any]] = {}

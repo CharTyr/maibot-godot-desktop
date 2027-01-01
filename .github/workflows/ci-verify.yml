@@ -1,0 +1,229 @@
+name: CI Verify
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  schedule:
+    # Nightly full suite (03:00 UTC+8 / 19:00 UTC)
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      full_suite:
+        description: "Run full headless verification suite (build_all.sh --full)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GODOT_VERSION: "4.7.2-stable"
+
+jobs:
+  static-contracts-and-python:
+    name: Static Contracts, Python & Web Shell
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install zstd and Python test dependencies
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zstd
+          fi
+          python3 -m pip install --upgrade pip pillow pyyaml pytest
+
+      - name: Run static mechanical contract linter (no Godot)
+        run: python3 tools/lint_valley_contracts.py --no-godot
+
+      - name: Run Python tool unit tests
+        run: python3 -m unittest discover -s tools -p "test_*.py" -v
+
+      - name: Run Web shell contract check
+        run: node tools/web_shell_check.cjs
+
+      - name: Verify lossless .fstep footstep archives
+        run: python3 tools/pack_footsteps_zstd.py --verify
+
+      - name: Run MaiBot companion plugin pytest suite
+        run: pytest tools/maibot_plugin/maivalley_companion/tests
+
+  harbor-worker:
+    name: Harbor Worker Typecheck & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: harbor-worker
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: harbor-worker/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck Worker & tests
+        run: npm run typecheck
+
+      - name: Run Vitest suite
+        run: npm test
+
+  godot-compile-and-core:
+    name: Godot Compile & Core Headless Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUN_FULL_SUITE: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite == true) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow for M1 PNG checks
+        run: python3 -m pip install --upgrade pip pillow
+
+      - name: Cache Godot ${{ env.GODOT_VERSION }} Linux binary
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-godot
+          key: godot-linux-${{ env.GODOT_VERSION }}
+
+      - name: Download Godot ${{ env.GODOT_VERSION }} Linux binary
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .ci-godot
+          GODOT_ZIP=".ci-godot/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          curl -fLsS --retry 3 -o "$GODOT_ZIP" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q -o "$GODOT_ZIP" -d .ci-godot
+          rm -f "$GODOT_ZIP"
+          chmod +x ".ci-godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+
+      - name: Export GODOT_BIN
+        run: |
+          GODOT_BIN="${GITHUB_WORKSPACE}/.ci-godot/Godot_v${GODOT_VERSION}_linux.x86_64"
+          test -x "$GODOT_BIN"
+          "$GODOT_BIN" --version
+          echo "GODOT_BIN=${GODOT_BIN}" >> "$GITHUB_ENV"
+
+      - name: Cache Godot imported assets
+        uses: actions/cache@v4
+        with:
+          path: godot/.godot/imported
+          key: godot-imported-${{ env.GODOT_VERSION }}-${{ hashFiles('godot/project.godot', 'godot/assets/**') }}
+          restore-keys: |
+            godot-imported-${{ env.GODOT_VERSION }}-
+
+      - name: Warm up Godot project import
+        run: |
+          TMP_HOME="$(mktemp -d)"
+          mkdir -p "$TMP_HOME/d" "$TMP_HOME/c" "$TMP_HOME/k" "$TMP_HOME/logs"
+          HOME="$TMP_HOME" XDG_DATA_HOME="$TMP_HOME/d" XDG_CONFIG_HOME="$TMP_HOME/c" XDG_CACHE_HOME="$TMP_HOME/k" \
+            timeout -k 5s 120s "$GODOT_BIN" --headless --audio-driver Dummy --path godot --import --quit > "$TMP_HOME/logs/import.log" 2>&1 || true
+          tail -n 20 "$TMP_HOME/logs/import.log"
+          rm -rf "$TMP_HOME"
+
+      - name: Run 7-gate mechanical contract linter with Godot
+        run: GODOT_BIN="$GODOT_BIN" python3 tools/lint_valley_contracts.py --with-godot
+
+      - name: Run core headless Godot checks (SCRIPT ERROR == 0)
+        if: env.RUN_FULL_SUITE != 'true'
+        run: |
+          set -euo pipefail
+          LOG_DIR="${RUNNER_TEMP}/ci-godot-logs"
+          mkdir -p "$LOG_DIR"
+
+          run_check() {
+            local label="$1"
+            shift
+            local iso_home
+            iso_home="$(mktemp -d)"
+            mkdir -p "$iso_home/d" "$iso_home/c" "$iso_home/k" "$iso_home/run"
+            chmod 700 "$iso_home/run"
+            local log_file="${LOG_DIR}/${label}.log"
+            local rc=0
+            echo "-> Running ${label}"
+            env -u MAIVALLEY_RELAY_TOKEN \
+              HOME="$iso_home" \
+              XDG_DATA_HOME="$iso_home/d" \
+              XDG_CONFIG_HOME="$iso_home/c" \
+              XDG_CACHE_HOME="$iso_home/k" \
+              XDG_RUNTIME_DIR="$iso_home/run" \
+              timeout -k 5s 120s "$GODOT_BIN" --headless --audio-driver Dummy --path godot "$@" > "$log_file" 2>&1 || rc=$?
+            rm -rf "$iso_home"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::${label} exited with rc=${rc}"
+              tail -n 60 "$log_file" || true
+              exit "$rc"
+            fi
+            if grep -qE "\b(SCRIPT ERROR|PARSE ERROR)\b" "$log_file"; then
+              echo "::error::${label} emitted SCRIPT ERROR / PARSE ERROR"
+              grep -nE "\b(SCRIPT ERROR|PARSE ERROR)\b" "$log_file" || true
+              tail -n 40 "$log_file" || true
+              exit 1
+            fi
+            echo "   [PASS] ${label}"
+          }
+
+          run_check "audit_r21_meshes" --script res://tools/audit_r21_meshes.gd
+          for check_name in \
+            isle_m0_foundation_check \
+            isle_save_system_check \
+            isle_p0_save_corruption_check \
+            isle_p0_security_and_ugc_check \
+            isle_title_screen_check \
+            isle_gateway_backpressure_check \
+            isle_tabletop_core_check \
+            isle_swarm_stateful_models_check \
+            isle_perf_smoke_check; do
+            run_check "$check_name" -s "tools/${check_name}.gd" -- --no-resident-gateway
+          done
+
+      - name: Run full headless verification suite (build_all.sh --full)
+        if: env.RUN_FULL_SUITE == 'true'
+        env:
+          SKIP_BLENDER: "1"
+          BUILD_ALL_JOBS: "4"
+        run: bash tools/build_all.sh --full
+
+      - name: Upload Godot check logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-godot-logs
+          path: ${{ runner.temp }}/ci-godot-logs
+          if-no-files-found: ignore

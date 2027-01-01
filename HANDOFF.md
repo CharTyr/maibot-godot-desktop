@@ -1,12 +1,20 @@
 # MaiValley 网页端全链路性能优化 — 会话交接单（HANDOFF）
 
-> 本轮会话：[网页端全链路性能优化（续 6 · 个人 Astra）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:47a9172ffad342d2a711362a617f72b3015a3254eedbd6c5e6eff11353b91120)
+> 本轮会话：网页端全链路性能优化（Wave 1 – Wave 6B，从 `93377784` 起步至 `1afc0db5`，共 8 笔单变量本地提交，未推送、未发布）
+> 上一轮会话：[网页端全链路性能优化（续 6 · 个人 Astra）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:47a9172ffad342d2a711362a617f72b3015a3254eedbd6c5e6eff11353b91120)
 > 上一轮会话：[网页端全链路性能优化（续 5 · 个人 Astra）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:a9869e4895b8b13028f3e4d3505e92616ad1bae15b787712132a07d7b8b0ac12)
 > 前序会话：[网页端全链路性能优化（续 4）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:58a84fc145b93aaa676e5775eeaddae2efd70728ef56c222b9fc79314a34a33b) / [续 3](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:6d6d46354885022ac0169d4b857028299b45a82008b6eda832ec3e2ea21a0c9e) / [原主线](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0854e8cd-25db-4f38-b66a-e0aa9701f706)（已并入 [Windows 网页端千禧终端卡死](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/9c776494-4bcc-4925-ba5c-724e806fe9e7)）
 > 总控线程：[MaiValley 总控](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0b6a5036-e449-45c9-833b-809f311e4beb)
-> 从 `ceef4d75` 开始，`f599fad0` 与 `f1c931a0` 两笔单变量引擎模板优化已在本地 `main` 提交并通过总控源码级复审与独立验证，未推送、未发布。对比 `3ee4c913` 起点，标题 / 户外 WASM 堆再降至 **238.50 / 286.25 MiB**（较最初 494.75 MiB 累计直降 **51.8% / 42.1%**），Chrome 159 冷 / 暖标题 Renderer RSS 降至 **830.8–832.7 / 765.2–766.2 MiB**、冷停稳提速至 **13.64–13.67 秒**、4× 户外持续移镜 60 秒降至 **928.2 MiB**（`59.95 FPS`）。第 3.6–3.7 节是最新基线，第 4 节是接手顺序。
+> 从 `93377784`（`f1c931a0` 基线）起步，本轮已在本地 `main` 连续落地 8 笔经真实 Godot 4.7.2 release Web 单变量验证的无损提交（`06254567` → `1afc0db5`，全部未推送、未发布）：
+> - **WASM 原始体积**：`37.79 → 20.85 MiB`（`-44.8%`，低于 Cloudflare Pages 24 MiB 单文件限额，恢复 V8 WASM Native Code Cache `0 → 11.69 MiB`）；
+> - **WASM 线性堆容量**：标题 `238.50 → 104.75–104.81 MiB`（较最初 `494.75 MiB` 累计直降 **78.8%**），固定户外 `286.25 → 108.125 MiB`（累计直降 **78.1%**），标题常驻 `dlmalloc` 已压至 `82.57 MiB` 在用 / `6.88 MiB` 空闲（86%+ 紧凑度）；
+> - **Chrome 159（1× 默认开场）**：冷 / 暖标题 Renderer RSS **`830.8–832.7 / 765.2–766.2 → 604.3–605.7 / 540.8–543.7 MiB`**（较最初 `1163.8 / 1086.5 MiB` 累计直降 **-559 / -544 MiB，约 -48% / -50%**；冷开真实私有物理内存 `vmmap Physical footprint` 仅 **`271.7 MiB`**），冷 / 暖停稳 **`13.64–13.67 / 8.16–8.36 → 11.25–11.30 / 6.24 秒`**，最长主线程阻塞 **`748–764 → 556–561 ms`**，二访回车首帧 **`1408–1435 → 959–963 ms`**（首次压进 1 秒内）；
+> - **Edge 159（1× 默认开场）**：冷 / 暖 Renderer RSS **`836.9 / 775.2 → 608.5 / 544.5 MiB`**，冷 / 暖停稳 **`13.81 / 8.45 → 11.52 / 6.39 秒`**，最长任务 `779 → 592 ms`，回车首帧 `1468 → 1009 ms`；
+> - **Chrome 159（4× 固定种子 `20261223` 60 秒户外）**：五场景 Renderer RSS 全线降至 **`614.6–639.3 MiB`**（60 秒结束 `928.2 → 639.3 MiB`，较最初 `1222.3 MiB` 累计直降 **-583 MiB / -47.7%**），每帧绘制 **`513–533 → 269–373`**（`-30%`~`-48%`），`pan / replay / zoom / sustained` 全程 `over_50ms = 0`（`59.96 FPS`，`1% Low 42.65`）；
+> - **GPU 进程 RSS 与显存（分列）**：标题 GPU 进程 RSS Chrome `207.7–221.6 → 160.6–165.2 MiB`、Edge `196.8–203.3 → 148.2–149.6 MiB`；户外 GPU 进程 RSS `276.4–289.8 → 202.1–213.0 MiB`（GPU CPU `11.4–13.8% → 8.0–9.9%`）；独立 CDP `gpu/angle/metal` 显存标题 `75–77 → 64.67 MiB`、户外 `115.5 → 87.95 MiB`（`capture` 口径 `101.02 MiB`）；链接着色器数 `84 / 154 / 169 → 22 / 48 / 59`（`-65%`~`-74%`）。
+> - 第 3.8 节为本轮 Wave 1–6B 完整实测账本与物理内存底线拆解，第 4 节为剩余收尾与发布步骤，第 5.2 节已补录 3 项新证伪排雷项。
 >
-> **线上生效条件**：先通过 `.github/workflows/build-custom-godot-templates.yml` 构建并发布含最新 `tools/godot_templates/web-compiled-dependencies.patch` 的 `4.7.2-stable` Web 模板，再重新导出并部署网页包。核对发布清单的 `dependency_patch_sha256` 和模板 SHA-256。远端 URL 缓存可能保留旧模板，重新构建时选用干净的模板缓存目录，并核对导出 WASM 与目标模板一致。官方回退模板不含补丁。
+> **线上生效条件**：先通过 `.github/workflows/build-custom-godot-templates.yml` 构建并发布含最新 `tools/godot_templates/web-compiled-dependencies.patch`、`custom.py` 与 `web_build_profile.gdbuild` 的 `4.7.2-stable` Web 模板，再重新导出并部署网页包。核对发布清单的 `dependency_patch_sha256`、`custom_py_sha256`、`web_build_profile_sha256` 和模板 SHA-256。远端 URL 缓存可能保留旧模板，重新构建时选用干净的模板缓存目录，并核对导出 WASM 与目标模板一致。官方回退模板不含补丁。
 
 ---
 
@@ -80,7 +88,41 @@
     - `tools/godot_templates/web-compiled-dependencies.patch` 将 `GDScriptTokenizerBuffer::tokens` 从 `Vector<Token>`（含完整 `Variant`）改为 8 字节紧凑项 `BinaryToken { uint32_t encoded; uint32_t line; }`；在 `set_code_buffer()` 中补全 `total_len < 5` 前检与 5/8 字节安全读入，在 `scan()` 实际消费时按需调用 `_binary_to_token()` 还原 `Variant`，跳过已编译依赖函数体时全程不构造内部字面量。导出 `.gdc` 格式完全不变。
     - `tools/godot_templates/check_web_dependencies.py` 扩展 257 个中文常量（覆盖 >255 标识符与常量表索引）、`StringName`、`NodePath`、64 位整数、负浮点与 `is_nan(NAN)` 真机浏览器解码回归；同步更新 `tools/godot_templates/README.md`。
 
+14. **`06254567`（Wave 1）— 启用 Web 模板模块裁剪，修正 SCons `profile` 参数并扩充能力回归**
+    - `.github/workflows/build-custom-godot-templates.yml` 修正 Godot 4.7.2 SCons 参数由无效的 `custom_py=` 改为 `profile=`；`tools/godot_templates/custom.py` 基于全仓 283 脚本与 402 资源真实引用裁剪 `text_server_adv`（换轻量 `text_server_fb`）、2D 物理、3D 导航、XR、无用音视频/图像/烘焙/多人模块，保留 `gdscript`、`freetype`、`mbedtls`、`websocket`、`regex`、`ogg`/`vorbis`、`webp`、`godot_physics_3d` 与 `builtin_clipper2`。
+    - `tools/godot_templates/check_web_dependencies.py` 新增裁剪后核心能力浏览器回归（中文 `FontFile`/`FontVariation`、`TextEdit` 换行、RSA-2048 `Crypto`、`RegEx`、`WebSocketPeer`/`TLSOptions`、Ogg Vorbis、WebP `.ctex`、`Geometry2D` 与 3D 物理）。原始 WASM 从 `37.79 → 26.98 MiB`。
+
+15. **`d6d3682c`（Wave 2）— 新增 Web 类级裁剪配置 `web_build_profile.gdbuild`，将 WASM 压至 `20.85 MiB`**
+    - 新增 `tools/godot_templates/web_build_profile.gdbuild`（经 283 脚本与 102 场景全量符号可达性审计，精确裁剪 335 个运行期零引用叶节点类，含闲置 2D 游戏节点、3D 刚体/载具/GI/粒子、骨骼/IK、高级控件及 WebGL2 未用的 `RenderingDevice`/`RD*` 绑定），并在 `.github/workflows/build-custom-godot-templates.yml` 中接入 `build_profile=` 与 `web_build_profile_sha256`。原始 WASM 降至 **`20.85 MiB`**（首次压破 Cloudflare Pages 24 MiB 单文件硬上限）。
+
+16. **`ef5bfc77`（Wave 3A）— 压低 Web GDScript 编译峰值与常驻堆：依赖视图全跳、释放词法缓冲、紧凑 `DataType` 与节点内存池**
+    - `tools/godot_templates/web-compiled-dependencies.patch`：`GDScriptCache::get_parser()` 零拷贝共享缓存 `binary_tokens` 并在依赖视图中全量跳过有显式返回类型的函数体（放行内部 lambda）；编译完成且 `_static_init()` 之前释放解析器与常驻 `binary_tokens`（保留哈希按需回读）；`GDScriptParser::DataType::enum_values` 改为 4 字节懒分配写时拷贝包装；为 AST 节点引入 Bump Arena 池；将仅调试器读取的 `GDScriptFunction::constant_map` / `stack_debug` 收进 `#ifdef DEBUG_ENABLED`。标题/户外 WASM 线性堆由 `198.75 / 286.25 → 138.00 MiB`，最长启动阻塞由 `741–744 → 556 ms`。
+
+17. **`17fb9f91`（Wave 3B）— 启用 Web GDScript 逐函数流式编译与 4 MiB 线性堆扩容，将线性堆压至 `104.75–108 MiB`**
+    - `tools/godot_templates/web-compiled-dependencies.patch`：`GDScript::reload()` 对可跳过顶层函数体启用**逐函数流式编译**（首遍仅建类头与签名 AST，编译期在可复用 64 KiB Scratch Arena 内逐个恢复词法位置、解析、分析含嵌套捕获 lambda 队列、生成字节码后立即重置复用），配合渐进式（4→64 KiB）Bump Arena、紧凑 `Node`/`ExpressionNode` 字段布局，并在 `platform/web/detect.py` 中启用 `-sMEMORY_GROWTH_LINEAR_STEP=4194304` 取代 Emscripten 大堆 `+20%` 几何过量预留。`isle_kernel.gdc` 编译峰值由 `113.50 → 88.08 MiB`，标题 / 户外 WASM 堆最终压至 **`104.75 / 108.125 MiB`**。
+
+18. **`e2bbbbeb`（Wave 4）— 恢复 Web 端 V8 WASM 原生代码缓存并取消高熵单文件 PCK 客户端流解压**
+    - `tools/build_web_pages.py` 与 `web/shell.html`：小于 24 MiB 的 `index.wasm` 以内容指纹 `.wasm` 原始 URL 直出，不再经 JS 合成 `new Response(outStream)` 清空 `response.url`，彻底恢复 Chromium V8 WASM Native Code Cache（实测磁盘缓存 `0 → 11.69 MiB`）；对压缩收益 `<20%` 的高熵单文件 `index.pck`（仅 8.3%）改走原始 `.part` 跳过客户端 `DecompressionStream`；`tools/benchmark_web.py` 补齐 CDN 边缘 gzip 模拟，完善 `tools/test_web_pages_chunk_cache.py` 与 `web_shell_check.cjs`。Chrome 冷 / 暖标题 RSS 降至 `616.9–617.9 / 555.9–557.2 MiB`。
+
+19. **`993d0eeb`（Wave 5）— 启用 WebGL2 着色器变体懒编译、关闭 Web 画布透明与单线程离屏 FBO**
+    - `tools/godot_templates/web-compiled-dependencies.patch`：`ShaderGLES3::_initialize_version()` 在 `#ifndef WEB_ENABLED` 下跳过默认变体预编译，改为按实际绘制懒编译（实测链接着色器数 `84 / 154 / 169 → 29 / 34 / 74`）；`platform/web/detect.py` 与 `display_server_web.cpp` 在单线程 Web 构建下关闭 `explicitSwapControl` 与 `-sOFFSCREEN_FRAMEBUFFER=1`；`godot/project.godot` 增加 `window/per_pixel_transparency/allowed.web=false`。Chrome GPU 进程 RSS 标题直降 `-40..52 MiB`、户外直降 `-64 MiB`，二访回车首帧首次压进 1 秒（`1372 → 986 ms`），4× 户外 `pan` 50ms+ 卡顿彻底清零（`2 → 0`）。
+
+20. **`b4a46b7c`（Wave 6A）— 消除 Web 每帧 FBO 同步查验、关闭不透明深度预通道并修复 UI 视口休眠**
+    - `tools/godot_templates/web-compiled-dependencies.patch`：修复上游 Godot 4.7.2 `RenderSceneBuffersGLES3::check_backbuffer()` 缺少早退逻辑导致每帧调用同步 GPU 往返 `glCheckFramebufferStatus(GL_FRAMEBUFFER)` 的缺陷（7.2 秒平移期间 `433 → 0` 次，曾是 16.5% 活跃 CPU 的头号热点）；
+    - `godot/project.godot`：新增 `rendering/driver/depth_prepass/enable.web=false`（仅 Web 生效，桌面端不动），消除每帧约 101 次不透明深度预通道绘制及对应 depth-only 着色器链接（`29/34/74 → 22/48/59`）；
+    - `godot/scripts/isle/ui/isle_context_menu.gd` + `isle_ui_root.gd`：新增 `is_active_for_render_budget()` 修复 `context_menu.visible` 常真导致 `ui_sub_viewport`（107 draws/帧）无法休眠的缺陷（平移后静止期唤醒率压至 `3.9%`）；
+    - `godot/scripts/isle/ui/isle_hud.gd`：离屏主角方向指示器的 3 次 `draw_colored_polygon` 改为合批 `draw_primitive()`，7.2 秒平移 VAO 销毁次数 `166 → 13`（`-92.2%`），Buffer 销毁 `463 → 159`（`-65.7%`）。户外每帧绘制压至 `266–417`（`-30%`~`-40%`），GPU CPU 降 `-22%`~`-27%`。
+
+21. **`1afc0db5`（Wave 6B）— 启用 Web 2D `RenderTarget` 延迟深度缓冲分配，压低 GPU 显存与进程占用**
+    - `tools/godot_templates/web-compiled-dependencies.patch` + `README.md`（相对原版 Godot 4.7.2 `release.tar.xz` 验证 `git apply --check` 通过且 23/23 文件逐字节一致）：在 `WEB_ENABLED` 下对非覆写 `RenderTarget` 延迟分配 `GL_DEPTH24_STENCIL8`，新增 `TextureStorage::render_target_ensure_depth()` 在 3D 渲染、MSAA resolve 及 `fbo_int` 单/多视角深度拷贝前按需挂载（显式切回 `GL_TEXTURE0`），`RasterizerCanvasGLES3` 跳过无深度目标的深度/模板清屏。消除纯 2D 视口（主 2D 画布 `1320×828` + UI `SubViewport` `660×414`）闲置深度纹理，独立 CDP `gpu/angle/metal` 显存标题再降 `-6.08 MiB`（`70.75 → 64.67 MiB`）、固定户外再降 `-11.46 MiB`（`99.41 → 87.95 MiB`，`capture` 口径 `106.09 → 101.02 MiB`）。
+
 ### 2.2 证据与复现脚本归档
+
+- **当前最新配置与本地模板指纹（`1afc0db5`）**：
+  - `tools/godot_templates/web-compiled-dependencies.patch`：`57,219 B`，SHA-256 `b85fccace3aa8b704c20eb67ffbefd2aae622a0118458cdec61532c5163b9146`
+  - `tools/godot_templates/custom.py`：`6,534 B`，SHA-256 `a8247568ecbc0b15c3419db8479cfeb907e11482d06527e5731db178dc459e71`
+  - `tools/godot_templates/web_build_profile.gdbuild`：`8,439 B`，SHA-256 `07a053308cb21bf55714289fe1d2fe2e0bbd41b061583be431442d9198ada8bd`
+  - 本地编译最新模板 `/tmp/mv-opt/wave6b_depth.zip`：`5,558,545 B`，SHA-256 `1cb8ea107a437c0d0b2d403b417d5f13c87cad1efcc522239f62d2c0183c020a`（临时目录 `/tmp/mv-opt/` 含全 8 波 `*_results.json`、`wave6b_*.txt`、`*_capture/`、`eval_template.py` 及 `w1_control-*.png`，系统重启后会清空）。
 
 - **最新两批实测目录** [tokens 实测目录](renders/web-perf-handoff-20261231/tokens/)（`f1c931a0`）与 [method 实测目录](renders/web-perf-handoff-20261231/method/)（`f599fad0`）均由 Git 忽略。最新基线模板为 [tokens/web_nothreads_release.zip](renders/web-perf-handoff-20261231/tokens/web_nothreads_release.zip)（其中 `tokens/control.zip` 逐字节等同 `method/web_nothreads_release.zip`）。进入对应目录执行 `shasum -a 256 -c template-checksums.txt` 可核对补丁与模板；`results.json`、`fixed.log`、`cross.log`、`compare.log`、`gl-diff.log` 保存完整计时、分配器采样、固定种子着色器集合与 PCM 哈希证据。临时编译环境 `/tmp/mv-types.aihiBE/compact` 与 `/tmp/mv-peak.sZ1KJA` 可能随系统清理消失。
 - **前序** [peak 实测目录](renders/web-perf-handoff-20261231/peak/) 由 Git 忽略。先看 [results.json](renders/web-perf-handoff-20261231/peak/results.json)。[web_nothreads_release.zip](renders/web-perf-handoff-20261231/peak/web_nothreads_release.zip) 是已编好的候选模板，[control.zip](renders/web-perf-handoff-20261231/peak/control.zip) 是同工具链未打补丁的对照。进入该目录执行 `shasum -a 256 -c template-checksums.txt` 可核对两包。临时编译目录 `/tmp/mv-peak.sZ1KJA` 可能随系统清理消失。
@@ -248,15 +290,70 @@ Chrome 两组冷标题分别少用 183.9、185.1 MiB，提前 1567、1645 ms 停
   - 固定同种子四次捕获的标题 / 入档首帧 / 户外着色程序集合均为 **84 / 154 / 169** 零差异，35 组 PCM 共 2,676,132 字节 SHA-256 全同，挂载 PCK 哈希一致、进度可见、千禧终端不可点击跳过、按钮与入住表单逐像素一致；
   - 34/34 Python 单测、`web_shell_check.cjs`、5 套串行 Godot 回归（含 `isle_staged_startup_check` 46/46）及 `python3 tools/lint_valley_contracts.py --with-godot` 7/7 全部通过（总控已对照 Godot 4.7.2 原版源码逐行复审并独立复跑全部门禁与单测）。
 
+### 3.8 本轮 Wave 1 – Wave 6B 全链路实测账本（`93377784` → `1afc0db5`）
+
+**统一实验口径**：Apple M4 / macOS 27.2.1 / ANGLE Metal / 1320×828 DPR 1 / 模拟网络 50 Mbps 40 ms，Godot `4.7.2-stable` release Web + Emscripten `4.0.9` 单线程 ThinLTO；每波均用同 PCK 或同 WASM 做单变量前后对照（Chrome 159 ABBA 1× 默认开场、Edge 159 A/B 1× 默认开场、Chrome 159 4× 固定种子 `20261223` 60 秒户外 `--minute --profile`）。GPU 进程 RSS 与 CDP `gpu/angle/metal` 显存严格分列。
+
+#### 1. 逐波演进总表（Chrome 159 1× 默认开场 & 4× 60s 户外）
+
+| 阶段 / Commit | 原始 WASM | 标题 / 户外 WASM 堆 (MiB) | Chrome 冷 / 暖 Renderer RSS (MiB) | Chrome 冷 / 暖 GPU 进程 RSS (MiB) | Chrome 冷 / 暖停稳 (ms) | 启动最长任务 (ms) | 二访回车首帧 (ms) | 4× 60s 户外 Renderer / GPU RSS (MiB) | 4× 60s 户外 FPS / 1%Low / 绘制/帧 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 最初官方模板基线（`954cdec3`） | 37.79 MiB | 494.75 / 494.75 | 1163.8 / 1086.5 | 211.6 / 217.8 | 15805 / 10465 | 1055 | 1476 | 1222.3 / — | 59.94 / 41.41 / 528 |
+| 上轮基线（`f1c931a0`） | 37.79 MiB | 238.50 / 286.25 | 830.8–832.7 / 765.2–766.2 | 207.7 / 221.6 | 13639–13669 / 8164–8356 | 748–764 | 1408–1435 | 928.2 / 289.8 | 59.95 / 41.63 / 525 |
+| Wave 1（`06254567` 模块裁剪） | 26.98 MiB | 238.50 / 286.25 | 767.7–768.4 / 700.5–702.6 | 210.7–211.1 / 222.2–222.8 | 12834–12836 / 7939–7957 | 740–742 | 1378–1380 | 886.7 / 291.3 | 59.95 / 41.80 / 540 |
+| Wave 2（`d6d3682c` 335 类裁剪） | **20.85 MiB** | 198.75 / 286.25 | 744.3–746.5 / 671.7–672.4 | 206.0–206.1 / 217.2–217.4 | 12630–12648 / 7941–7946 | 743–747 | 1374–1375 | 838.3 / 296.0 | 59.95 / 42.17 / 525 |
+| Wave 3A（`ef5bfc77` 依赖全跳/内存池） | 20.85 MiB | 138.00 / 138.00 | 673.0–674.7 / 596.3–597.8 | 212.6–213.0 / 218.5–219.7 | 11815–11816 / 7142–7174 | **556** | 1374–1378 | 731.0 / 291.1 | 59.95 / 41.72 / 525 |
+| Wave 3B（`17fb9f91` 流式编译+4M步长） | 20.85 MiB | **104.75 / 108.125** | 651.8–652.9 / 568.1–568.7 | 211.0–212.7 / 219.0–219.6 | 11766–11817 / 7204–7263 | 557–561 | 1377–1378 | 686.8 / 292.0 | 59.95 / 42.56 / 531 |
+| Wave 4（`e2bbbbeb` V8代码缓存） | 20.85 MiB | 104.75 / 108.125 | 616.9–617.9 / 555.9–557.2 | 208.9–209.6 / 225.0–225.1 | 12032–12055 / 6857–6860 | 559–562 | 1355–1363 | 685.5 / 295.0 | 59.93 / 42.48 / 532 |
+| Wave 5（`993d0eeb` 懒编译+去离屏FBO） | 20.85 MiB | 104.75 / 108.00 | 603.5–604.3 / 542.6–546.0 | 168.1 / 172.9–173.0 | 11350–11364 / 6308–6323 | 561–563 | **986–987** | 644.6 / 230.3 | 59.94 / 42.83 / 531 |
+| Wave 6A（`b4a46b7c` 去FBO查验/深度预通/UI休眠） | 20.85 MiB | 104.75 / 108.00 | 605.2 / 543.0–547.8 | 160.3–163.4 / 164.5–165.2 | 11243–11252 / 6156–6224 | 559 | **914–934** | 645.4 / 213.3 | 59.97 / 42.37 / **373** |
+| **Wave 6B（`1afc0db5` 2D延迟深度缓冲）** | **20.85 MiB** | **104.81 / 108.125** | **604.3–605.7 / 543.1–543.7** | **160.6–160.7 / 164.9–165.2** | **11250–11301 / 6242** | **561** | **959–963** | **639.3 / 213.0** | **59.96 / 42.65 / 373** |
+
+#### 2. Edge 159（1× 默认开场）与 Chrome 4× 户外五场景终态明细（`1afc0db5`）
+
+- **Edge 159（1× 默认开场，`f1c931a0` → `1afc0db5`）**：冷 / 暖 Renderer RSS `836.9 / 775.2 → 608.5 / 544.5 MiB`（`-228.4 / -230.7 MiB`），GPU 进程 RSS `196.8 / 203.3 → 148.2 / 149.6 MiB`（`-48.6 / -53.7 MiB`），标题停稳 `13814 / 8454 → 11521 / 6390 ms`（`-2293 / -2064 ms`），最长主线程任务 `779 → 592 ms`，二访回车首帧 `1468 → 1009 ms`（Wave 6A `972 ms`）。
+- **Chrome 159 4× 固定种子 `20261223` 户外五场景（`1afc0db5` `Cplay1`，选档 RSS `495.2 MiB`、入住最长任务 `810 ms`、WASM 堆 `108.125 MiB`）**：
+  - `idle`：Renderer RSS `616.9 MiB`、GPU 进程 RSS `202.1 MiB`、Renderer / GPU CPU `92.35% / 9.86%`、`58.06 FPS`（`1% Low 12.48`，入住后欢迎提示/单次 CPU 尖峰 `o50=1`）、`417` draws/帧（平移后静止期 `ui_sub_viewport` 仅唤醒 `3.9%`）；
+  - `pan`：Renderer RSS `617.0 MiB`、GPU 进程 RSS `206.5 MiB`、CPU `96.79% / 9.93%`、`60.14 FPS`（`1% Low 31.43`，`over_50ms=0`）、`364` draws/帧；
+  - `replay`：Renderer RSS `614.6 MiB`、GPU 进程 RSS `207.7 MiB`、CPU `94.62% / 9.22%`、`60.03 FPS`（`1% Low 43.55`，`over_50ms=0`）、`366` draws/帧；
+  - `zoom`：Renderer RSS `615.4 MiB`、GPU 进程 RSS `210.3 MiB`、CPU `90.21% / 8.09%`、`60.13 FPS`（`1% Low 38.17`，`over_50ms=0`）、`269` draws/帧；
+  - `sustained`（60 秒连续移镜）：Renderer RSS `639.3 MiB`、GPU 进程 RSS `213.0 MiB`、CPU `94.33% / 9.57%`、`59.96 FPS`（`1% Low 42.65`，`over_50ms=0`）、`373` draws/帧；`--check-pan` 四向 `still=0, reverse_candidates=[]` 全过。
+- **CDP `gpu/angle/metal` 独立显存采样（与 GPU 进程 RSS 分列）**：
+  - 标题页：Wave 6A `70.75 →` Wave 6B **`64.67 MiB`**（`-6.08 MiB`，较 `f1c931a0` `75–77 MiB` 降 ~`11 MiB`）；
+  - 固定户外：Wave 6A `99.41 →` Wave 6B **`87.95 MiB`**（`-11.46 MiB`；`capture` 管线口径 `106.09 → 101.02 MiB`，较 `f1c931a0` `115.47 MiB` 降 `14.5–27.5 MiB`）。
+
+#### 3. 物理内存底线与剩余账本 X 光拆解（`1afc0db5`）
+
+经 `vmmap -summary`、`dlmalloc` 链遍历、PCK v4 清单拆解与 WebGL2 资源钩子核实，当前冷启动标题页 Chrome Renderer 进程 `ps rss ≈ 573–605 MiB` 中包含约 `~300 MiB` 跨进程共享 Chromium 框架与可回收干净页，**真实私有物理内存（`Physical footprint`）仅 `271.7 MiB`**（同进程刷新后 `351.1 MiB`）：
+1. **V8 私有脏区（`App-Specific Tag 16` ≈ `182.0 MiB`）**：
+   - WASM 线性堆 **`104.81 MiB`**：静态段 `8.55 MiB` + `dlmalloc` 活跃在用 **`82.57 MiB`**（含 1 份完整 `fusion-pixel-12px-zh_hans.ttf` `6.98 MiB` 与 283 份已编译 GDScript 字节码及 3D 码头场景运行态）+ 空闲块 `6.88 MiB`（86%+ 紧凑度，已逼近物理下界）；
+   - V8 WASM JIT 原生代码（Liftoff + TurboFan，对应 `20.85 MiB` WASM）与元数据约 **`~60 MiB`**；
+   - V8 JS 堆 **`9.34 MiB` used / `17.42 MiB` total**。
+2. **PartitionAlloc 私有脏区（`App-Specific Tag 14` ≈ `80.3 MiB`）**：
+   - Emscripten MEMFS 常驻 `index.pck` **`22.04 MiB`**（内含已高压缩 `.gdc` `10.21 MiB`、`.oggvorbisstr` `3.26 MiB`、`.fontdata` `2.37 MiB`、`.fstep` `2.23 MiB`、`.scn` `1.18 MiB`、`.sample` `1.00 MiB`，需主线程同步 `FS.read` 无法迁出 MEMFS）；
+   - Blink / WebGL2 客户端命令缓冲 / AudioWorklet 基座约 **`~58 MiB`**。
+3. **WebGL2 户外常驻显存构成**：总计约 `~20.2 MiB`（应用 Wave 6B 去掉 2D 视口 `5.21 MiB` 闲置深度缓冲后），其中 160+ 张游戏贴图仅 `2.04 MiB`、1,171 个网格缓冲仅 `2.74 MiB`，其余为 3D+后缓冲 FBO、1024×1024 阴影图（`2.00 MiB`）与 2D 合批实例缓冲（`4.00 MiB`）。
+
+#### 4. 全套无损等价与门禁记录（`1afc0db5`）
+
+- `tools/godot_templates/check_web_dependencies.py`：**`MV_DEPENDENCIES_OK 283`**（全部 283 份游戏脚本加载与实例化 + 签名/反射/257 中文大索引/裁剪核心能力回归全过）；
+- 35/35 音色 PCM 逐字节 SHA-256（`2,676,132` 字节）与 `f1c931a0` 100% 一致；
+- GL 链接着色器集合：`enter=22 / slot_frame_ready=48 / fixed=59`（相对 `f1c931a0` 净减 65%–74%，零异常新增变体，仅 `fixed` 含 1 个 Wave 6A 合批 HUD 指示器标准 `USE_PRIMITIVE` 变体）；
+- 相对 `f1c931a0` 基线 `title / entry / selector` 三场景 ROI 均 **`0` 像素差异**，户外实拍亮度与画质等价（`|dLuma|=0.046`，纯黑像素 `0`）；可见进度（`down=257, scripts=20`）、千禧终端不可点击跳过、零拷贝 `read_pack`（`owned=True, clones=0, slices=0`）、零控制台错误与零 WebGL 上下文丢失全通过；
+- `python3 tools/lint_valley_contracts.py --with-godot` **7/7 PASS**，`node tools/web_shell_check.cjs` PASS，Python 单测 **35/35 PASS**，关联 Godot 无头回归（`isle_ui_text_truncation_check` 170/170、`isle_perf_smoke_check` 22/22、`isle_mv03_camera_follow_check` 85/85、`isle_hud_phone_dblclick_r34_check` 85/85 等）全绿。
+
 ---
 
 ## 4. 未完成事项与下一步第一条指令
 
-**下一轮先以 `f1c931a0` 带补丁模板作为新基线（`renders/web-perf-handoff-20261231/tokens/web_nothreads_release.zip`），只改变模块配置。** 从项目根目录执行 `git status -sb && git log -3 --oneline && (cd renders/web-perf-handoff-20261231/tokens && shasum -a 256 -c template-checksums.txt)`，核对第 3.6–3.7 节与 [本机调研](renders/web-perf-handoff-20261231/oss-research.md)。
+截至 `1afc0db5`，Web 端引擎裁剪、GDScript 编译与线性堆、V8 代码缓存、WebGL2 着色器/离屏 FBO/同步查验/深度预通道/2D 延迟深度缓冲及 UI 视口休眠等高收益无损大项均已全部落盘并逼近物理底线。后续仅余发布验证与实机核验：
 
-1. 审核 `tools/godot_templates/custom.py` 的模块引用和运行期能力，先用 `profile=` 显式加载配置，核实编译日志和实际启用模块。再把 `.gdbuild` 类裁剪作为独立变量。以原始 WASM 小于 24 MiB 为探索目标。逐项核对文字排版、字体、导入资源、联机、音频与光影，复跑真实 Web 依赖检查、同包冷暖启动、回车首帧、入住和固定种子户外。不能证明无损的裁剪不合入。
-2. 在体积允许时，单独测带内容指纹的原生 WASM 响应、V8 代码缓存命中和壳层流式解压成本，保留逐块进度与异常回退。另做一组收紧 Emscripten 堆增长步长或上限的实验，记录扩容次数、触发阶段、在用块、空闲块、RSS 和最长任务（当前标题空闲块已压到 99.5 MiB，继续缩减堆增长余量或户外 286.25 MiB 触发峰值有望再降一档线性内存）。
-3. 继续拆分户外约 513–527 次/帧绘制的来源，复查 `isle_kernel._process`、`commit_op` 和首次移镜尖峰。补齐多轮长挂、切档、室内外、菜单、自动保存和多居民回归，最后在 Windows 集显实机的 Chrome / Edge 复测启动、着色器等待、入住及持续移镜。
+1. **推送与模板发布（需由用户或总控确认后执行，本线严禁自动 `git push`）**：
+   - 将本地 `main` 推送后，手动触发 `.github/workflows/build-custom-godot-templates.yml`（`godot_version=4.7.2-stable`, `platforms=web`）发布新版 `web_nothreads_release.zip`（核对清单 `dependency_patch_sha256=b85fccac...`、`custom_py_sha256=a8247568...`、`web_build_profile_sha256=07a05330...`），再用干净模板缓存重新导出并部署 Cloudflare Pages。
+2. **Windows 集显实机复测**：
+   - 在真实 Windows 集显设备的 Chrome / Edge 上复测千禧终端冷/暖启动、着色器链接等待（验证 Wave 5 懒编译与 Wave 6A 去深度预通对 ANGLE D3D11 编译卡顿的实机消除幅度）、回车首帧、入住及 60 秒连续移镜长挂。
+3. **可选深挖（低优先级）**：
+   - 排查入住后约 `0.65s` 的单次 `116–135 ms` `idle` 纯 CPU 尖峰（`over_50ms=1`，零着色器链接）及 4× 户外 `GDScriptFunction::call`（21.4% 活跃 CPU）中的低频脏门控优化。
 
 ---
 
@@ -288,6 +385,15 @@ Chrome 两组冷标题分别少用 183.9、185.1 MiB，提前 1567、1645 ms 停
 6. **Godot 4.7.2 编译配置**。旧工作流的 `custom_py=` 未被 SCons 读取。要启用模块裁剪，使用 `profile=` 指向配置文件，或将 `custom.py` 放到引擎源码根目录。不要把本轮结果归因于模块裁剪。模板变更后重新核对分配器起点对齐、相邻块占用标志、块链终点与总长度，旧官方模板探针不能直接套用。
 
 7. **依赖解析位置记录**。首版跳过函数体时漏掉 `complete_extents(body)`，实机冷启动报 `Parser bug: Mismatch in extents tracking stack.`。已在 `3ee4c913` 补齐父函数、位置初始化与收尾，失败样本剔除。后续改动要检查浏览器控制台并执行完整开场。
+
+8. **8 个热点渲染/脚本 C++ 源文件局部改 `-O2`（已证伪撤回）**：
+   - 将 `gdscript_vm` / `rasterizer_scene_gles3` 等 8 个热文件由 Godot Web 默认 `-Os` 改为 `-O2` 后，单函数 `RasterizerSceneGLES3::render_scene()` 体积由 `119.7 → 161.8 KiB`（`+42 KiB`），触发 V8 TurboFan 编译膨胀，导致 Chrome Renderer RSS 在 3D 渲染后全线暴涨 **`+45..+58 MiB`**（冷 `605 → 651`、暖 `544 → 601`、户外 `618 → 670 MiB`）且 `max_task_ms` 恶化（`562 → 586 ms`）。已彻底回退，保持 Godot Web 默认 `-Os`。
+
+9. **全局 Binaryen `--one-caller-inline-max-function-size=100` 拆大函数（已证伪撤回）**：
+   - 全局限制 Binaryen 单调用点内联阈值虽压低 `index.wasm`（`20.85 → 20.80 MiB`）、选档 RSS（`481.9 → 449.2 MiB`）与标题冷 RSS（`-9.5 MiB`），但拆出 1,686 个分散函数后在 3D 户外运行期促使 V8 TurboFan 同时编译更多独立函数，反而令 4× 户外五场景 Renderer RSS 全线反涨 **`+22..+25 MiB`**（`618–629 → 642–652 MiB`）。已舍弃未合入。
+
+10. **岛内高顶点静态树木（`TreeSculptMesh` + `TreeGroundEmbrace`）转流式 `MultiMeshInstance3D` 合批（已证伪撤回）**：
+    - 在两版原型（全局合批与 `32m × 32m` 象限分桶 + 零 VBO 复制共享 `ArrayMesh`）中，虽然户外每帧绘制次数再降 `35–59` 次/帧、Renderer RSS 降 `1.3–6.9 MiB`，但因为岛内单棵雕塑树约 `~1,000` 顶点且原本拥有精确逐树视锥剔除，合批进 `MultiMesh` 导致视锥边缘树群过绘以及跨区流式重传缓冲，实测令 4× 户外五场景 GPU 进程 CPU 全线反涨 `+0.6%`、Renderer CPU 全线反涨 `+0.6–1.2%`、`sustained 1% Low` 由 `41.99 → 39.13 FPS` 且 CDP `gpu/angle/metal` 反增 `+2.25 MiB`。小物体（草花/水果/地平线远景）适合 `MultiMesh`，高顶点且频繁跨区流式的岛内主树保持逐树精确视锥剔除更优，已彻底回退。
 
 ### 5.3 会话交接与多 Agent 硬守则（`pirten/gpt-6.3-astra` 必守）
 

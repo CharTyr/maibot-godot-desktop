@@ -19,7 +19,7 @@ const MANNEQUIN_SKIN := Color("#EFE4D2")
 const MAX_CACHE_ENTRIES := 320
 const MAX_BAKES_PER_FRAME := 2
 const THUMB_PITCH_DEG := -18.0
-const LIGHT_DIR := Vector3(0.42, 0.72, 0.56)
+const LIGHT_DIR := Vector3(0.62, 0.42, 0.66)
 
 # Curated Nintendo-cozy eye color presets (strictly zero pure-black)
 const EYE_PRESETS: Array[Dictionary] = [
@@ -1179,23 +1179,174 @@ static func _project_pt(p_rig: Vector3, model_rot: Basis, cam_rot: Basis, y_comp
 	return cam_rot * pw
 
 
+static func _apply_overhang_ao_bytes(buf: PackedByteArray, zbuf: PackedFloat32Array, w: int, h: int, ss: int, lx_sgn: float) -> void:
+	## Subtle screen-space depth-step contact shadow on the supersampled buffer:
+	## bangs overhanging the forehead, hat brims over hair, and front cheek locks over rear/side hair
+	## cast a clean, warm micro-shadow so overlapping voxel planes read with unmistakable 3D depth.
+	var dx_l := int(roundf(lx_sgn * float(maxi(1, ss / 2))))
+	var dy_up := maxi(1, int(roundf(float(ss) * 0.75)))
+	var dy_up2 := maxi(1, int(roundf(float(ss) * 0.5)))
+	var dx_side := int(roundf(lx_sgn * float(maxi(1, int(roundf(float(ss) * 0.65))))))
+	var z_thresh_v := 0.036
+	var z_thresh_h := 0.045
+	for y in range(h):
+		var row_i := y * w
+		for x in range(w):
+			var idx := row_i + x
+			var o := idx * 4
+			if buf[o + 3] < 128:
+				continue
+			var zc := zbuf[idx]
+			var occ_hits := 0
+			# 1. Overhead / light-side overhang (hat brim -> bangs, bangs -> forehead)
+			var nx1 := x + dx_l
+			var ny1 := y - dy_up
+			if nx1 >= 0 and nx1 < w and ny1 >= 0 and ny1 < h:
+				var ni1 := ny1 * w + nx1
+				if buf[ni1 * 4 + 3] >= 128 and (zbuf[ni1] - zc) > z_thresh_v:
+					occ_hits += 1
+			var ny2 := y - dy_up2
+			if ny2 >= 0 and ny2 < h:
+				var ni2 := ny2 * w + x
+				if buf[ni2 * 4 + 3] >= 128 and (zbuf[ni2] - zc) > z_thresh_v:
+					occ_hits += 1
+			# 2. Lateral depth step (front cheek lock -> recessed side/back hair)
+			var nx3 := x + dx_side
+			if nx3 >= 0 and nx3 < w:
+				var ni3 := row_i + nx3
+				if buf[ni3 * 4 + 3] >= 128 and (zbuf[ni3] - zc) > z_thresh_h:
+					occ_hits += 1
+			if occ_hits > 0:
+				var f_r := 0.80 if occ_hits >= 2 else 0.88
+				var f_g := 0.77 if occ_hits >= 2 else 0.86
+				var f_b := 0.84 if occ_hits >= 2 else 0.91
+				buf[o] = maxi(14, int(roundf(float(buf[o]) * f_r)))
+				buf[o + 1] = maxi(11, int(roundf(float(buf[o + 1]) * f_g)))
+				buf[o + 2] = maxi(11, int(roundf(float(buf[o + 2]) * f_b)))
+
+
+static func _downsample_medoid_bytes(hi_buf: PackedByteArray, hi_w: int, hi_h: int, dst_w: int, dst_h: int, ss: int) -> PackedByteArray:
+	## Coverage-thresholded integer RGB medoid downsampling (ss x ss -> 1 px):
+	## preserves crisp quantized pixel-art colors with ZERO bilinear muddiness and ZERO dropped 1px slivers.
+	var out := PackedByteArray()
+	out.resize(dst_w * dst_h * 4)
+	out.fill(0)
+	var min_cov := 7 if ss >= 4 else (4 if ss == 3 else 2)
+	var sample_os := PackedInt32Array()
+	sample_os.resize(ss * ss)
+	for dy in range(dst_h):
+		var sy0 := dy * ss
+		var dst_row := dy * dst_w
+		for dx in range(dst_w):
+			var sx0 := dx * ss
+			var occ := 0
+			var sr := 0
+			var sg := 0
+			var sb := 0
+			for ky in range(ss):
+				var srow := (sy0 + ky) * hi_w
+				for kx in range(ss):
+					var so := (srow + sx0 + kx) * 4
+					if hi_buf[so + 3] >= 128:
+						sample_os[occ] = so
+						occ += 1
+						sr += hi_buf[so]
+						sg += hi_buf[so + 1]
+						sb += hi_buf[so + 2]
+			if occ < min_cov:
+				continue
+			var best_o := sample_os[0]
+			if occ >= 3:
+				var mr := sr / occ
+				var mg := sg / occ
+				var mb := sb / occ
+				var best_d := 2147483647
+				for k in range(occ):
+					var so := sample_os[k]
+					var dr := hi_buf[so] - mr
+					var dg := hi_buf[so + 1] - mg
+					var db := hi_buf[so + 2] - mb
+					var d2 := dr * dr + dg * dg + db * db
+					if d2 < best_d:
+						best_d = d2
+						best_o = so
+						if best_d == 0:
+							break
+			var doff := (dst_row + dx) * 4
+			out[doff] = hi_buf[best_o]
+			out[doff + 1] = hi_buf[best_o + 1]
+			out[doff + 2] = hi_buf[best_o + 2]
+			out[doff + 3] = 255
+	return out
+
+
+static func _despeckle_orphans_bytes(buf: PackedByteArray, w: int, h: int) -> void:
+	## Clear isolated 1px orphan specks (0 cardinal neighbors and <=1 diagonal neighbor) before outlining.
+	var src := buf.duplicate()
+	for y in range(1, h - 1):
+		var row_i := y * w
+		for x in range(1, w - 1):
+			var idx := row_i + x
+			var o := idx * 4
+			if src[o + 3] < 128:
+				continue
+			if src[(idx - 1) * 4 + 3] < 128 and src[(idx + 1) * 4 + 3] < 128 and src[(idx - w) * 4 + 3] < 128 and src[(idx + w) * 4 + 3] < 128:
+				var nd := (
+					(1 if src[(idx - w - 1) * 4 + 3] >= 128 else 0)
+					+ (1 if src[(idx - w + 1) * 4 + 3] >= 128 else 0)
+					+ (1 if src[(idx + w - 1) * 4 + 3] >= 128 else 0)
+					+ (1 if src[(idx + w + 1) * 4 + 3] >= 128 else 0)
+				)
+				if nd <= 1:
+					buf[o + 3] = 0
+
+
+static func _compute_directional_shade_lin(n_world: Vector3, light_n: Vector3, depth_behind_m: float) -> Color:
+	## Crisp 3D directional cel shading with unmistakable Front vs. Top vs. Side vs. Underside separation
+	## across ALL hair colors (orange, purple, blue, white, black) + gentle depth-recession shading for back hair.
+	var d := n_world.dot(light_n)
+	var shade_srgb: Color
+	if n_world.y > 0.68 and d > 0.12:
+		# Sunlit top plane (crown / hat top)
+		shade_srgb = Color(1.03, 1.02, 0.99)
+	elif d >= 0.36:
+		# Front lit plane (clean, vibrant, flattering for skin/eyes/bangs)
+		shade_srgb = Color(0.99, 0.98, 0.97)
+	elif d >= -0.06:
+		# Mid oblique plane (bevels, angled ear sides, softly turned hair locks)
+		shade_srgb = Color(0.82, 0.80, 0.86)
+	elif d >= -0.52 and n_world.y >= -0.45:
+		# Shaded side plane (clear ~36% value drop, balanced warm-plum shadow so purple/blue hair reads 3D too!)
+		shade_srgb = Color(0.64, 0.61, 0.71)
+	else:
+		# Deep underside / overhang shadow (never near pure black)
+		shade_srgb = Color(0.51, 0.48, 0.58)
+	# Gentle depth-recession falloff pushes rear/side-recessed hair cleanly behind the front face & bangs
+	if depth_behind_m > 0.22:
+		var rec_t := clampf((depth_behind_m - 0.22) / 0.85, 0.0, 1.0)
+		var rec_srgb := Color(1.0, 1.0, 1.0).lerp(Color(0.84, 0.82, 0.89), rec_t)
+		shade_srgb = Color(shade_srgb.r * rec_srgb.r, shade_srgb.g * rec_srgb.g, shade_srgb.b * rec_srgb.b, 1.0)
+	return shade_srgb.srgb_to_linear()
+
+
 static func _render_cpu_quads_thumb(
-	raw_quads: Array, sheets: Dictionary, yaw_deg: float, pitch_deg: float, canvas_side: int = 58
+	raw_quads: Array, sheets: Dictionary, yaw_deg: float, pitch_deg: float,
+	canvas_side: int = 58, supersample: int = 2, exact_side: int = 0
 ) -> ImageTexture:
 	_ensure_luts()
 	var packed_sheets := _pack_sheet_bytes(sheets)
 	var model_rot := Basis(Vector3.UP, deg_to_rad(yaw_deg))
 	var cam_rot := Basis(Vector3.RIGHT, -deg_to_rad(pitch_deg))
 	var y_comp := 1.0 / maxf(cos(deg_to_rad(absf(pitch_deg))), 0.72)
-	var light_n := LIGHT_DIR.normalized()
-	var shadow_lin := Color(0.76, 0.78, 0.89).srgb_to_linear()
-	var lit_lin := Color(1.0, 0.99, 0.97).srgb_to_linear()
+	var lx_sgn := 1.0 if yaw_deg >= 0.0 else -1.0
+	var light_n := Vector3(LIGHT_DIR.x * lx_sgn, LIGHT_DIR.y, LIGHT_DIR.z).normalized()
 
-	var quads: Array = []
+	var pre_quads: Array = []
 	var min_x := INF
 	var max_x := -INF
 	var min_y := INF
 	var max_y := -INF
+	var max_z := -INF
 	for q_v in raw_quads:
 		var q: Array = q_v
 		var n_world := (model_rot * (q[5] as Vector3)).normalized()
@@ -1218,32 +1369,114 @@ static func _render_cpu_quads_thumb(
 		max_x = maxf(max_x, maxf(maxf(q0.x, q1.x), maxf(q2.x, q3.x)))
 		min_y = minf(min_y, minf(minf(q0.y, q1.y), minf(q2.y, q3.y)))
 		max_y = maxf(max_y, maxf(maxf(q0.y, q1.y), maxf(q2.y, q3.y)))
-		var ndotl := n_world.dot(light_n) * 0.5 + 0.5
-		var stepped := (0.68 if ndotl >= 0.42 else 0.0) + (0.32 if ndotl >= 0.74 else 0.0)
-		var shade_lin := shadow_lin.lerp(lit_lin, stepped)
-		var tint: Color = q[6] as Color
-		var tint_lin := tint.srgb_to_linear()
-		var mult := Color(tint_lin.r * shade_lin.r, tint_lin.g * shade_lin.g, tint_lin.b * shade_lin.b, 1.0)
-		quads.append([sh, r, q0, q1, q2, q3, mult])
+		var qz_max := maxf(maxf(q0.z, q1.z), maxf(q2.z, q3.z))
+		if qz_max > max_z:
+			max_z = qz_max
+		pre_quads.append([sh, r, q0, q1, q2, q3, n_world, q[6] as Color])
 
-	if quads.is_empty() or not is_finite(min_x):
+	if pre_quads.is_empty() or not is_finite(min_x):
 		return null
 
-	var pad := 4.0
+	var quads: Array = []
+	for pq_v in pre_quads:
+		var pq: Array = pq_v
+		var q0: Vector3 = pq[2] as Vector3
+		var q1: Vector3 = pq[3] as Vector3
+		var q2: Vector3 = pq[4] as Vector3
+		var q3: Vector3 = pq[5] as Vector3
+		var qz_avg := (q0.z + q1.z + q2.z + q3.z) * 0.25
+		var shade_lin := _compute_directional_shade_lin(pq[6] as Vector3, light_n, maxf(0.0, max_z - qz_avg))
+		var tint_lin := (pq[7] as Color).srgb_to_linear()
+		var mult := Color(tint_lin.r * shade_lin.r, tint_lin.g * shade_lin.g, tint_lin.b * shade_lin.b, 1.0)
+		quads.append([pq[0], pq[1], q0, q1, q2, q3, mult])
+
+	var ss := clampi(supersample, 1, 4)
 	var span_x := maxf(0.05, max_x - min_x)
 	var span_y := maxf(0.05, max_y - min_y)
-	var avail := float(canvas_side) - pad * 2.0
-	var scale_px := minf(avail / span_x, avail / span_y)
 	var cx := (min_x + max_x) * 0.5
 	var cy := (min_y + max_y) * 0.5
-	var half_c := float(canvas_side) * 0.5
 
-	var buf := PackedByteArray()
-	buf.resize(canvas_side * canvas_side * 4)
-	buf.fill(0)
-	var zbuf := PackedFloat32Array()
-	zbuf.resize(canvas_side * canvas_side)
-	zbuf.fill(-1e9)
+	if exact_side > 0:
+		# Exact 1:1 logical-uipx output (zero fractional nearest-neighbor downscaling!):
+		# outer 1px transparent ring + 1px unbroken chromatic outline + centered inner silhouette.
+		var out_side := maxi(16, exact_side)
+		var inner_side := maxi(12, out_side - 4)
+		var hi_side := inner_side * ss
+		var hi_avail := maxf(4.0, float(hi_side) - 1.0)
+		var hi_scale_px := minf(hi_avail / span_x, hi_avail / span_y)
+		var half_hi := float(hi_side) * 0.5
+
+		var hi_buf := PackedByteArray()
+		hi_buf.resize(hi_side * hi_side * 4)
+		hi_buf.fill(0)
+		var hi_zbuf := PackedFloat32Array()
+		hi_zbuf.resize(hi_side * hi_side)
+		hi_zbuf.fill(-1e9)
+
+		for qd_v in quads:
+			var qd: Array = qd_v
+			var sh: Dictionary = qd[0] as Dictionary
+			var r: Rect2i = qd[1] as Rect2i
+			var q0: Vector3 = qd[2] as Vector3
+			var q1: Vector3 = qd[3] as Vector3
+			var q2: Vector3 = qd[4] as Vector3
+			var q3: Vector3 = qd[5] as Vector3
+			var mult: Color = qd[6] as Color
+			var s0 := Vector3(half_hi + (q0.x - cx) * hi_scale_px, half_hi - (q0.y - cy) * hi_scale_px, q0.z)
+			var s1 := Vector3(half_hi + (q1.x - cx) * hi_scale_px, half_hi - (q1.y - cy) * hi_scale_px, q1.z)
+			var s2 := Vector3(half_hi + (q2.x - cx) * hi_scale_px, half_hi - (q2.y - cy) * hi_scale_px, q2.z)
+			var s3 := Vector3(half_hi + (q3.x - cx) * hi_scale_px, half_hi - (q3.y - cy) * hi_scale_px, q3.z)
+			_raster_tri_bytes(hi_buf, hi_side, hi_side, hi_zbuf, sh, r, s0, s1, s3, Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, 1.0), mult)
+			_raster_tri_bytes(hi_buf, hi_side, hi_side, hi_zbuf, sh, r, s0, s3, s2, Vector2(0.0, 0.0), Vector2(1.0, 1.0), Vector2(0.0, 1.0), mult)
+
+		_apply_overhang_ao_bytes(hi_buf, hi_zbuf, hi_side, hi_side, ss, lx_sgn)
+		var inner_buf := _downsample_medoid_bytes(hi_buf, hi_side, hi_side, inner_side, inner_side, ss) if ss > 1 else hi_buf
+
+		# Re-center the downsampled opaque bounding box cleanly inside [2, out_side - 2]
+		var bx0 := inner_side
+		var by0 := inner_side
+		var bx1 := -1
+		var by1 := -1
+		for y in range(inner_side):
+			var ro := y * inner_side * 4
+			for x in range(inner_side):
+				if inner_buf[ro + x * 4 + 3] >= 128:
+					if x < bx0: bx0 = x
+					if x > bx1: bx1 = x
+					if y < by0: by0 = y
+					if y > by1: by1 = y
+		if bx1 < bx0 or by1 < by0:
+			return null
+		var uw := bx1 - bx0 + 1
+		var uh := by1 - by0 + 1
+		var out_buf := PackedByteArray()
+		out_buf.resize(out_side * out_side * 4)
+		out_buf.fill(0)
+		var ox := 2 + (inner_side - uw) / 2
+		var oy := 2 + (inner_side - uh) / 2
+		for y in range(uh):
+			var sr := ((by0 + y) * inner_side + bx0) * 4
+			var dr := ((oy + y) * out_side + ox) * 4
+			for i in range(uw * 4):
+				out_buf[dr + i] = inner_buf[sr + i]
+		_despeckle_orphans_bytes(out_buf, out_side, out_side)
+		_apply_chromatic_outline_bytes(out_buf, out_side, out_side)
+		var exact_img := Image.create_from_data(out_side, out_side, false, Image.FORMAT_RGBA8, out_buf)
+		return ImageTexture.create_from_image(exact_img)
+
+	# Standard auto-cropped square thumbnail (Character Studio / Wardrobe / Passport headless)
+	var pad := 4.0
+	var avail := float(canvas_side) - pad * 2.0
+	var hi_c := canvas_side * ss
+	var scale_px := minf(avail / span_x, avail / span_y) * float(ss)
+	var half_c := float(hi_c) * 0.5
+
+	var hi_buf2 := PackedByteArray()
+	hi_buf2.resize(hi_c * hi_c * 4)
+	hi_buf2.fill(0)
+	var hi_zbuf2 := PackedFloat32Array()
+	hi_zbuf2.resize(hi_c * hi_c)
+	hi_zbuf2.fill(-1e9)
 
 	for qd_v in quads:
 		var qd: Array = qd_v
@@ -1258,9 +1491,12 @@ static func _render_cpu_quads_thumb(
 		var s1 := Vector3(half_c + (q1.x - cx) * scale_px, half_c - (q1.y - cy) * scale_px, q1.z)
 		var s2 := Vector3(half_c + (q2.x - cx) * scale_px, half_c - (q2.y - cy) * scale_px, q2.z)
 		var s3 := Vector3(half_c + (q3.x - cx) * scale_px, half_c - (q3.y - cy) * scale_px, q3.z)
-		_raster_tri_bytes(buf, canvas_side, canvas_side, zbuf, sh, r, s0, s1, s3, Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, 1.0), mult)
-		_raster_tri_bytes(buf, canvas_side, canvas_side, zbuf, sh, r, s0, s3, s2, Vector2(0.0, 0.0), Vector2(1.0, 1.0), Vector2(0.0, 1.0), mult)
+		_raster_tri_bytes(hi_buf2, hi_c, hi_c, hi_zbuf2, sh, r, s0, s1, s3, Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, 1.0), mult)
+		_raster_tri_bytes(hi_buf2, hi_c, hi_c, hi_zbuf2, sh, r, s0, s3, s2, Vector2(0.0, 0.0), Vector2(1.0, 1.0), Vector2(0.0, 1.0), mult)
 
+	_apply_overhang_ao_bytes(hi_buf2, hi_zbuf2, hi_c, hi_c, ss, lx_sgn)
+	var buf := _downsample_medoid_bytes(hi_buf2, hi_c, hi_c, canvas_side, canvas_side, ss) if ss > 1 else hi_buf2
+	_despeckle_orphans_bytes(buf, canvas_side, canvas_side)
 	_apply_chromatic_outline_bytes(buf, canvas_side, canvas_side)
 	return _crop_square_tex_from_bytes(buf, canvas_side, canvas_side, 2, 42)
 

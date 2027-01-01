@@ -23,9 +23,9 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 
 const MAX_RAIL_RESIDENTS: int = 8
 const PAIR_SEAM_GAP: float = 1.0
-const HEAD_PORTRAIT_YAW_DEG: float = 11.0
-const HEAD_PORTRAIT_PITCH_DEG: float = -5.5
-const HEAD_PORTRAIT_CANVAS_PX: int = 56
+const HEAD_PORTRAIT_YAW_DEG: float = 14.5
+const HEAD_PORTRAIT_PITCH_DEG: float = -8.0
+const HEAD_PORTRAIT_CANVAS_PX: int = 31
 const HOVER_CHIP_COLD_DELAY_S: float = 0.200
 const HOVER_CHIP_WARM_WINDOW_MS: int = 150
 
@@ -501,7 +501,7 @@ static func render_pure_head_portrait(book: PaintBook, canvas_side: int = HEAD_P
 		else:
 			clipped_quads.append(q)
 
-	return StudioThumbs._render_cpu_quads_thumb(clipped_quads, sheets, HEAD_PORTRAIT_YAW_DEG, HEAD_PORTRAIT_PITCH_DEG, canvas_side)
+	return StudioThumbs._render_cpu_quads_thumb(clipped_quads, sheets, HEAD_PORTRAIT_YAW_DEG, HEAD_PORTRAIT_PITCH_DEG, canvas_side, 4, canvas_side)
 
 
 static func _head_inputs(book: PaintBook) -> Array:
@@ -519,9 +519,21 @@ static func _head_inputs(book: PaintBook) -> Array:
 	return inputs
 
 
-func get_resident_portrait(cid: String) -> Texture2D:
+func _resolve_portrait_target_side(target_side: int = 0) -> int:
+	if target_side > 0:
+		return clampi(target_side, 18, 56)
+	if not _slot_rects.is_empty():
+		var sr0: Rect2 = _slot_rects[0]
+		var inner_side := int(floorf(minf(sr0.size.x - 2.0, sr0.size.y - 3.0)))
+		if inner_side >= 18:
+			return clampi(inner_side, 18, 56)
+	return HEAD_PORTRAIT_CANVAS_PX
+
+
+func get_resident_portrait(cid: String, target_side: int = 0) -> Texture2D:
 	var key := cid.strip_edges().to_lower()
-	var sig := _compute_portrait_sig(key)
+	var side := _resolve_portrait_target_side(target_side)
+	var sig := "%s@%d" % [_compute_portrait_sig(key), side]
 	var cached: Dictionary = _portrait_cache.get(key, {}) as Dictionary
 	if String(cached.get("sig", "")) == sig and cached.get("tex", null) is Texture2D:
 		return cached["tex"] as Texture2D
@@ -563,16 +575,16 @@ func get_resident_portrait(cid: String) -> Texture2D:
 		var book := Bridge.book_from_recipe(look, key)
 		if book != null:
 			inputs = _head_inputs(book)
-			if inputs == cached.get("inputs", []) and cached.get("tex") is Texture2D:
+			if int(cached.get("side", 0)) == side and inputs == cached.get("inputs", []) and cached.get("tex") is Texture2D:
 				cached["sig"] = sig
 				return cached["tex"] as Texture2D
-			tex = render_pure_head_portrait(book, HEAD_PORTRAIT_CANVAS_PX)
+			tex = render_pure_head_portrait(book, side)
 	if tex == null:
 		inputs = []
 		var live_key := "isle_player_live" if key == "clover" else ("isle_manager_live" if key == "starter_uchi" else ("isle_resident_" + key))
 		tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), live_key)
 	if tex != null:
-		_portrait_cache[key] = {"sig": sig, "tex": tex, "inputs": inputs}
+		_portrait_cache[key] = {"sig": sig, "side": side, "tex": tex, "inputs": inputs}
 	return tex
 
 
@@ -1365,15 +1377,20 @@ func _draw() -> void:
 				var ring_c := M.COL_ON_SIDE if is_held else (Color("#E28B44") if is_helper else M.COL_HOT)
 				M._draw_round_box(self, face_r.grow(-1.0), Color(0, 0, 0, 0), ring_c, 1, 4)
 
-		# Real 11-deg micro-turned pure-head resident portrait
-		var tex := get_resident_portrait(cid)
+		# Real 14.5-deg micro-turned pure-head resident portrait baked 1:1 to exact slot uipx!
+		# Built-in 1px transparent outer ring sits inside the 1px border/ring cleanly with zero fractional downscale.
+		var pad_p := 1.0
+		var inner_r := Rect2(portrait_face_r.position.x + pad_p, portrait_face_r.position.y + pad_p, maxf(8.0, portrait_face_r.size.x - pad_p * 2.0), maxf(8.0, portrait_face_r.size.y - pad_p * 2.0))
+		var target_side := clampi(int(floorf(minf(inner_r.size.x, inner_r.size.y))), 18, 56)
+		var tex := get_resident_portrait(cid, target_side)
 		if tex != null:
-			var pad_p := 1.0 if r.size.x <= 28.0 else 2.0
-			var inner_r := Rect2(portrait_face_r.position.x + pad_p, portrait_face_r.position.y + pad_p, maxf(8.0, portrait_face_r.size.x - pad_p * 2.0), maxf(8.0, portrait_face_r.size.y - pad_p * 2.0))
 			var tsz := tex.get_size()
-			var sc := minf(inner_r.size.x / maxf(1.0, tsz.x), inner_r.size.y / maxf(1.0, tsz.y))
-			var dw := maxf(8.0, roundf(tsz.x * sc))
-			var dh := maxf(8.0, roundf(tsz.y * sc))
+			var dw := tsz.x
+			var dh := tsz.y
+			if dw > inner_r.size.x or dh > inner_r.size.y:
+				var sc := minf(inner_r.size.x / maxf(1.0, dw), inner_r.size.y / maxf(1.0, dh))
+				dw = maxf(8.0, roundf(dw * sc))
+				dh = maxf(8.0, roundf(dh * sc))
 			var dx := floorf(inner_r.position.x + (inner_r.size.x - dw) * 0.5)
 			var dy := floorf(inner_r.position.y + (inner_r.size.y - dh) * 0.5)
 			draw_texture_rect(tex, Rect2(dx, dy, dw, dh), false, Color(1.0, 1.0, 1.0, alpha))

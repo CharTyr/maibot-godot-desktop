@@ -18,7 +18,7 @@ const Y_COMP := 1.0 / cos(deg_to_rad(28.5))
 const POSE_YAW_DEG: Array[float] = [0.0, 34.0, 66.0, 180.0, -66.0, -34.0, 0.0]
 const FRONT_HEAD_YAW_DEG := 12.0
 
-static var _light_dir: Vector3 = Vector3(0.42, 0.72, 0.56).normalized()
+static var _light_dir: Vector3 = Vector3(0.62, 0.42, 0.66).normalized()
 
 
 static func render_recipe_pose(recipe: Dictionary, pose: int, blink: bool = false, char_id: String = "", walk_swing: float = 0.0) -> Image:
@@ -636,10 +636,20 @@ static func _raster_quad(
 	var s2 := Vector3(origin_x + q2.x * scale_px, origin_y - q2.y * scale_px, q2.z)
 	var s3 := Vector3(origin_x + q3.x * scale_px, origin_y - q3.y * scale_px, q3.z)
 
-	# Crisp stepped cel shading matching voxel_character.gdshader in linear light space
-	var ndotl := n_world.dot(_light_dir) * 0.5 + 0.5
-	var stepped := (0.68 if ndotl >= 0.42 else 0.0) + (0.32 if ndotl >= 0.74 else 0.0)
-	var shade_lin := Color(0.76, 0.78, 0.89).srgb_to_linear().lerp(Color(1.0, 0.99, 0.97).srgb_to_linear(), stepped)
+	# Crisp directional cel shading separating Front, Top, Oblique, Side & Underside planes clearly
+	var d := n_world.dot(_light_dir)
+	var shade_srgb: Color
+	if n_world.y > 0.68 and d > 0.12:
+		shade_srgb = Color(1.03, 1.02, 0.99)
+	elif d >= 0.36:
+		shade_srgb = Color(0.99, 0.98, 0.97)
+	elif d >= -0.06:
+		shade_srgb = Color(0.82, 0.80, 0.86)
+	elif d >= -0.52 and n_world.y >= -0.45:
+		shade_srgb = Color(0.64, 0.61, 0.71)
+	else:
+		shade_srgb = Color(0.51, 0.48, 0.58)
+	var shade_lin := shade_srgb.srgb_to_linear()
 	var tint_lin := tint.srgb_to_linear()
 	var mult := Color(tint_lin.r * shade_lin.r, tint_lin.g * shade_lin.g, tint_lin.b * shade_lin.b, 1.0)
 

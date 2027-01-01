@@ -10,7 +10,6 @@ const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 const Routine = preload("res://scripts/isle/agents/isle_routine.gd")
-const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
@@ -874,7 +873,7 @@ func _enter(k: Node, option: Dictionary) -> void:
 		if not _stage_follows_clover(k):
 			_end_plan("failed", "stage_busy")
 			return
-		CabinUi.enter(k)
+		k.CabinUi.enter(k)
 		if not k.is_interior_active() or k.interior_stage.site_id != Cabin.SITE:
 			_end_plan("failed", "entry_failed")
 			return

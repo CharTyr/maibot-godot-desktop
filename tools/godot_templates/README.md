@@ -43,6 +43,10 @@ Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom
 
 ## 3. 本地 SCons 编译参考
 
+桌面端在干净的 Godot `4.7.2-stable` 源码目录中先执行 `git apply --include='modules/gdscript/*' "$tools_dir/web-compiled-dependencies.patch"`，只复用脚本编译优化。Web 端应用完整补丁。两个平台应分别使用独立的源码目录。
+
+本机发布构建优先使用与版本和架构匹配的本地模板，Web 放在 `.web-build-cache/local/4.7.2.stable/web_nothreads_release.zip`，Apple Silicon 放在 `.macos-build-cache/local/4.7.2.stable/macos_arm64_release.zip`。显式指定的模板地址、仓库和 `--official-template-only` 优先。替换本地文件后再次构建即可生效。构建日志会列出实际使用的模板。
+
 先检出 `godotengine/godot` 对应 tag（如 `4.7.2-stable`），再执行：
 
 ```bash
@@ -58,10 +62,15 @@ python3 "$tools_dir/check_web_dependencies.py" --godot godot \
   --template bin/godot.web.template_release.wasm32.nothreads.zip --chromium /path/to/chromium
 
 # macOS arm64 / x86_64
-scons platform=macos target=template_release arch=arm64 lto=full \
+# 保留读屏以及 Metal、Vulkan 和 ANGLE 支持。先准备好 MoltenVK，再安装以下构建依赖。
+python3 misc/scripts/install_accesskit.py
+python3 misc/scripts/install_angle.py
+scons platform=macos target=template_release arch=arm64 lto=full module_astcenc_enabled=yes \
   profile="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(sysctl -n hw.ncpu)"
-scons platform=macos target=template_release arch=x86_64 lto=full \
+scons platform=macos target=template_release arch=x86_64 lto=full module_astcenc_enabled=yes \
   profile="$(pwd)/../MaiValley/tools/godot_templates/custom.py" -j"$(sysctl -n hw.ncpu)"
+python3 "$tools_dir/check_web_dependencies.py" --godot godot \
+  --macos-binary "bin/godot.macos.template_release.$(uname -m)"
 
 # Windows x86_64（Linux MinGW-w64 POSIX 线程交叉编译）
 scons platform=windows target=template_release arch=x86_64 use_mingw=yes lto=none \

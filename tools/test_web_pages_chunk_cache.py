@@ -1387,6 +1387,22 @@ run().catch((err) => {{
                 elif mode == "supported":
                     self.assertNotIn(None, requests)
 
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_local_release_template_preserves_explicit_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            local = cache / "local/4.7.2.stable/web_nothreads_release.zip"
+            local.parent.mkdir(parents=True)
+            local.write_bytes(_make_valid_zip_bytes({"godot.wasm": b"local"}))
+            installed = bwp.ensure_web_templates("4.7.2-stable", cache)
+            self.assertEqual((installed / local.name).read_bytes(), local.read_bytes())
+            choose = bwp.resolve_custom_web_template_url
+            self.assertEqual(choose("4.7.2-stable", local_template=local, official_template_only=True), "")
+            self.assertIn("/other/repo/", choose("4.7.2-stable", local_template=local,
+                                                custom_template_repo="other/repo"))
+            os.environ["MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL"] = "https://example.org/custom.zip"
+            self.assertEqual(choose("4.7.2-stable", local_template=local), "https://example.org/custom.zip")
+
     def test_rebuilt_local_web_template_is_read_again_at_the_same_url(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             template = Path(td) / "godot.web.zip"

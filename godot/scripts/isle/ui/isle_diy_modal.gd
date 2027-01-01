@@ -271,7 +271,6 @@ func _build_name_edit() -> void:
 	_name_edit = LineEdit.new()
 	_name_edit.name = "DishNameEdit"
 	_name_edit.max_length = IsleProceduralCookingScript.MAX_DISH_NAME_LEN
-	_name_edit.placeholder_text = "自拟菜名"
 	_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_name_edit.context_menu_enabled = false
 	_name_edit.visible = false
@@ -292,6 +291,7 @@ func _build_name_edit() -> void:
 		queue_redraw()
 	)
 	add_child(_name_edit)
+	_name_edit.placeholder_text = "自拟菜名"
 
 
 func _sync_name_edit_visibility() -> void:

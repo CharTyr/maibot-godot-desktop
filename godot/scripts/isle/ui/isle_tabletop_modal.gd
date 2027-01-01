@@ -355,7 +355,6 @@ func _build_child_controls() -> void:
 
 func _make_line_edit(ph: String, max_len: int) -> LineEdit:
 	var le := LineEdit.new()
-	le.placeholder_text = ph
 	le.max_length = max_len
 	le.visible = false
 	le.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -370,6 +369,7 @@ func _make_line_edit(ph: String, max_len: int) -> LineEdit:
 		le.add_theme_font_override("font", f)
 		le.add_theme_font_size_override("font_size", 12)
 	add_child(le)
+	le.placeholder_text = ph
 	return le
 
 

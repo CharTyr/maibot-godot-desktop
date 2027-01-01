@@ -719,7 +719,6 @@ func _ensure_stage_built() -> void:
 	_chat_composer.name = "DesktopPetChatComposer"
 	_chat_composer.visible = false
 	_chat_composer.max_length = 400
-	_chat_composer.placeholder_text = "和麦麦聊点什么"
 	_chat_composer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	var pf := M.get_body_font()
 	if pf != null:
@@ -736,6 +735,7 @@ func _ensure_stage_built() -> void:
 		_queue_overlay_redraw()
 	)
 	_overlay_ctrl.add_child(_chat_composer)
+	_chat_composer.placeholder_text = "和麦麦聊点什么"
 
 	_menu_layer = Control.new()
 	_menu_layer.name = "DesktopPetMenuLayer"

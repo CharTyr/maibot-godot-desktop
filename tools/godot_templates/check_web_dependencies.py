@@ -1,4 +1,4 @@
-"""Exercise cached dependency analysis against an actual single-threaded Web export."""
+"""Exercise cached dependency analysis in a Web export or macOS release template."""
 import argparse
 import json
 import shutil
@@ -10,8 +10,6 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-
-from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_web_pages as web
@@ -130,7 +128,10 @@ static func check() -> Array:
 MAIN = """extends Node
 
 func _check_trimmed_modules() -> bool:
-    # 1. TextServerFallback + FreeType + FontFile/FontVariation (Chinese + English + TextEdit wrap)
+    # 1. Preserve the editor's mixed-script text shaping in release builds.
+    if not TextServerManager.get_primary_interface().has_feature(TextServer.FEATURE_SHAPING):
+        push_error("Missing text shaping support")
+        return false
     var font := load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
     if font == null:
         push_error("Failed to load FontFile")
@@ -269,17 +270,21 @@ func _ready() -> void:
             return
         pins.append(script)
     print("MV_DEPENDENCIES_OK ", pins.size())
+    if not OS.has_feature("web"):
+        get_tree().quit()
 """
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--godot", default="godot")
-    parser.add_argument("--template", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--template", type=Path)
+    mode.add_argument("--macos-binary", type=Path, help="Run the same probes on a native template executable")
     parser.add_argument("--chromium")
     args = parser.parse_args()
-    if not args.template.is_file():
-        parser.error("Expected a Web template zip")
+    if not (args.template or args.macos_binary).is_file():
+        parser.error("Expected a Web template zip or a native macOS executable")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         project, dist = root / "project", root / "dist"
@@ -287,10 +292,11 @@ def main():
         shutil.copytree(web.GODOT_PROJECT, project, ignore=shutil.ignore_patterns(".godot", "tools"))
         paths = sorted("res://" + p.relative_to(project).as_posix() for p in (project / "scripts").rglob("*.gd"))
         config = project / "project.godot"
-        original = 'run/main_scene.web="res://scenes/web_boot.tscn"'
-        if not paths or original not in config.read_text():
-            raise RuntimeError("Expected game scripts and the Web boot scene")
-        config.write_text(config.read_text().replace(original, 'run/main_scene.web="res://probe.tscn"'))
+        setting = "run/main_scene" if args.macos_binary else "run/main_scene.web"
+        original = next((line for line in config.read_text().splitlines() if line.startswith(setting + "=")), "")
+        if not paths or not original:
+            raise RuntimeError("Expected game scripts and a boot scene")
+        config.write_text(config.read_text().replace(original, setting + '="res://probe.tscn"'))
         (project / "probe.tscn").write_text(
             '[gd_scene format=3]\n[ext_resource type="Script" path="res://probe.gd" id="1"]\n'
             '[node name="Probe" type="Node"]\nscript = ExtResource("1")\n')
@@ -302,17 +308,40 @@ def main():
             ("probe", MAIN.replace("SCRIPT_PATHS", json.dumps(paths))),
         ]:
             (project / (name + ".gd")).write_text(src)
-        target = dist / "index.html"
-        templates = web.ensure_web_templates(
-            "4.7.2-stable", root / "cache", custom_template_url=args.template.resolve().as_uri())
-        (project / "export_presets.cfg").write_text(web._build_export_presets_cfg(
-            target, web.DEFAULT_SHELL_HTML, templates / "web_nothreads_release.zip"))
+        if args.macos_binary:
+            import build_macos_app as mac
+            templates = root / "templates"
+            templates.mkdir()
+            target = dist / "probe.pck"
+            preset = mac._build_macos_export_presets_cfg(dist / "probe.app", templates / "macos.zip")
+            export = ["--export-pack", "macOS", str(target)]
+        else:
+            target = dist / "index.html"
+            templates = web.ensure_web_templates(
+                "4.7.2-stable", root / "cache", custom_template_url=args.template.resolve().as_uri())
+            preset = web._build_export_presets_cfg(target, web.DEFAULT_SHELL_HTML, templates / "web_nothreads_release.zip")
+            export = ["--export-release", "Web", str(target)]
+        (project / "export_presets.cfg").write_text(preset)
         env = web._prepare_isolated_export_env(templates, "4.7.2.stable", root)
-        for step in (["--import", "--quit"], ["--export-release", "Web", str(target)]):
+        for step in (["--import", "--quit"], export):
             run = subprocess.run([args.godot, "--headless", "--path", str(project), *step],
                                  env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             if run.returncode or "SCRIPT ERROR" in run.stdout:
                 raise RuntimeError(run.stdout[-2000:])
+        if args.macos_binary:
+            # Release templates discover the sibling pack by executable name.
+            executable = dist / "probe"
+            shutil.copy2(args.macos_binary, executable)
+            result = subprocess.run(
+                [str(executable), "--headless", "--quit-after", "120", "--", "--no-resident-gateway"],
+                cwd=dist, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=90)
+            expected = f"MV_DEPENDENCIES_OK {len(paths)}"
+            if result.returncode or "ERROR:" in result.stdout or expected not in result.stdout.splitlines():
+                raise RuntimeError(result.stdout[-3000:])
+            print(expected)
+            return
+
+        from playwright.sync_api import sync_playwright
         with zipfile.ZipFile(args.template) as template:
             if template.read("godot.wasm") != (dist / "index.wasm").read_bytes():
                 raise RuntimeError("Export used a different Web template")

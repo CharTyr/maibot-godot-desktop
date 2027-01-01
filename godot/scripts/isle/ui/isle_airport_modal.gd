@@ -67,12 +67,12 @@ func _ready() -> void:
 	open.pressed.connect(_travel.bind(true))
 	open.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(open)
-	_invite.placeholder_text = "输入家园暗号"
 	M.style_compact_input(_invite)
 	_invite.max_length = 8
 	_invite.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_invite.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(_invite)
+	_invite.placeholder_text = "输入家园暗号"
 	var visit := MBtn.new("plane", "", "normal", Vector2(112, 24), false, "前往他人家园")
 	visit.pressed.connect(_travel.bind(false))
 	visit.mouse_entered.connect(_clear_info_hover)

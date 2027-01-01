@@ -170,7 +170,6 @@ func _ensure_controls() -> void:
 
 	_name_edit = LineEdit.new()
 	_name_edit.max_length = 10
-	_name_edit.placeholder_text = "称呼"
 	_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_name_edit.add_theme_font_size_override("font_size", 12)
 	_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
@@ -182,10 +181,10 @@ func _ensure_controls() -> void:
 		chosen_name = t
 	)
 	add_child(_name_edit)
+	_name_edit.placeholder_text = "称呼"
 
 	_partner_name_edit = LineEdit.new()
 	_partner_name_edit.max_length = 12
-	_partner_name_edit.placeholder_text = IsleOnboardingScript.DEFAULT_PARTNER_NAME
 	_partner_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_partner_name_edit.add_theme_font_size_override("font_size", 12)
 	_partner_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
@@ -198,10 +197,10 @@ func _ensure_controls() -> void:
 	)
 	_partner_name_edit.visible = false
 	add_child(_partner_name_edit)
+	_partner_name_edit.placeholder_text = IsleOnboardingScript.DEFAULT_PARTNER_NAME
 
 	_island_name_edit = LineEdit.new()
 	_island_name_edit.max_length = 12
-	_island_name_edit.placeholder_text = "家园名称"
 	_island_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_island_name_edit.add_theme_font_size_override("font_size", 12)
 	_island_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
@@ -218,6 +217,7 @@ func _ensure_controls() -> void:
 	)
 	_island_name_edit.visible = false
 	add_child(_island_name_edit)
+	_island_name_edit.placeholder_text = "家园名称"
 
 	_region_btn = MBtn.new("map", "切换海岛或湖区地貌", "mint", Vector2(118, 30), false, "切至湖区")
 	_region_btn.pressed.connect(func() -> void:
@@ -833,6 +833,8 @@ func open_naming(default_island: String = "MaiValley") -> void:
 func close_ui() -> void:
 	IsleMotionScript.cancel_motion(self, true, false)
 	_release_candidates()
+	custom_player_preview_tex = null
+	custom_partner_preview_tex = null
 	var was_checkin := (mode == "checkin")
 	mode = "none"
 	feedback_text = ""

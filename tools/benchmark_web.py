@@ -8,6 +8,7 @@ at check-in with fixed Godot user arguments. All pages use a disposable profile.
 --startup-only ends after these loads. --title-only times the default launch through the
 settled title on both visits and presses Enter on the second visit to verify a real slot opens.
 --profile adds renderer/GPU-process CPU time and RSS, plus WebGL work counters.
+On macOS it also reports the renderer's physical footprint and lifetime peak.
 --check-pan inspects Chrome composited images in a separate run from frame timing.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
@@ -105,6 +106,27 @@ def renderer_rss(page):
     return rss_mib(renderer_pid(page))
 
 
+def physical_footprint(pid):
+    """macOS process charge, excluding clean shared pages counted in RSS."""
+    if sys.platform != "darwin":
+        return {}
+    import ctypes
+
+    # sys/resource.h, rusage_info_v4. The initial UUID spans two uint64 slots.
+    class Usage(ctypes.Structure):
+        _fields_ = [("prefix", ctypes.c_uint64 * 9),
+                    ("ri_phys_footprint", ctypes.c_uint64),
+                    ("counters", ctypes.c_uint64 * 20),
+                    ("ri_lifetime_max_phys_footprint", ctypes.c_uint64),
+                    ("tail", ctypes.c_uint64 * 6)]
+
+    info = Usage()
+    if ctypes.CDLL(None, use_errno=True).proc_pid_rusage(pid, 4, ctypes.byref(info)):
+        raise OSError(ctypes.get_errno(), f"Cannot read physical footprint for PID {pid}")
+    return {"renderer_footprint_mib": round(info.ri_phys_footprint / 1048576, 1),
+            "renderer_peak_footprint_mib": round(info.ri_lifetime_max_phys_footprint / 1048576, 1)}
+
+
 class ProcessProbe:
     """CPU seconds for this renderer and the disposable browser's GPU process, not GPU time."""
 
@@ -121,7 +143,8 @@ class ProcessProbe:
         if before.keys() != after.keys() or self.pid not in after:
             raise RuntimeError("Browser process changed during measurement")
         cpu = {pid: (after[pid] - before[pid]) * 100000 / duration for pid in after}
-        row = {"renderer_cpu_pct": round(cpu.pop(self.pid), 2), "rss_mib": rss_mib(self.pid)}
+        row = {"renderer_cpu_pct": round(cpu.pop(self.pid), 2), "rss_mib": rss_mib(self.pid),
+               **physical_footprint(self.pid)}
         if cpu:
             row["gpu_process_cpu_pct"] = round(sum(cpu.values()), 2)
             row["gpu_process_rss_mib"] = round(sum(rss_mib(pid) for pid in cpu), 1)
@@ -379,7 +402,7 @@ def title_timing(page, enter):
     memory = ProcessProbe(page)
     try:
         pids = memory.snapshot()
-        rss = {"renderer_rss_mib": rss_mib(memory.pid),
+        rss = {"renderer_rss_mib": rss_mib(memory.pid), **physical_footprint(memory.pid),
                "gpu_process_rss_mib": sum(rss_mib(p) for p in pids if p != memory.pid)}
     finally:
         memory.cdp.detach()

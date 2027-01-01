@@ -216,7 +216,6 @@ func _ready() -> void:
 
 	_name_edit = LineEdit.new()
 	_name_edit.max_length = 14
-	_name_edit.placeholder_text = "图案名称"
 	_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_name_edit.context_menu_enabled = false
 	_name_edit.visible = false
@@ -237,6 +236,7 @@ func _ready() -> void:
 	)
 	add_child(_fitting_stage)
 	add_child(_name_edit)
+	_name_edit.placeholder_text = "图案名称"
 	_rebuild_garment_choices()
 
 

@@ -18,7 +18,7 @@
 #                              AudioStreamOggVorbis, FontFile/FontVariation,
 #                              ImageTexture, Geometry2D (clipper2),
 #                              StaticBody3D/Area3D/CollisionShape3D.
-#   - Zero runtime refs (0)  : TextServerAdvanced (ICU/HarfBuzz), OpenXR/WebXR,
+#   - Zero runtime refs (0)  : OpenXR/WebXR,
 #                              Navigation2D/3D (custom IsleTileNav), CSG,
 #                              GridMap, 2D physics, Jolt, ENet/Multiplayer/
 #                              WebRTC/UPNP, Theora/MP3/InteractiveMusic/Camera,
@@ -56,12 +56,12 @@ disable_navigation_3d = "yes"
 disable_xr = "yes"
 module_godot_physics_3d_enabled = "yes"
 
-# GDScript runtime and binary pixel TTF font rendering via lightweight fallback
-# text server (replaces ~10 MiB ICU/HarfBuzz `text_server_adv`; Simplified
-# Chinese + English + pixel font rendering are unaffected).
+# Keep the official text shaping path. The fallback server changes glyph
+# advances in mixed CJK and numeric labels even with the same pixel TTF.
 module_gdscript_enabled = "yes"
 module_freetype_enabled = "yes"
-module_text_server_fb_enabled = "yes"
+module_text_server_adv_enabled = "yes"
+module_text_server_fb_enabled = "no"
 
 # Harbor RSA-2048 auth (`Crypto` / `CryptoKey`), HTTPS/WSS (`TLSOptions`),
 # multiplayer & resident relay (`WebSocketPeer`), and pattern matching (`RegEx`).
@@ -78,9 +78,6 @@ module_webp_enabled = "yes"
 # -----------------------------------------------------------------------------
 # Safely Stripped Modules (Verified 0 Runtime References Across godot/)
 # -----------------------------------------------------------------------------
-# Heavy ICU/HarfBuzz text shaping (replaced by `module_text_server_fb_enabled`).
-module_text_server_adv_enabled = "no"
-
 # Custom NDJSON gateway protocol; built-in JSON-RPC is unused.
 module_jsonrpc_enabled = "no"
 
@@ -123,6 +120,7 @@ module_visual_shader_enabled = "no"
 module_objectdb_profiler_enabled = "no"
 
 # Unused image & GPU texture format decoders/encoders (project uses PNG -> .ctex/WebP).
+# macOS overrides this to yes because its ANGLE backend links against astcenc.
 module_astcenc_enabled = "no"
 module_hdr_enabled = "no"
 module_dds_enabled = "no"

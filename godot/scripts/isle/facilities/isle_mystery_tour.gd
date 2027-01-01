@@ -16,7 +16,10 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
-const IsleTourIslandGenScript = preload("res://scripts/isle/world/isle_tour_island_gen.gd")
+
+
+static func _tour_gen_script() -> Script:
+	return load("res://scripts/isle/world/isle_tour_island_gen.gd") as Script
 
 const VALID_ARCHETYPES: Array[String] = [
 	"sister_fruit", "bamboo_grove", "money_rock_isle", "tarantula_atoll",
@@ -162,6 +165,7 @@ static func build_daily_charted_routes(day_key: int, world_seed: int, home_is_la
 	##   (1) Phenomenon Modifier: rain / meteor / rare_flora / fog
 	##   (2) Uncharted Random: weighted random archetype & independent biome roll
 	## Uniform cost across all 3 routes: 1x nook_miles_ticket (1,200 印记, sell_price = 0).
+	var tour_gen := _tour_gen_script()
 	var routes: Array[Dictionary] = []
 	var dk := maxi(0, day_key)
 
@@ -174,7 +178,7 @@ static func build_daily_charted_routes(day_key: int, world_seed: int, home_is_la
 		"route_kind": "opposite_biome",
 		"day_key": dk,
 		"slot_label_zh": "异地貌航线",
-		"title_zh": IsleTourIslandGenScript.archetype_display_name(opp_arch, opp_is_lake),
+		"title_zh": String(tour_gen.call("archetype_display_name", opp_arch, opp_is_lake)),
 		"archetype_id": opp_arch,
 		"biome": opp_biome,
 		"is_lake": opp_is_lake,
@@ -194,9 +198,10 @@ static func build_daily_charted_routes(day_key: int, world_seed: int, home_is_la
 
 	# Route 1: Daily Phenomenon Modifier Route (rain / meteor / rare_flora / fog)
 	var prng := IsleRngScript.for_stream(world_seed, "daily_charted_phenomenon_v1", dk * 173 + 29)
-	var phen_idx := prng.randi_range(0, IsleTourIslandGenScript.DAILY_PHENOMENA.size() - 1)
-	var phen_id: String = IsleTourIslandGenScript.DAILY_PHENOMENA[phen_idx]
-	var phen_def: Dictionary = IsleTourIslandGenScript.get_phenomenon_def(phen_id)
+	var daily_phen: Array = tour_gen.get("DAILY_PHENOMENA") as Array
+	var phen_idx := prng.randi_range(0, daily_phen.size() - 1)
+	var phen_id: String = String(daily_phen[phen_idx])
+	var phen_def: Dictionary = tour_gen.call("get_phenomenon_def", phen_id) as Dictionary
 	var phen_pool: Array[String] = []
 	match phen_id:
 		"rare_flora":
@@ -208,7 +213,7 @@ static func build_daily_charted_routes(day_key: int, world_seed: int, home_is_la
 		_: # "rain"
 			phen_pool = ["sister_fruit", "bamboo_grove", "coastal_reef_isle", "alpine_lake_isle"]
 	var phen_arch: String = phen_pool[prng.randi_range(0, phen_pool.size() - 1)]
-	var phen_biome: String = IsleTourIslandGenScript.resolve_tour_biome(phen_arch, world_seed + dk * 41, 1)
+	var phen_biome: String = String(tour_gen.call("resolve_tour_biome", phen_arch, world_seed + dk * 41, 1))
 	var phen_is_lake := (phen_biome == "lake")
 	var phen_lbl := String(phen_def.get("label_zh", "特殊天象"))
 	var phen_biome_lbl := "淡水湖洲" if phen_is_lake else "海岛秘境"
@@ -217,7 +222,7 @@ static func build_daily_charted_routes(day_key: int, world_seed: int, home_is_la
 		"route_kind": "phenomenon",
 		"day_key": dk,
 		"slot_label_zh": "天象异变",
-		"title_zh": IsleTourIslandGenScript.archetype_display_name(phen_arch, phen_is_lake),
+		"title_zh": String(tour_gen.call("archetype_display_name", phen_arch, phen_is_lake)),
 		"archetype_id": phen_arch,
 		"biome": phen_biome,
 		"is_lake": phen_is_lake,
@@ -381,7 +386,7 @@ func depart_with_ticket(
 
 	# Note: When defer_runtime=true (Kernel transactional path), do NOT activate tour_map or write_fence
 	# until AFTER session.commit_op persists cleanly to disk (prevents P1-02 leaked runtime state on save fail!).
-	var norm_phen := IsleTourIslandGenScript.normalize_phenomenon(eff_phen)
+	var norm_phen: String = String(_tour_gen_script().call("normalize_phenomenon", eff_phen))
 	var plan := {
 		"ok": true,
 		"archetype_id": aid,
@@ -405,7 +410,8 @@ func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -
 	var raw_aid := String(plan.get("archetype_id", "sister_fruit"))
 	var aid := raw_aid if _is_valid_archetype_id(raw_aid) else "sister_fruit"
 	var fb := String(plan.get("force_biome", ""))
-	var phen := IsleTourIslandGenScript.normalize_phenomenon(String(plan.get("phenomenon", "none")))
+	var tour_gen := _tour_gen_script()
+	var phen: String = String(tour_gen.call("normalize_phenomenon", String(plan.get("phenomenon", "none"))))
 	var rid := String(plan.get("route_id", ""))
 	var recruit_vid := String(plan.get("recruit_vid", ""))
 	var t_seed := int(plan.get("tour_seed", 101))
@@ -419,7 +425,7 @@ func activate_tour_runtime(main_tile_map: IsleTileMapScript, plan: Dictionary) -
 	active_phenomenon = phen
 	active_route_id = rid
 
-	tour_info = IsleTourIslandGenScript.generate_tour_island(aid, t_seed, n_fruit, recruit_vid, maxi(1, tours_taken), fb, phen)
+	tour_info = tour_gen.call("generate_tour_island", aid, t_seed, n_fruit, recruit_vid, maxi(1, tours_taken), fb, phen) as Dictionary
 	tour_map = tour_info["tile_map"] as IsleTileMapScript
 	_tour_base_terrain_rev = tour_map.terrain_revision
 	tour_nav = IsleTileNavScript.new()
@@ -797,7 +803,7 @@ func import_tour_ephemeral(snap: Dictionary) -> void:
 	if not is_active or tour_map == null:
 		return
 	if snap.has("active_phenomenon"):
-		active_phenomenon = IsleTourIslandGenScript.normalize_phenomenon(String(snap.get("active_phenomenon", "none")))
+		active_phenomenon = String(_tour_gen_script().call("normalize_phenomenon", String(snap.get("active_phenomenon", "none"))))
 	if snap.has("active_route_id"):
 		active_route_id = String(snap.get("active_route_id", ""))
 	if bool(snap.get("fast", false)) and tour_map.terrain_revision == int(snap.get("terrain_rev", -1)) and snap.get("placements") is Dictionary:

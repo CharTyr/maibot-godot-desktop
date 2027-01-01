@@ -1169,7 +1169,7 @@ func _test_phase5b_ownership_settlement() -> void:
 	fake_net.current_room_id = "home-P5OPS1"
 	_assert(k.home_visit.scene.install(k, g_view), "5B-2.13a Installed guest scene for home_ops ownership test")
 	k.home_visit.scene.bind_scene(k, true, true)
-	var room_scope := k.home_visit.ops._room()
+	var room_scope: String = String(k.home_visit.ops._room())
 
 	# Queue 2 shop_buy_req (one ok, one failed -> Bell refund!) & 2 home_op_req (`place` failed restore, `harvest` ok goods)
 	var c3_bells_0 := int(wl3.pocket_bells) + int(wl3.abd_bells)
@@ -1178,15 +1178,15 @@ func _test_phase5b_ownership_settlement() -> void:
 	var cl_cherry_0 := pk1.count_item("fruit_cherry")
 	var c3_stool_pre := pk3.count_item("furn_wooden_chair")
 
-	var buy_ok_q := k.home_visit.ops._queue("tx_ok_1", {"t": "shop_buy_req", "tx_id": "tx_ok_1", "unit_id": "u_ok_1", "price_g": 800, "zone": "cabin:left"}, -1, "fruit_pear", cid3)
-	var buy_fail_q := k.home_visit.ops._queue("tx_fail_1", {"t": "shop_buy_req", "tx_id": "tx_fail_1", "unit_id": "u_fail_1", "price_g": 1200, "zone": "cabin:left"}, -1, "fruit_orange", cid3)
+	var buy_ok_q: Dictionary = k.home_visit.ops._queue("tx_ok_1", {"t": "shop_buy_req", "tx_id": "tx_ok_1", "unit_id": "u_ok_1", "price_g": 800, "zone": "cabin:left"}, -1, "fruit_pear", cid3)
+	var buy_fail_q: Dictionary = k.home_visit.ops._queue("tx_fail_1", {"t": "shop_buy_req", "tx_id": "tx_fail_1", "unit_id": "u_fail_1", "price_g": 1200, "zone": "cabin:left"}, -1, "fruit_orange", cid3)
 	var pl_slot_op := -1
 	for si in range(pk3.capacity):
 		if String(pk3.get_slot(si).get("id", "")) == "furn_wooden_chair":
 			pl_slot_op = si
 			break
-	var op_pl_q := k.home_visit.ops._queue("op_place_1", {"t": "home_op_req", "req_id": "op_place_1", "op": "place", "zone": "outdoors", "args": {"item_id": "furn_wooden_chair"}}, pl_slot_op, "", cid3)
-	var op_hv_q := k.home_visit.ops._queue("op_harv_1", {"t": "home_op_req", "req_id": "op_harv_1", "op": "shake_tree", "zone": "outdoors", "args": {}}, -1, "", cid3)
+	var op_pl_q: Dictionary = k.home_visit.ops._queue("op_place_1", {"t": "home_op_req", "req_id": "op_place_1", "op": "place", "zone": "outdoors", "args": {"item_id": "furn_wooden_chair"}}, pl_slot_op, "", cid3)
+	var op_hv_q: Dictionary = k.home_visit.ops._queue("op_harv_1", {"t": "home_op_req", "req_id": "op_harv_1", "op": "shake_tree", "zone": "outdoors", "args": {}}, -1, "", cid3)
 	_assert(
 		bool(buy_ok_q.get("ok", false)) and bool(buy_fail_q.get("ok", false)) and bool(op_pl_q.get("ok", false)) and bool(op_hv_q.get("ok", false))
 		and int(wl3.pocket_bells) + int(wl3.abd_bells) == c3_bells_0 - 2000
@@ -1521,11 +1521,11 @@ func _test_phase5b_snapshot_privacy_and_exteriors() -> void:
 	)
 	# Guest can_enter permissions unchanged (visitor blocked from private house, assist allowed in unlocked main/back but blocked from locked upstairs)
 	k.home_visit.tier = "visitor"
-	var vis_blk_home := not k.home_visit.can_enter("home:player", "main")
-	var vis_ok_cab := k.home_visit.can_enter(k.Cabin.SITE, "main")
+	var vis_blk_home: bool = not bool(k.home_visit.can_enter("home:player", "main"))
+	var vis_ok_cab: bool = bool(k.home_visit.can_enter(k.Cabin.SITE, "main"))
 	k.home_visit.tier = "assist"
-	var ast_ok_main := k.home_visit.can_enter("home:player", "main")
-	var ast_blk_up := not k.home_visit.can_enter("home:player", "upstairs")
+	var ast_ok_main: bool = bool(k.home_visit.can_enter("home:player", "main"))
+	var ast_blk_up: bool = not bool(k.home_visit.can_enter("home:player", "upstairs"))
 	_assert(vis_blk_home and vis_ok_cab and ast_ok_main and ast_blk_up, "5B-4.6 Guest home_visit.can_enter permissions unchanged across visitor & assist tiers", [vis_blk_home, vis_ok_cab, ast_ok_main, ast_blk_up])
 
 	k.home_visit.finish("结束串门")
@@ -1918,7 +1918,7 @@ func _check_round1_adversarial_regressions() -> void:
 	k.set_view_resident(cid3, true)
 	_assert(k.is_interior_active() and k.get_active_stage_home_id() == hid2, "R1.P2-3 host active stage viewing home_000002")
 	var ch_d := k.home.find_room_item("main", chair_uid_h1)
-	var host_in_r := k.home_visit.ops._indoor({
+	var host_in_r: Dictionary = k.home_visit.ops._indoor({
 		"zone": "home:main", "cx": float(ch_d.x2) * 0.5, "cz": float(ch_d.z2) * 0.5,
 		"op": "stow", "args": {"pid": chair_uid_h1, "cx": 0.0, "cz": 0.0, "rot": 0},
 	})
@@ -1937,7 +1937,7 @@ func _check_round1_adversarial_regressions() -> void:
 		wl3.pocket_bells = 99999
 		wl3.abd_bells = 1000
 		k.harbor_net.current_room_id = "home-P3REF"
-		var rscope := k.home_visit.ops._room()
+		var rscope: String = String(k.home_visit.ops._room())
 		k.nook_miles.home_pending["tx_p3_ref"] = {
 			"room": rscope, "room_id": "home-P3REF",
 			"wire": {"t": "shop_buy_req", "tx_id": "tx_p3_ref", "unit_id": "u_ref", "price_g": 1500, "zone": "cabin:left"},
@@ -2154,7 +2154,7 @@ func _check_round1_adversarial_regressions() -> void:
 	var cl_sleep_r := _gw_submit(gw, cd_cl, "clover", "set_rest", {"mode": "sleep", "uid": "p5_hb_bed"})
 	_assert(bool(cl_sleep_r.get("ok", false)), "R1.P1-7 setup Clover sleeping in home_clover/back", cl_sleep_r)
 	k.harbor_net.server_base_url = "http://127.0.0.1:19999"
-	var early_start := k.home_visit.start(false, "ABCDEF", true, cid3)
+	var early_start: Dictionary = k.home_visit.start(false, "ABCDEF", true, cid3)
 	_assert(bool(early_start.get("ok", false)), "R1.P1-7 early VISIT_HOME start accepted", early_start)
 	k.home_visit.finish("提前取消")
 	k.harbor_net.server_base_url = ""

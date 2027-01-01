@@ -298,6 +298,7 @@ def resolve_custom_web_template_url(
     *,
     custom_template_url: str = "",
     custom_template_repo: str = "",
+    local_template: Optional[Path] = None,
     official_template_only: bool = False,
 ) -> str:
     """Resolves the preferred custom slim Web template URL, or returns `""` when disabled."""
@@ -310,11 +311,10 @@ def resolve_custom_web_template_url(
     ):
         if cand:
             return cand
-    repo = (
-        custom_template_repo.strip()
-        or os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_REPO", "").strip()
-        or DEFAULT_CUSTOM_TEMPLATE_REPO
-    ).strip("/")
+    override = custom_template_repo.strip() or os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_REPO", "").strip()
+    if not override and local_template is not None and local_template.is_file():
+        return local_template.resolve().as_uri()
+    repo = (override or DEFAULT_CUSTOM_TEMPLATE_REPO).strip("/")
     if not repo:
         return ""
     return f"https://github.com/{repo}/releases/download/godot-templates-{godot_version}/web_nothreads_release.zip"
@@ -393,6 +393,7 @@ def ensure_web_templates(
             godot_version,
             custom_template_url=custom_template_url,
             custom_template_repo=custom_template_repo,
+            local_template=cache_dir / "local" / tpl_ver / "web_nothreads_release.zip",
             official_template_only=official_template_only,
         )
         if custom_url:

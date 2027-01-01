@@ -24,7 +24,7 @@ func check(k: IsleKernel) -> void:
 			k._harbor_tables_by_id.test = {"furn_uid":"lamp"}
 		var before := items.duplicate(true)
 		for action in ["move","rotate","stow"]:
-			var res := k.home_visit.ops._indoor({"zone":"home:main","cx":-1,"cz":0,"op":action,"args":{"pid":"desk","cx":0,"cz":0}})
+			var res: Dictionary = k.home_visit.ops._indoor({"zone":"home:main","cx":-1,"cz":0,"op":action,"args":{"pid":"desk","cx":0,"cz":0}})
 			_assert(res.get("reason") == "protected" and items == before,guard+" blocks group "+action,res)
 		k._harbor_tables_by_id.clear()
 	items.pop_back()
@@ -64,7 +64,7 @@ func check(k: IsleKernel) -> void:
 	k.harbor_peers.add_or_update_peer({"fp_id":GUEST,"zone":"outdoors","held_tool":"camp_axe_iron"})
 	for i in 4:
 		msg.req_id = "wood%d" % i
-		var ack := k.home_visit.ops.authorize(msg)
+		var ack: Dictionary = k.home_visit.ops.authorize(msg)
 		if i < 3:
 			_assert(bool(ack.get("ok", false)), "iron axe chop %d succeeds" % i, ack)
 		else:
@@ -137,7 +137,7 @@ func _check_guest_furniture_ownership(k: IsleKernel) -> void:
 
 	# 1. Guest placement is stamped with guest provenance + that guest's fingerprint.
 	var c1 := cells[1]
-	var place1 := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_place_1", "cx": stand_c.x, "cz": stand_c.y, "args": {"item_id": chair, "cx": c1.x, "cz": c1.y, "rot": 0}})
+	var place1: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_place_1", "cx": stand_c.x, "cz": stand_c.y, "args": {"item_id": chair, "cx": c1.x, "cz": c1.y, "rot": 0}})
 	var pid1 := String((place1.get("patch", {}) as Dictionary).get("pid", ""))
 	var meta1: Dictionary = {}
 	if tm.placements.has(pid1):
@@ -152,16 +152,16 @@ func _check_guest_furniture_ownership(k: IsleKernel) -> void:
 		return
 
 	# 2. The same guest takes it back: placement leaves the host map, host inventory untouched.
-	var stow1 := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_stow_1", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": pid1}})
+	var stow1: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_stow_1", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": pid1}})
 	var goods1: Array = stow1.get("items", [])
 	_assert(bool(stow1.get("ok", false)) and not tm.placements.has(pid1) and goods1.size() == 1 and String((goods1[0] as Dictionary).get("id", "")) == chair and _count_owned(k, chair) == host_before,
 		"guest take-back returns the item to the guest and never credits the host", [stow1, _count_owned(k, chair), host_before])
 
 	# 3. A different guest cannot take back the first guest's furniture.
 	var c2 := cells[2]
-	var place2 := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_place_2", "cx": stand_c.x, "cz": stand_c.y, "args": {"item_id": chair, "cx": c2.x, "cz": c2.y, "rot": 0}})
+	var place2: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_place_2", "cx": stand_c.x, "cz": stand_c.y, "args": {"item_id": chair, "cx": c2.x, "cz": c2.y, "rot": 0}})
 	var pid2 := String((place2.get("patch", {}) as Dictionary).get("pid", ""))
-	var stow_other := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": other_fp, "req_id": "own_stow_other", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": pid2}})
+	var stow_other: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": other_fp, "req_id": "own_stow_other", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": pid2}})
 	_assert(bool(place2.get("ok", false)) and not pid2.is_empty() and not bool(stow_other.get("ok", false)) and String(stow_other.get("code", "")) == "not_yours" and tm.placements.has(pid2) and _count_owned(k, chair) == host_before,
 		"another guest cannot take back furniture it did not place", [place2, stow_other])
 
@@ -174,7 +174,7 @@ func _check_guest_furniture_ownership(k: IsleKernel) -> void:
 	var c3 := cells[3]
 	var host_pid := "own_host_chair"
 	tm.add_placement({"id": host_pid, "kind": "furniture", "item_id": chair, "cx": c3.x, "cz": c3.y, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": {}})
-	var stow_host := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_stow_host", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": host_pid}})
+	var stow_host: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_stow_host", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": host_pid}})
 	_assert(not bool(stow_host.get("ok", false)) and String(stow_host.get("code", "")) == "not_yours" and tm.placements.has(host_pid) and _count_owned(k, chair) == host_before + 1,
 		"guest cannot stow host-owned furniture", [stow_host, _count_owned(k, chair)])
 	tm.remove_placement(host_pid)
@@ -188,25 +188,25 @@ func _check_guest_furniture_ownership(k: IsleKernel) -> void:
 	var saved_in_items := in_items.duplicate(true)
 	in_items.clear()
 	var host_in_before := _count_owned(k, chair)
-	var in_pl := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_place_1", "cx": 0.0, "cz": 0.0, "args": {"item_id": chair, "cx": 1.0, "cz": 1.0, "rot": 0}})
+	var in_pl: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_place_1", "cx": 0.0, "cz": 0.0, "args": {"item_id": chair, "cx": 1.0, "cz": 1.0, "rot": 0}})
 	var cur_in_items: Array = k.home.rooms.main.items
 	var in_uid := String(cur_in_items[0].get("uid", "")) if cur_in_items.size() == 1 else ""
 	var in_meta: Dictionary = (cur_in_items[0].get("meta", {}) as Dictionary) if (cur_in_items.size() == 1 and cur_in_items[0].get("meta") is Dictionary) else {}
 	_assert(bool(in_pl.get("ok", false)) and not in_uid.is_empty() and String(in_meta.get("placed_by", "")) == "guest" and String(in_meta.get("placed_by_fp", "")) == GUEST,
 		"indoor guest placement records guest provenance and fingerprint", [in_pl, in_meta])
-	var in_stow_other := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": other_fp, "req_id": "own_in_stow_other", "cx": 0.0, "cz": 0.0, "args": {"pid": in_uid}})
+	var in_stow_other: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": other_fp, "req_id": "own_in_stow_other", "cx": 0.0, "cz": 0.0, "args": {"pid": in_uid}})
 	_assert(not bool(in_stow_other.get("ok", false)) and String(in_stow_other.get("code", "")) == "not_yours" and k.home.rooms.main.items.size() == 1,
 		"another guest cannot take back indoor furniture it did not place", in_stow_other)
 	k.home.rooms.main.items.append({"id": chair, "uid": "own_host_in_chair", "x2": -2, "z2": 2, "rot": 0, "meta": {}})
-	var in_stow_host := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_host", "cx": 0.0, "cz": 0.0, "args": {"pid": "own_host_in_chair"}})
+	var in_stow_host: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_host", "cx": 0.0, "cz": 0.0, "args": {"pid": "own_host_in_chair"}})
 	_assert(not bool(in_stow_host.get("ok", false)) and String(in_stow_host.get("code", "")) == "not_yours" and k.home.rooms.main.items.size() == 2,
 		"guest cannot take back host-owned indoor furniture", in_stow_host)
 	k.home.rooms.main.items.append({"id": "furn_wooden_table", "uid": "own_guest_tbl", "x2": -4, "z2": -4, "rot": 0, "meta": {"placed_by": "guest", "placed_by_fp": GUEST}})
 	k.home.rooms.main.items.append({"id": "furn_desk_lamp", "uid": "own_host_lamp_on_guest_tbl", "x2": -3, "z2": -3, "rot": 0, "meta": {}})
-	var in_stow_mixed := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_mixed", "cx": -1.5, "cz": -1.5, "args": {"pid": "own_guest_tbl"}})
+	var in_stow_mixed: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_mixed", "cx": -1.5, "cz": -1.5, "args": {"pid": "own_guest_tbl"}})
 	_assert(not bool(in_stow_mixed.get("ok", false)) and String(in_stow_mixed.get("code", "")) == "not_yours",
 		"guest cannot take back own table while a host item rests on it", in_stow_mixed)
-	var in_stow_self := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_self", "cx": 0.0, "cz": 0.0, "args": {"pid": in_uid}})
+	var in_stow_self: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_self", "cx": 0.0, "cz": 0.0, "args": {"pid": in_uid}})
 	var in_goods: Array = in_stow_self.get("items", [])
 	_assert(bool(in_stow_self.get("ok", false)) and in_goods.size() == 1 and String((in_goods[0] as Dictionary).get("id", "")) == chair and _count_owned(k, chair) == host_in_before,
 		"indoor guest take-back returns item in ACK without crediting host", [in_stow_self, _count_owned(k, chair), host_in_before])
@@ -260,7 +260,7 @@ func _check_harbor_gift_and_surface_group_protection(k: IsleKernel) -> void:
 		var rx := float(item_d.x2) * 0.5
 		var rz := float(item_d.z2) * 0.5
 		for action in ["move", "rotate", "stow"]:
-			var res := k.home_visit.ops._indoor({"zone": "home:main", "cx": rx, "cz": rz, "op": action, "args": {"pid": target_uid, "cx": rx, "cz": rz + 0.5, "rot": 0}})
+			var res: Dictionary = k.home_visit.ops._indoor({"zone": "home:main", "cx": rx, "cz": rz, "op": action, "args": {"pid": target_uid, "cx": rx, "cz": rz + 0.5, "rot": 0}})
 			_assert(not bool(res.get("ok", false)) and String(res.get("reason", "")) == "protected" and items == before_in, "indoor %s rejects %s" % [target_uid, action], res)
 
 	# 2. Indoor place onto locked / dining_active / gift table rejected with zero state change
@@ -271,7 +271,7 @@ func _check_harbor_gift_and_surface_group_protection(k: IsleKernel) -> void:
 	]:
 		var px := float(dest.x2) * 0.5
 		var pz := float(dest.z2) * 0.5
-		var pr := k.home_visit.ops._indoor({"zone": "home:main", "cx": px, "cz": pz, "op": "place", "args": {"item_id": "furn_ceramic_vase", "cx": px, "cz": pz, "rot": 0}})
+		var pr: Dictionary = k.home_visit.ops._indoor({"zone": "home:main", "cx": px, "cz": pz, "op": "place", "args": {"item_id": "furn_ceramic_vase", "cx": px, "cz": pz, "rot": 0}})
 		_assert(not bool(pr.get("ok", false)) and String(pr.get("reason", "")) == "protected" and items == before_in, "indoor place onto %s rejected" % dest.name, pr)
 
 	# 3. Indoor move of unlocked child lamp_free onto locked / dining_active / gift table rejected
@@ -282,11 +282,11 @@ func _check_harbor_gift_and_surface_group_protection(k: IsleKernel) -> void:
 	]:
 		var px := float(dest.x2) * 0.5
 		var pz := float(dest.z2) * 0.5
-		var mr := k.home_visit.ops._indoor({"zone": "home:main", "cx": 1.5, "cz": 1.0, "op": "move", "args": {"pid": "lamp_free", "cx": px, "cz": pz, "rot": 0}})
+		var mr: Dictionary = k.home_visit.ops._indoor({"zone": "home:main", "cx": 1.5, "cz": 1.0, "op": "move", "args": {"pid": "lamp_free", "cx": px, "cz": pz, "rot": 0}})
 		_assert(not bool(mr.get("ok", false)) and items == before_in, "indoor move lamp_free onto %s rejected" % dest.name, mr)
 
 	# 4. Positive control: placing unlocked vase onto unlocked desk_free succeeds
-	var ok_pl := k.home_visit.ops._indoor({"zone": "home:main", "cx": 2.0, "cz": 1.0, "op": "place", "args": {"item_id": "furn_ceramic_vase", "cx": 2.0, "cz": 1.0, "rot": 0}})
+	var ok_pl: Dictionary = k.home_visit.ops._indoor({"zone": "home:main", "cx": 2.0, "cz": 1.0, "op": "place", "args": {"item_id": "furn_ceramic_vase", "cx": 2.0, "cz": 1.0, "rot": 0}})
 	_assert(bool(ok_pl.get("ok", false)), "indoor place onto unlocked desk_free succeeds", ok_pl)
 	items.assign(saved_items)
 
@@ -316,7 +316,7 @@ func _check_harbor_gift_and_surface_group_protection(k: IsleKernel) -> void:
 		var tp: Dictionary = k.tile_map.placements[target_pid]
 		for action in ["move", "rotate", "stow"]:
 			var req_id := "og_%s_%s" % [target_pid, action]
-			var out_ack := k.home_visit.ops.authorize({"t": "home_op_req", "op": action, "zone": "outdoors", "guest_fp": GUEST, "req_id": req_id, "cx": tp.cx, "cz": tp.cz, "args": {"pid": target_pid, "cx": bx, "cz": bz + 4, "rot": 1}})
+			var out_ack: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": action, "zone": "outdoors", "guest_fp": GUEST, "req_id": req_id, "cx": tp.cx, "cz": tp.cz, "args": {"pid": target_pid, "cx": bx, "cz": bz + 4, "rot": 1}})
 			_assert(not bool(out_ack.get("ok", false)) and k.tile_map.placements.has(target_pid), "outdoor %s rejects %s" % [target_pid, action], out_ack)
 
 	# Outdoor place onto NON-ANCHOR cells of multi-cell locked table and table with gift child -> rejected!
@@ -324,9 +324,9 @@ func _check_harbor_gift_and_surface_group_protection(k: IsleKernel) -> void:
 		{"name": "out_tbl_locked_non_anchor", "cx": bx + 4, "cz": bz + 1},
 		{"name": "out_tbl_gift_child_non_anchor", "cx": bx + 4, "cz": bz + 3},
 	]:
-		var pl_ack := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "pl_" + dest.name, "cx": dest.cx, "cz": dest.cz, "args": {"item_id": "furn_ceramic_vase", "cx": dest.cx, "cz": dest.cz, "rot": 0}})
+		var pl_ack: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "pl_" + dest.name, "cx": dest.cx, "cz": dest.cz, "args": {"item_id": "furn_ceramic_vase", "cx": dest.cx, "cz": dest.cz, "rot": 0}})
 		_assert(not bool(pl_ack.get("ok", false)) and String(pl_ack.get("code", "")) == "surface_locked", "outdoor place onto %s rejected" % dest.name, pl_ack)
-		var mv_ack := k.home_visit.ops.authorize({"t": "home_op_req", "op": "move", "zone": "outdoors", "guest_fp": GUEST, "req_id": "mv_" + dest.name, "cx": bx + 5, "cz": bz + 1, "args": {"pid": "out_lamp_free", "cx": dest.cx, "cz": dest.cz, "rot": 0}})
+		var mv_ack: Dictionary = k.home_visit.ops.authorize({"t": "home_op_req", "op": "move", "zone": "outdoors", "guest_fp": GUEST, "req_id": "mv_" + dest.name, "cx": bx + 5, "cz": bz + 1, "args": {"pid": "out_lamp_free", "cx": dest.cx, "cz": dest.cz, "rot": 0}})
 		_assert(not bool(mv_ack.get("ok", false)), "outdoor move lamp_free onto %s rejected" % dest.name, mv_ack)
 
 	for pid_c in created_pids:

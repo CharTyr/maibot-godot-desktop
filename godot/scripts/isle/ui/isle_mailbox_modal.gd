@@ -276,7 +276,6 @@ func _ready() -> void:
 	_board.add_child(_notes)
 	var row := HBoxContainer.new()
 	_board.add_child(row)
-	_text.placeholder_text = "写下留言…"
 	M.style_compact_input(_text)
 	_text.max_length = 120
 	_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -286,6 +285,7 @@ func _ready() -> void:
 			_change_note(true)
 	)
 	row.add_child(_text)
+	_text.placeholder_text = "写下留言…"
 	for label in ["贴留言", "删除所选"]:
 		var is_post: bool = (label == "贴留言")
 		var btn := MBtn.new("", "", "mint" if is_post else "normal", Vector2(78, 28), false, label)

@@ -159,16 +159,35 @@ jobs:
         run: |
           git clone --depth 1 --branch "${{ inputs.godot_version }}" https://github.com/godotengine/godot.git godot-src
 
-      - name: Install Vulkan SDK (MoltenVK) for macOS Forward+
+      - name: Apply streaming GDScript compilation without Web rendering changes
+        if: inputs.godot_version == '4.7.2-stable'
         working-directory: godot-src
-        run: bash misc/scripts/install_vulkan_sdk_macos.sh
+        run: git apply --include='modules/gdscript/*' ../tools/godot_templates/web-compiled-dependencies.patch
+
+      - name: Install macOS screen reader and graphics dependencies
+        working-directory: godot-src
+        run: |
+          python misc/scripts/install_accesskit.py
+          python misc/scripts/install_angle.py
+          bash misc/scripts/install_vulkan_sdk_macos.sh
 
       - name: Compile trimmed macOS ${{ matrix.arch }} template
         working-directory: godot-src
         run: |
-          scons platform=macos target=template_release arch="${{ matrix.arch }}" lto=full accesskit=no \
+          scons platform=macos target=template_release arch="${{ matrix.arch }}" lto=full module_astcenc_enabled=yes \
             profile="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
             -j"$(sysctl -n hw.ncpu)"
+
+      - name: Verify script dependencies on the native macOS architecture
+        if: inputs.godot_version == '4.7.2-stable'
+        run: |
+          if [[ "$(uname -m)" != "${{ matrix.arch }}" ]]; then exit 0; fi
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/godot.zip" \
+            https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_macos.universal.zip
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/editor"
+          python3 tools/godot_templates/check_web_dependencies.py \
+            --godot "$RUNNER_TEMP/editor/Godot.app/Contents/MacOS/Godot" \
+            --macos-binary "godot-src/bin/godot.macos.template_release.${{ matrix.arch }}"
 
       - name: Package macos_${{ matrix.arch }}_release.zip (standard Godot .app skeleton)
         run: |
@@ -215,6 +234,11 @@ jobs:
       - name: Checkout Godot source (${{ inputs.godot_version }})
         run: |
           git clone --depth 1 --branch "${{ inputs.godot_version }}" https://github.com/godotengine/godot.git godot-src
+
+      - name: Apply streaming GDScript compilation without Web rendering changes
+        if: inputs.godot_version == '4.7.2-stable'
+        working-directory: godot-src
+        run: git apply --include='modules/gdscript/*' ../tools/godot_templates/web-compiled-dependencies.patch
 
       - name: Install Direct3D 12 (Mesa NIR & Agility SDK) dependencies
         working-directory: godot-src
@@ -310,9 +334,9 @@ jobs:
                   "size_mib": round(fp.stat().st_size / 1048576.0, 2),
                   "sha256": sha256_file(fp),
               }
+              if godot_ver == "4.7.2-stable":
+                  meta["dependency_patch_sha256"] = sha256_file(Path("tools/godot_templates/web-compiled-dependencies.patch"))
               if fp.name == "web_nothreads_release.zip":
-                  if godot_ver == "4.7.2-stable":
-                      meta["dependency_patch_sha256"] = sha256_file(Path("tools/godot_templates/web-compiled-dependencies.patch"))
                   meta["web_build_profile_sha256"] = sha256_file(Path("tools/godot_templates/web_build_profile.gdbuild"))
                   with zipfile.ZipFile(fp) as zf:
                       wasm_names = [n for n in zf.namelist() if n.endswith(".wasm")]

@@ -3429,7 +3429,6 @@ func _ensure_venue_name_edit() -> void:
 	_venue_name_edit = LineEdit.new()
 	_venue_name_edit.name = "VenueNameEdit"
 	_venue_name_edit.max_length = 16
-	_venue_name_edit.placeholder_text = "主宅"
 	_venue_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_venue_name_edit.context_menu_enabled = false
 	_venue_name_edit.visible = false
@@ -3451,6 +3450,7 @@ func _ensure_venue_name_edit() -> void:
 		queue_redraw()
 	)
 	add_child(_venue_name_edit)
+	_venue_name_edit.placeholder_text = "主宅"
 
 
 func _sync_venue_name_edit() -> void:

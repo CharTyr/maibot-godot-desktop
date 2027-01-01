@@ -149,7 +149,6 @@ func _build_line_edits() -> void:
 
 	_chat_input = LineEdit.new()
 	_chat_input.name = "HarborChatLineEdit"
-	_chat_input.placeholder_text = "向身边旅人说点什么…"
 	_chat_input.max_length = 100
 	_chat_input.visible = false
 	_chat_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -165,10 +164,10 @@ func _build_line_edits() -> void:
 	_chat_input.text_changed.connect(_on_chat_text_changed)
 	_chat_input.text_submitted.connect(_on_chat_text_submitted)
 	add_child(_chat_input)
+	_chat_input.placeholder_text = "向身边旅人说点什么…"
 
 	_passcode_input = LineEdit.new()
 	_passcode_input.name = "HarborPasscodeLineEdit"
-	_passcode_input.placeholder_text = "输入航线暗号"
 	_passcode_input.max_length = 12
 	_passcode_input.visible = false
 	_passcode_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -183,6 +182,7 @@ func _build_line_edits() -> void:
 		_passcode_input.add_theme_font_size_override("font_size", 12)
 	_passcode_input.text_submitted.connect(func(_t: String) -> void: _submit_passcode_input())
 	add_child(_passcode_input)
+	_passcode_input.placeholder_text = "输入航线暗号"
 
 
 func _hide_panel_proxies() -> void:

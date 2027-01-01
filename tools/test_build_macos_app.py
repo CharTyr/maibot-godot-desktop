@@ -24,6 +24,26 @@ import build_macos_app as bma  # noqa: E402
 
 
 class TestBuildMacOSApp(unittest.TestCase):
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_local_release_template_is_arch_specific_and_refreshed(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            local = cache / "local/4.7.2.stable/macos_arm64_release.zip"
+            local.parent.mkdir(parents=True)
+            for data in (b"original", b"rebuilt"):
+                with zipfile.ZipFile(local, "w") as zf:
+                    zf.writestr("macos_template.app/Contents/MacOS/godot_macos_release.universal", data)
+                installed = bma.ensure_macos_templates("4.7.2-stable", cache, arch="arm64")
+                self.assertEqual((installed / "macos.zip").read_bytes(), local.read_bytes())
+            choose = bma.resolve_custom_macos_template_urls
+            self.assertEqual(choose("4.7.2-stable", local_template=local, official_template_only=True), [])
+            self.assertIn("/other/repo/", choose("4.7.2-stable", local_template=local,
+                                                 custom_template_repo="other/repo")[0])
+            with mock.patch.object(bma, "_download_custom_template_zip", side_effect=RuntimeError("remote")) as get:
+                with self.assertRaisesRegex(RuntimeError, "remote"):
+                    bma.ensure_macos_templates("4.7.2-stable", cache, arch="x86_64")
+                self.assertTrue(get.call_args.args[0].endswith("/macos_x86_64_release.zip"))
+
     def test_export_presets_cfg_contains_mid_fstep_and_exclude_tools(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

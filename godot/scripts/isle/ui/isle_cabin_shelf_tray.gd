@@ -1164,7 +1164,6 @@ func _ensure_stall_name_edit() -> void:
 	_stall_name_edit = LineEdit.new()
 	_stall_name_edit.name = "StallNameEdit"
 	_stall_name_edit.max_length = 16
-	_stall_name_edit.placeholder_text = "露天小摊"
 	_stall_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_stall_name_edit.context_menu_enabled = false
 	_stall_name_edit.visible = false
@@ -1185,6 +1184,7 @@ func _ensure_stall_name_edit() -> void:
 		queue_redraw()
 	)
 	add_child(_stall_name_edit)
+	_stall_name_edit.placeholder_text = "露天小摊"
 
 
 func _hide_stall_name_edit() -> void:

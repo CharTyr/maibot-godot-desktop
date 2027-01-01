@@ -8,9 +8,6 @@ const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
 const IsleWorldBubbleOverlayScript = preload("res://scripts/isle/ui/isle_world_bubble_overlay.gd")
 const IsleDialogueBoxScript = preload("res://scripts/isle/ui/isle_dialogue_box.gd")
 const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
-const IslePentatonicBarScript = preload("res://scripts/isle/ui/isle_pentatonic_bar.gd")
-const IsleHarborOverlayScript = preload("res://scripts/isle/ui/isle_harbor_overlay.gd")
-const IsleDesktopConfirmOverlayScript = preload("res://scripts/isle/ui/isle_desktop_confirm_overlay.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 const ROOM_WIPE_IRIS_SHADER_CODE := """
@@ -289,11 +286,18 @@ signal onboarding_return_to_saves_requested()
 
 var hud: IsleHudScript
 var world_bubble_overlay: IsleWorldBubbleOverlayScript
-var pentatonic_bar: IslePentatonicBarScript
-var harbor_overlay: IsleHarborOverlayScript
+var _pentatonic_bar: Control = null
+var pentatonic_bar: Control:
+	get: return _ensure_pentatonic_bar()
+var _harbor_overlay: Control = null
+var harbor_overlay: Control:
+	get: return _ensure_harbor_overlay()
 var context_menu: IsleContextMenuScript
 var dialogue: IsleDialogueBoxScript
-var desktop_confirm_overlay: IsleDesktopConfirmOverlayScript
+var _desktop_confirm_overlay: Control = null
+var desktop_confirm_overlay: Control:
+	get: return _ensure_desktop_confirm_overlay()
+var _maibot_confirm_companion: Variant = null
 var room_wipe_rect: ColorRect
 var _room_wipe_mat: ShaderMaterial = null
 var _room_wipe_tw: Tween = null
@@ -528,29 +532,34 @@ func open_pentatonic_bar(
 ) -> void:
 	_ensure_built()
 	close_context_menu()
-	if pentatonic_bar != null:
-		pentatonic_bar.open_for_instrument(instrument_id, actor_pos, label, root_hz, sequencer)
+	var pb := _ensure_pentatonic_bar()
+	if pb != null:
+		pb.call("open_for_instrument", instrument_id, actor_pos, label, root_hz, sequencer)
 
 
 func close_pentatonic_bar() -> void:
-	if pentatonic_bar != null and pentatonic_bar.is_active:
-		pentatonic_bar.close_bar()
+	if _pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and bool(_pentatonic_bar.get("is_active")):
+		_pentatonic_bar.call("close_bar")
 
 
 func is_pentatonic_bar_open() -> bool:
-	return pentatonic_bar != null and pentatonic_bar.is_active
+	return _pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and bool(_pentatonic_bar.get("is_active"))
 
 
 func is_pentatonic_bar_hit(screen_pos: Vector2) -> bool:
-	return pentatonic_bar != null and pentatonic_bar.hit_test_point(screen_to_ui(screen_pos))
+	return _pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and bool(_pentatonic_bar.call("hit_test_point", screen_to_ui(screen_pos)))
+
+
+func has_harbor_overlay() -> bool:
+	return _harbor_overlay != null and is_instance_valid(_harbor_overlay)
 
 
 func is_harbor_chat_focused() -> bool:
-	return harbor_overlay != null and harbor_overlay.visible and harbor_overlay.is_chat_input_focused()
+	return _harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.visible and bool(_harbor_overlay.call("is_chat_input_focused"))
 
 
 func is_harbor_overlay_hit(screen_pos: Vector2) -> bool:
-	return harbor_overlay != null and harbor_overlay.visible and harbor_overlay.hit_test_point(screen_to_ui(screen_pos))
+	return _harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.visible and bool(_harbor_overlay.call("hit_test_point", screen_to_ui(screen_pos)))
 
 
 func is_resident_rail_hit(screen_pos: Vector2) -> bool:
@@ -682,7 +691,21 @@ func set_free_wardrobe_enabled(enabled: bool, persisted_sync: bool = false) -> v
 		ob.call("set_free_wardrobe_enabled", enabled)
 
 
+func _on_maibot_desktop_confirm_changed(pending: Dictionary) -> void:
+	if _desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay):
+		return
+	if pending.is_empty():
+		return
+	var ov := _ensure_desktop_confirm_overlay()
+	if ov != null and ov.has_method("setup"):
+		ov.call("setup", _ctx.get("maibot_companion"))
+
+
 func set_maibot_companion(p_companion: Variant) -> void:
+	if _maibot_confirm_companion != null and is_instance_valid(_maibot_confirm_companion):
+		if _maibot_confirm_companion.has_signal("desktop_confirm_changed") and _maibot_confirm_companion.desktop_confirm_changed.is_connected(_on_maibot_desktop_confirm_changed):
+			_maibot_confirm_companion.desktop_confirm_changed.disconnect(_on_maibot_desktop_confirm_changed)
+	_maibot_confirm_companion = p_companion
 	_ctx["maibot_companion"] = p_companion
 	var np = _peek_modal("nook_phone")
 	if np != null:
@@ -693,8 +716,17 @@ func set_maibot_companion(p_companion: Variant) -> void:
 	var cm = _peek_modal("companion_chat_modal")
 	if cm != null and cm.has_method("setup"):
 		cm.call("setup", p_companion)
-	if desktop_confirm_overlay != null and desktop_confirm_overlay.has_method("setup"):
-		desktop_confirm_overlay.call("setup", p_companion)
+	if _desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay) and _desktop_confirm_overlay.has_method("setup"):
+		_desktop_confirm_overlay.call("setup", p_companion)
+	elif p_companion != null and is_instance_valid(p_companion):
+		if p_companion.has_signal("desktop_confirm_changed") and not p_companion.desktop_confirm_changed.is_connected(_on_maibot_desktop_confirm_changed):
+			p_companion.desktop_confirm_changed.connect(_on_maibot_desktop_confirm_changed)
+		if p_companion.has_method("get_pending_desktop_confirm"):
+			var pending_dc: Dictionary = p_companion.call("get_pending_desktop_confirm") as Dictionary
+			if not pending_dc.is_empty():
+				var ov := _ensure_desktop_confirm_overlay()
+				if ov != null and ov.has_method("setup"):
+					ov.call("setup", p_companion)
 
 
 func _notification(what: int) -> void:
@@ -724,6 +756,59 @@ func _process(_delta: float) -> void:
 	_sync_ui_sub_viewport_render_budget()
 
 
+static func _clear_studio_thumb_cache() -> void:
+	const THUMBS_PATH := "res://scripts/isle/ui/isle_character_studio_thumbs.gd"
+	if ResourceLoader.has_cached(THUMBS_PATH):
+		var sc := load(THUMBS_PATH) as Script
+		if sc != null and sc.has_method("clear_cache"):
+			sc.call("clear_cache")
+
+
+func trim_startup_and_onboarding_caches() -> int:
+	## Losslessly releases closed startup/onboarding UI nodes and 3D character-studio thumbnail
+	## textures after entering live island play. Every evicted surface rebuilds transparently on demand.
+	var evicted := 0
+	if _title_screen != null and is_instance_valid(_title_screen) and not is_title_screen_open():
+		if _title_screen.get_parent() != null:
+			_title_screen.get_parent().remove_child(_title_screen)
+		_title_screen.queue_free()
+		_title_screen = null
+		evicted += 1
+	var sm: Variant = _modals.get("save_manager_modal", null)
+	if sm != null and is_instance_valid(sm) and not is_modal_open("save_manager_modal"):
+		var sm_closing := String((sm as Node).get_meta("_isle_motion_dir", "")) == "close"
+		var web_pending := false
+		if ResourceLoader.has_cached("res://scripts/isle/core/isle_save.gd"):
+			var save_sc := load("res://scripts/isle/core/isle_save.gd") as Script
+			if save_sc != null:
+				var ops: Variant = save_sc.get("_static_web_persist_ops")
+				if ops is Dictionary and not (ops as Dictionary).is_empty():
+					web_pending = true
+		if not sm_closing and not web_pending:
+			_modals.erase("save_manager_modal")
+			if sm is Node:
+				var smn := sm as Node
+				if smn.get_parent() != null:
+					smn.get_parent().remove_child(smn)
+				smn.queue_free()
+			evicted += 1
+	if _character_studio != null and is_instance_valid(_character_studio) and not _character_studio.visible:
+		if _character_studio.get_parent() != null:
+			_character_studio.get_parent().remove_child(_character_studio)
+		_character_studio.queue_free()
+		_character_studio = null
+		evicted += 1
+	if _character_studio == null or not is_instance_valid(_character_studio) or not _character_studio.visible:
+		_clear_studio_thumb_cache()
+	if _pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and not bool(_pentatonic_bar.get("is_active")):
+		if _pentatonic_bar.get_parent() != null:
+			_pentatonic_bar.get_parent().remove_child(_pentatonic_bar)
+		_pentatonic_bar.queue_free()
+		_pentatonic_bar = null
+		evicted += 1
+	return evicted
+
+
 func trim_closed_modals_for_pet_mode() -> int:
 	## Releases closed heavy lazy-loaded modals (3D fitting stages, photo album, woodcraft studio,
 	## renovation preview, passport portrait, character studio, catalogs) while preserving lightweight
@@ -748,6 +833,14 @@ func trim_closed_modals_for_pet_mode() -> int:
 			_character_studio.get_parent().remove_child(_character_studio)
 		_character_studio.queue_free()
 		_character_studio = null
+		evicted += 1
+	if _character_studio == null or not is_instance_valid(_character_studio) or not _character_studio.visible:
+		_clear_studio_thumb_cache()
+	if _title_screen != null and is_instance_valid(_title_screen) and not is_title_screen_open():
+		if _title_screen.get_parent() != null:
+			_title_screen.get_parent().remove_child(_title_screen)
+		_title_screen.queue_free()
+		_title_screen = null
 		evicted += 1
 	# Tabletop modal UI node is purely presentational: evicting it NEVER leaves or closes the active match!
 	if _tabletop_modal != null and is_instance_valid(_tabletop_modal):
@@ -804,8 +897,8 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 		_hovering_blocking_ui = false
 		if context_menu != null:
 			context_menu.clear_hover_hint()
-		if harbor_overlay != null:
-			harbor_overlay.set_suppressed_by_ui(true)
+		if _harbor_overlay != null and is_instance_valid(_harbor_overlay):
+			_harbor_overlay.call("set_suppressed_by_ui", true)
 		evict_non_resident_modals_for_desktop_pet()
 	else:
 		_last_vp_size = Vector2.ZERO
@@ -874,7 +967,7 @@ func _sync_viewport_sizes() -> void:
 		ui_blit_rect.size = vis_sz * ui_pixel_scale
 		if OS.has_feature("android"):
 			ui_blit_rect.queue_redraw()
-	for c in [world_bubble_overlay, hud, _title_screen, pentatonic_bar, harbor_overlay, context_menu, dialogue, desktop_confirm_overlay, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, _title_screen, _pentatonic_bar, _harbor_overlay, context_menu, dialogue, _desktop_confirm_overlay, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	_sync_room_wipe_aspect()
 	for k in _modals.keys():
@@ -1092,31 +1185,6 @@ func _ensure_built() -> void:
 	ui_sub_viewport.add_child(hud)
 	_bind_idle_process_gate(hud, true)
 
-	# Lightweight non-modal floating instrument overlay (NEVER registered in MODAL_DEFS!)
-	pentatonic_bar = IslePentatonicBarScript.new()
-	pentatonic_bar.name = "IslePentatonicBar"
-	pentatonic_bar.note_played.connect(func(hz: float, actor_pos: Vector3) -> void: pentatonic_note_played.emit(hz, actor_pos))
-	pentatonic_bar.closed.connect(func() -> void: pentatonic_bar_closed.emit())
-	ui_sub_viewport.add_child(pentatonic_bar)
-
-	# Lightweight non-modal Harbor route pill & spatial chat bar (NEVER registered in MODAL_DEFS!)
-	harbor_overlay = IsleHarborOverlayScript.new()
-	harbor_overlay.name = "IsleHarborOverlay"
-	harbor_overlay.hud_ref = hud
-	harbor_overlay.say_submitted.connect(func(txt: String, tfp: String) -> void: harbor_say_submitted.emit(txt, tfp))
-	harbor_overlay.player_typing_started.connect(func() -> void: harbor_player_typing.emit())
-	harbor_overlay.channel_switch_requested.connect(func(ch_id: int) -> void: harbor_channel_switch_requested.emit(ch_id))
-	harbor_overlay.passcode_switch_requested.connect(func(code: String) -> void: harbor_passcode_switch_requested.emit(code))
-	harbor_overlay.auto_route_requested.connect(func() -> void: harbor_auto_route_requested.emit())
-	harbor_overlay.channels_refresh_requested.connect(func() -> void: harbor_channels_refresh_requested.emit())
-	harbor_overlay.copy_passcode_requested.connect(func(code: String) -> void: harbor_copy_passcode_requested.emit(code))
-	harbor_overlay.photo_cue_requested.connect(func() -> void: harbor_photo_cue_requested.emit())
-	if harbor_overlay.has_signal("tabletop_reopen_requested"):
-		harbor_overlay.connect("tabletop_reopen_requested", func() -> void: harbor_tabletop_reopen_requested.emit())
-	if harbor_overlay.has_signal("tabletop_invite_response_requested"):
-		harbor_overlay.connect("tabletop_invite_response_requested", func(tid: String, acc: bool, role_s: String) -> void: harbor_tabletop_invite_response_requested.emit(tid, acc, role_s))
-	ui_sub_viewport.add_child(harbor_overlay)
-
 	context_menu = IsleContextMenuScript.new()
 	context_menu.name = "IsleContextMenu"
 	context_menu.dining_action_selected.connect(func(aid: String, payload: Dictionary) -> void: context_dining_action_selected.emit(aid, payload))
@@ -1137,14 +1205,6 @@ func _ensure_built() -> void:
 	dialogue.dialogue_finished.connect(func(_c: String) -> void: _sync_hud_modal_flags())
 	ui_sub_viewport.add_child(dialogue)
 	_bind_idle_process_gate(dialogue)
-
-	desktop_confirm_overlay = IsleDesktopConfirmOverlayScript.new()
-	desktop_confirm_overlay.name = "IsleDesktopConfirmOverlay"
-	ui_sub_viewport.add_child(desktop_confirm_overlay)
-	_apply_ctrl_rect(desktop_confirm_overlay, ui_viewport_size)
-	_bind_idle_process_gate(desktop_confirm_overlay)
-	if _ctx.has("maibot_companion"):
-		desktop_confirm_overlay.setup(_ctx.get("maibot_companion"))
 
 	room_wipe_rect = ColorRect.new()
 	room_wipe_rect.name = "WarmInkRoomWipe"
@@ -1203,10 +1263,10 @@ func _reorder_ui_layers() -> void:
 	var tb = _peek_modal("terraforming_bar")
 	if tb != null and tb.get_parent() == ui_sub_viewport:
 		ordered.append(tb)
-	if pentatonic_bar != null and pentatonic_bar.get_parent() == ui_sub_viewport:
-		ordered.append(pentatonic_bar)
-	if harbor_overlay != null and harbor_overlay.get_parent() == ui_sub_viewport:
-		ordered.append(harbor_overlay)
+	if _pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and _pentatonic_bar.get_parent() == ui_sub_viewport:
+		ordered.append(_pentatonic_bar)
+	if _harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.get_parent() == ui_sub_viewport:
+		ordered.append(_harbor_overlay)
 	for k in _modals.keys():
 		if k == "terraforming_bar":
 			continue
@@ -1221,13 +1281,79 @@ func _reorder_ui_layers() -> void:
 		ordered.append(dialogue)
 	if context_menu != null and context_menu.get_parent() == ui_sub_viewport:
 		ordered.append(context_menu)
-	if desktop_confirm_overlay != null and desktop_confirm_overlay.get_parent() == ui_sub_viewport:
-		ordered.append(desktop_confirm_overlay)
+	if _desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay) and _desktop_confirm_overlay.get_parent() == ui_sub_viewport:
+		ordered.append(_desktop_confirm_overlay)
 	if room_wipe_rect != null and room_wipe_rect.get_parent() == ui_sub_viewport:
 		ordered.append(room_wipe_rect)
 	for idx in range(ordered.size()):
 		if ordered[idx].get_index() != idx:
 			ui_sub_viewport.move_child(ordered[idx], idx)
+
+
+func _ensure_pentatonic_bar() -> Control:
+	_ensure_built()
+	if _pentatonic_bar != null and is_instance_valid(_pentatonic_bar):
+		return _pentatonic_bar
+	var sc := load("res://scripts/isle/ui/isle_pentatonic_bar.gd") as Script
+	if sc == null:
+		return null
+	_pentatonic_bar = sc.new() as Control
+	_pentatonic_bar.name = "IslePentatonicBar"
+	_pentatonic_bar.connect("note_played", func(hz: float, actor_pos: Vector3) -> void: pentatonic_note_played.emit(hz, actor_pos))
+	_pentatonic_bar.connect("closed", func() -> void: pentatonic_bar_closed.emit())
+	if ui_sub_viewport != null:
+		ui_sub_viewport.add_child(_pentatonic_bar)
+		_reorder_ui_layers()
+	_apply_ctrl_rect(_pentatonic_bar, ui_viewport_size)
+	return _pentatonic_bar
+
+
+func _ensure_harbor_overlay() -> Control:
+	_ensure_built()
+	if _harbor_overlay != null and is_instance_valid(_harbor_overlay):
+		return _harbor_overlay
+	var sc := load("res://scripts/isle/ui/isle_harbor_overlay.gd") as Script
+	if sc == null:
+		return null
+	_harbor_overlay = sc.new() as Control
+	_harbor_overlay.name = "IsleHarborOverlay"
+	_harbor_overlay.set("hud_ref", hud)
+	_harbor_overlay.connect("say_submitted", func(txt: String, tfp: String) -> void: harbor_say_submitted.emit(txt, tfp))
+	_harbor_overlay.connect("player_typing_started", func() -> void: harbor_player_typing.emit())
+	_harbor_overlay.connect("channel_switch_requested", func(ch_id: int) -> void: harbor_channel_switch_requested.emit(ch_id))
+	_harbor_overlay.connect("passcode_switch_requested", func(code: String) -> void: harbor_passcode_switch_requested.emit(code))
+	_harbor_overlay.connect("auto_route_requested", func() -> void: harbor_auto_route_requested.emit())
+	_harbor_overlay.connect("channels_refresh_requested", func() -> void: harbor_channels_refresh_requested.emit())
+	_harbor_overlay.connect("copy_passcode_requested", func(code: String) -> void: harbor_copy_passcode_requested.emit(code))
+	_harbor_overlay.connect("photo_cue_requested", func() -> void: harbor_photo_cue_requested.emit())
+	if _harbor_overlay.has_signal("tabletop_reopen_requested"):
+		_harbor_overlay.connect("tabletop_reopen_requested", func() -> void: harbor_tabletop_reopen_requested.emit())
+	if _harbor_overlay.has_signal("tabletop_invite_response_requested"):
+		_harbor_overlay.connect("tabletop_invite_response_requested", func(tid: String, acc: bool, role_s: String) -> void: harbor_tabletop_invite_response_requested.emit(tid, acc, role_s))
+	if ui_sub_viewport != null:
+		ui_sub_viewport.add_child(_harbor_overlay)
+		_reorder_ui_layers()
+	_apply_ctrl_rect(_harbor_overlay, ui_viewport_size)
+	return _harbor_overlay
+
+
+func _ensure_desktop_confirm_overlay() -> Control:
+	_ensure_built()
+	if _desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay):
+		return _desktop_confirm_overlay
+	var sc := load("res://scripts/isle/ui/isle_desktop_confirm_overlay.gd") as Script
+	if sc == null:
+		return null
+	_desktop_confirm_overlay = sc.new() as Control
+	_desktop_confirm_overlay.name = "IsleDesktopConfirmOverlay"
+	if ui_sub_viewport != null:
+		ui_sub_viewport.add_child(_desktop_confirm_overlay)
+		_reorder_ui_layers()
+	_apply_ctrl_rect(_desktop_confirm_overlay, ui_viewport_size)
+	_bind_idle_process_gate(_desktop_confirm_overlay)
+	if _ctx.has("maibot_companion") and _desktop_confirm_overlay.has_method("setup"):
+		_desktop_confirm_overlay.call("setup", _ctx.get("maibot_companion"))
+	return _desktop_confirm_overlay
 
 
 func _ensure_modal(key: String) -> Variant:
@@ -1803,10 +1929,12 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"outdoor_decor_ui":
 			var k_od: Variant = _ctx_valid_obj("kernel")
 			if k_od != null and not m.has_node("YardDraftBar"):
-				var bar := preload("res://scripts/isle/ui/isle_yard_draft_bar.gd").new()
-				bar.name = "YardDraftBar"
-				m.add_child(bar)
-				bar.setup(k_od)
+				var ydb_sc := load("res://scripts/isle/ui/isle_yard_draft_bar.gd") as Script
+				if ydb_sc != null:
+					var bar: Node = ydb_sc.new()
+					bar.name = "YardDraftBar"
+					m.add_child(bar)
+					bar.call("setup", k_od)
 			var oroot_od: Variant = _ctx_valid_obj("outdoor_root")
 			var actor_od: Variant = _ctx_valid_obj("actor")
 			if oroot_od != null and actor_od != null:
@@ -2072,7 +2200,7 @@ func is_input_blocked() -> bool:
 
 
 func _has_blocking_overlay() -> bool:
-	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (desktop_confirm_overlay != null and desktop_confirm_overlay.is_open)
+	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (_desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay) and bool(_desktop_confirm_overlay.get("is_open")))
 
 
 func can_pan_with_context_menu() -> bool:
@@ -2221,8 +2349,8 @@ func close_all_modals(immediate: bool = false) -> void:
 	if context_menu != null:
 		context_menu.close_menu()
 		context_menu.clear_hover_hint()
-	if pentatonic_bar != null and pentatonic_bar.is_active:
-		pentatonic_bar.close_bar()
+	if _pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and bool(_pentatonic_bar.get("is_active")):
+		_pentatonic_bar.call("close_bar")
 	if dialogue != null and dialogue.is_open:
 		dialogue.close_dialogue("")
 	for k in _modals.keys():
@@ -2527,17 +2655,20 @@ func close_character_studio(immediate: bool = false) -> void:
 		if immediate or IsleMotionScript.force_immediate_close:
 			IsleMotionScript.cancel_motion(_character_studio, true)
 			_character_studio.hide()
+			_clear_studio_thumb_cache()
 			_sync_hud_modal_flags()
 		else:
 			if String(_character_studio.get_meta("_isle_motion_dir", "")) == "close":
 				return
 			IsleMotionScript.animate_modal_close(_character_studio, func() -> void:
+				_clear_studio_thumb_cache()
 				_sync_hud_modal_flags()
 			)
 			_sync_modal_3d_pause_state()
 		return
 	if _character_studio != null and is_instance_valid(_character_studio):
 		IsleMotionScript.cancel_motion(_character_studio, true, false)
+	_clear_studio_thumb_cache()
 	_sync_hud_modal_flags()
 
 
@@ -3031,15 +3162,15 @@ func open_dialogue(pages: Array, on_done: Callable = Callable()) -> void:
 
 func show_toast(msg: String, duration: float = 2.6) -> void:
 	hud.show_toast(msg, duration)
-	if harbor_overlay != null and harbor_overlay.visible:
-		harbor_overlay.queue_redraw()
+	if _harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.visible:
+		_harbor_overlay.queue_redraw()
 
 
 func clear_toast() -> void:
 	if hud != null and hud.has_method("clear_toast"):
 		hud.clear_toast()
-	if harbor_overlay != null and harbor_overlay.visible:
-		harbor_overlay.queue_redraw()
+	if _harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.visible:
+		_harbor_overlay.queue_redraw()
 
 
 func refresh_all_views() -> void:
@@ -3285,11 +3416,11 @@ func _sync_hud_modal_flags() -> void:
 	hud.visible = (not title_active) and (not startup_sm) and (not cm_capturing) and (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
 	if world_bubble_overlay != null:
 		world_bubble_overlay.visible = (not title_active) and (not startup_sm)
-	if harbor_overlay != null:
+	if _harbor_overlay != null and is_instance_valid(_harbor_overlay):
 		var sup_hb := cm_capturing or is_any_modal_open() or (dialogue != null and dialogue.is_open) or is_modal_open("camera_mode") or is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or (_character_studio != null and _character_studio.visible) or _desktop_pet_suspended
-		harbor_overlay.set_suppressed_by_ui(sup_hb)
-		if harbor_overlay.has_method("set_polaroid_reveal_active"):
-			harbor_overlay.call("set_polaroid_reveal_active", cm_polaroid_reveal)
+		_harbor_overlay.call("set_suppressed_by_ui", sup_hb)
+		if _harbor_overlay.has_method("set_polaroid_reveal_active"):
+			_harbor_overlay.call("set_polaroid_reveal_active", cm_polaroid_reveal)
 	hud._layout_controls()
 	if hud.has_method("refresh_resident_rail"):
 		hud.call("refresh_resident_rail", false)
@@ -3317,12 +3448,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
 		return
-	if desktop_confirm_overlay != null and desktop_confirm_overlay.is_open:
+	if _desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay) and bool(_desktop_confirm_overlay.get("is_open")):
 		if ke.keycode == KEY_ESCAPE:
-			desktop_confirm_overlay.reject()
+			_desktop_confirm_overlay.call("reject")
 			get_viewport().set_input_as_handled()
 		elif ke.keycode == KEY_ENTER or ke.keycode == KEY_KP_ENTER:
-			desktop_confirm_overlay.approve()
+			_desktop_confirm_overlay.call("approve")
 			get_viewport().set_input_as_handled()
 		return
 	if is_modal_open("daily_book"):
@@ -3341,9 +3472,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_play_close_sfx()
 			get_viewport().set_input_as_handled()
 		return
-	if is_harbor_chat_focused() or (harbor_overlay != null and harbor_overlay.visible and harbor_overlay.has_method("is_chat_expanded") and harbor_overlay.call("is_chat_expanded") == true):
-		if ke.keycode == KEY_ESCAPE and harbor_overlay != null:
-			harbor_overlay.release_chat_focus()
+	if is_harbor_chat_focused() or (_harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.visible and _harbor_overlay.has_method("is_chat_expanded") and _harbor_overlay.call("is_chat_expanded") == true):
+		if ke.keycode == KEY_ESCAPE and _harbor_overlay != null and is_instance_valid(_harbor_overlay):
+			_harbor_overlay.call("release_chat_focus")
 			get_viewport().set_input_as_handled()
 		return
 	var ui_vp := get_ui_viewport()
@@ -3631,11 +3762,11 @@ func _needs_continuous_ui_viewport() -> bool:
 		return true
 	if (dialogue != null and dialogue.visible) or (context_menu != null and context_menu.is_active_for_render_budget()):
 		return true
-	if (desktop_confirm_overlay != null and desktop_confirm_overlay.visible) or (pentatonic_bar != null and pentatonic_bar.visible):
+	if (_desktop_confirm_overlay != null and is_instance_valid(_desktop_confirm_overlay) and _desktop_confirm_overlay.visible) or (_pentatonic_bar != null and is_instance_valid(_pentatonic_bar) and _pentatonic_bar.visible):
 		return true
 	if (_character_studio != null and _character_studio.visible) or is_tabletop_modal_open():
 		return true
-	if harbor_overlay != null and harbor_overlay.visible:
+	if _harbor_overlay != null and is_instance_valid(_harbor_overlay) and _harbor_overlay.visible:
 		return true
 	if hud != null and is_instance_valid(hud) and hud.is_hud_modulate_animating():
 		return true

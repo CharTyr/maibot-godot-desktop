@@ -2155,6 +2155,23 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(
                 return False
             return True
 
+        # LineEdit shapes text immediately. Before add_child its theme cache can
+        # still use the engine font, pulling the entire system CJK font into RAM.
+        if check_native_ctrl and "LineEdit.new(" in txt:
+            edits = set(re.findall(r"\b(\w+)\s*:?=\s*LineEdit\.new\(", txt))
+            for n, line in enumerate(code_lines):
+                if ".text" not in line and ".placeholder_text" not in line:
+                    continue
+                match = re.match(r'''\s*(\w+)\.(?:placeholder_text|text)\s*=\s*["'][^"']*[\u3400-\u9fff]''', line)
+                if not match or match[1] not in edits:
+                    continue
+                for later in code_lines[n + 1:]:
+                    if _ANY_FUNC_DEF_LINE_RE.match(later):
+                        break
+                    if f"add_child({match[1]})" in later:
+                        errors.append(f"{rel_f}:{n + 1}: Set Chinese input text after add_child({match[1]}) so the pixel font is active")
+                        break
+
         # Single pass per line for native controls, strict isle/ui checks, and property assignments
         for l_idx, code_ln in enumerate(code_lines, 1):
             if not code_ln:

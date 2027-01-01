@@ -63,7 +63,7 @@ func _process(_delta: float) -> void:
 	if win == null or win.probeCommand == null:
 		return
 	var cmd := String(win.probeCommand)
-	var ops := k.home_visit.ops
+	var ops: Variant = k.home_visit.ops
 	match cmd:
 		"gifts":
 			net.record_sent_for_test = true

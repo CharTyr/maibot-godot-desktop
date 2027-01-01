@@ -61,7 +61,6 @@ func _ensure_composer() -> void:
 	_composer.name = "CompanionComposer"
 	_composer.visible = false
 	_composer.max_length = 400
-	_composer.placeholder_text = "和麦麦聊点什么"
 	_composer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	var pf := M.get_body_font()
 	if pf != null:
@@ -76,6 +75,7 @@ func _ensure_composer() -> void:
 	_composer.text_submitted.connect(_on_composer_submitted)
 	_composer.text_changed.connect(func(_t: String) -> void: queue_redraw())
 	add_child(_composer)
+	_composer.placeholder_text = "和麦麦聊点什么"
 
 
 func _on_resized() -> void:

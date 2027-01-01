@@ -83,7 +83,7 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
             "module_godot_physics_3d_enabled": "yes",
             "module_gdscript_enabled": "yes",
             "module_freetype_enabled": "yes",
-            "module_text_server_fb_enabled": "yes",
+            "module_text_server_adv_enabled": "yes",
             "module_mbedtls_enabled": "yes",
             "module_websocket_enabled": "yes",
             "module_regex_enabled": "yes",
@@ -97,7 +97,7 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
         # Safely stripped 0-reference modules
         must_disable = [
             "module_jsonrpc_enabled",
-            "module_text_server_adv_enabled",
+            "module_text_server_fb_enabled",
             "module_openxr_enabled",
             "module_webxr_enabled",
             "module_mobile_vr_enabled",
@@ -501,6 +501,11 @@ class TestGitHubWorkflowsValidity(unittest.TestCase):
         for req_job in ("build-web", "build-macos", "build-windows", "publish-templates"):
             self.assertIn(req_job, jobs)
 
+        mac_steps = "\n".join(step.get("run", "") for step in jobs["build-macos"]["steps"])
+        self.assertIn("install_accesskit.py", mac_steps)
+        self.assertNotIn("accesskit=no", mac_steps)
+        self.assertIn("install_angle.py", mac_steps)
+        self.assertIn("module_astcenc_enabled=yes", mac_steps)
         self.assertIn("tools/godot_templates/custom.py", raw)
         self.assertIn("web_nothreads_release.zip", raw)
         self.assertIn("macos_${{ matrix.arch }}_release.zip", raw)

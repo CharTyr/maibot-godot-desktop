@@ -26,13 +26,13 @@ func check(k: IsleKernel) -> void:
 	var zone := "cabin:"+c.sales_room(id)
 	host(k,"default",zone)
 	var req := {"t":"shop_buy_req","guest_fp":GUEST,"zone":zone,"tx_id":"first","unit_id":c.stock[id],"price_g":int(k.db.get_item(id).buy_price),"item_id":id}
-	var first := k.home_visit.ops.authorize(req)
+	var first: Dictionary = k.home_visit.ops.authorize(req)
 	_assert(first.ok and not c.stock.has(id),"atomic shelf",first)
 	req.recovery = true
-	var terminal := first.duplicate(true)
+	var terminal: Dictionary = first.duplicate(true)
 	terminal.erase("patch")
 	_assert(k.home_visit.ops.authorize(req) == terminal,"recovery replays terminal without layout")
-	var scope := k.home_visit.ops._room()
+	var scope: String = String(k.home_visit.ops._room())
 	var room: String = k.harbor_net.current_room_id
 	var board: Dictionary = k.tile_map.placements.plaza_bulletin
 	k.harbor_peers.add_or_update_peer({"fp_id":GUEST,"zone":"outdoors","cx":board.cx,"cz":board.cz})
@@ -40,7 +40,7 @@ func check(k: IsleKernel) -> void:
 		k.harbor_net.current_room_id = name
 		for n in 40:
 			var note := {"text":"visitor","author_fp":GUEST,"note_id":"%s_%d"%[name,n]}
-			var result := k.home_visit.ops.authorize({"t":"home_op_req","guest_fp":GUEST,"zone":"outdoors",
+			var result: Dictionary = k.home_visit.ops.authorize({"t":"home_op_req","guest_fp":GUEST,"zone":"outdoors",
 				"req_id":str(n),"op":"bulletin_post","args":{"note":note},"cx":board.cx,"cz":board.cz})
 			_assert(result.ok and result.has("patch"),"committed note and emitted patch",result)
 	k.harbor_net.current_room_id = room
@@ -211,7 +211,7 @@ func _check_visitor_cabin_facts_and_ledger_isolation(k: IsleKernel) -> void:
 
 	# Fitting room checkout via CabinUi.checkout_fitting_room under forced rollback
 	k.home_visit.facts.clear()
-	var rb_fit := k.CabinUi.checkout_fitting_room(k, [{"id": g2, "dye": d2}], {}, {}, false)
+	var rb_fit: Dictionary = k.CabinUi.checkout_fitting_room(k, [{"id": g2, "dye": d2}], {}, {}, false)
 	_assert(not bool(rb_fit.get("ok", false)) and String(rb_fit.get("status", "")) == "rolled_back", "fitting room checkout rolled back under guard", rb_fit)
 	_assert(not k.home_visit.facts.has("购物"), "fitting room rollback never leaks facts['购物']", k.home_visit.facts)
 	_assert(not k.closet.owns(g2, d2) and k.wallet.pocket_bells + k.wallet.abd_bells == rb_bells_before, "fitting room rolled back closet and bells")
@@ -228,7 +228,7 @@ func _check_visitor_cabin_facts_and_ledger_isolation(k: IsleKernel) -> void:
 	_assert(k.villagers.life.entries.is_empty(), "visitor mannequin buy does not pollute temp k.villagers.life", k.villagers.life.entries)
 
 	k.home_visit.facts.clear()
-	var buy_g2 := k.CabinUi.checkout_fitting_room(k, [{"id": g2, "dye": d2}], {}, {}, false)
+	var buy_g2: Dictionary = k.CabinUi.checkout_fitting_room(k, [{"id": g2, "dye": d2}], {}, {}, false)
 	_assert(bool(buy_g2.get("ok", false)) and k.closet.owns(g2, d2), "visitor fitting room checkout grants garment into own closet", buy_g2)
 	_assert(bool(k.home_visit.facts.get("购物", false)), "committed fitting room checkout marks home_visit.facts['购物']")
 	_assert(k.villagers.life.entries.is_empty(), "visitor fitting room checkout does not pollute temp k.villagers.life", k.villagers.life.entries)

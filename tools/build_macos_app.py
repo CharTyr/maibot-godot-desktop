@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -347,6 +348,7 @@ def resolve_custom_macos_template_urls(
     *,
     custom_template_url: str = "",
     custom_template_repo: str = "",
+    local_template: Optional[Path] = None,
     official_template_only: bool = False,
 ) -> List[str]:
     """Resolves ordered candidate URLs for slim custom macOS templates, or `[]` when disabled."""
@@ -360,11 +362,10 @@ def resolve_custom_macos_template_urls(
     ):
         if cand:
             return [cand]
-    repo = (
-        custom_template_repo.strip()
-        or os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_REPO", "").strip()
-        or DEFAULT_CUSTOM_TEMPLATE_REPO
-    ).strip("/")
+    override = custom_template_repo.strip() or os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_REPO", "").strip()
+    if not override and local_template is not None and local_template.is_file():
+        return [local_template.resolve().as_uri()]
+    repo = (override or DEFAULT_CUSTOM_TEMPLATE_REPO).strip("/")
     if not repo:
         return []
     base = f"https://github.com/{repo}/releases/download/godot-templates-{godot_version}"
@@ -442,6 +443,7 @@ def ensure_macos_templates(
             arch=arch,
             custom_template_url=custom_template_url,
             custom_template_repo=custom_template_repo,
+            local_template=cache_dir / "local" / tpl_ver / f"macos_{arch}_release.zip",
             official_template_only=official_template_only,
         )
         if cand_urls:
@@ -450,7 +452,7 @@ def ensure_macos_templates(
                 url_tag = hashlib.sha256(cand_url.encode("utf-8")).hexdigest()[:12]
                 custom_dir = cache_dir / "custom_templates" / tpl_ver / url_tag
                 custom_zip = custom_dir / "macos.zip"
-                if _is_valid_zip_file(custom_zip):
+                if urllib.parse.urlsplit(cand_url).scheme != "file" and _is_valid_zip_file(custom_zip):
                     ver_file = custom_dir / "version.txt"
                     if not ver_file.is_file():
                         ver_file.write_text(f"{tpl_ver}\n", encoding="utf-8")

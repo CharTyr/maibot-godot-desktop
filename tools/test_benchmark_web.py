@@ -53,6 +53,13 @@ class BenchmarkTests(unittest.TestCase):
         stamps = list(range(0, 1000, 10)) + [1040, 1190]
         self.assertEqual(bench.summarize(stamps, 900)["low_1pct_fps"], 10)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS task accounting")
+    def test_footprint_of_current_process(self):
+        import os
+        usage = bench.physical_footprint(os.getpid())
+        self.assertGreater(usage["renderer_footprint_mib"], 0)
+        self.assertGreaterEqual(usage["renderer_peak_footprint_mib"], usage["renderer_footprint_mib"])
+
     def test_process_accounting_is_per_pid_and_rejects_restarts(self):
         page = Mock()
         with patch.object(bench, "renderer_pid", return_value=3):
@@ -61,10 +68,12 @@ class BenchmarkTests(unittest.TestCase):
             {"id": 2, "type": "renderer", "cpuTime": 80},
             {"id": 3, "type": "renderer", "cpuTime": 1.5},
             {"id": 5, "type": "GPU", "cpuTime": 0.2}]}
-        with patch.object(bench, "rss_mib", side_effect={3: 100, 5: 42.5}.__getitem__):
+        with patch.object(bench, "rss_mib", side_effect={3: 100, 5: 42.5}.__getitem__), \
+                patch.object(bench, "physical_footprint", return_value={"renderer_footprint_mib": 70}) as mem:
             self.assertEqual(probe.metrics({3: 1, 5: 0.1}, 2000), {
                 "renderer_cpu_pct": 25, "gpu_process_cpu_pct": 5, "rss_mib": 100,
-                "gpu_process_rss_mib": 42.5})
+                "gpu_process_rss_mib": 42.5, "renderer_footprint_mib": 70})
+            mem.assert_called_once_with(3)
             with self.assertRaises(RuntimeError):
                 probe.metrics({3: 1, 6: 0.1}, 2000)
 
@@ -87,7 +96,8 @@ class BenchmarkTests(unittest.TestCase):
                       "enter": 9350, "slot_ready": 11500, "slot_frame_ready": 12450},
             "links": [[1800, 50], [9350, 1], [9500, 700], [11520, 23], [12460, 900]], "lost": False,
             "tasks": [[0, 120], [3000, 1800], [9400, 2100], [11520, 930]]}]
-        with patch.object(bench, "ProcessProbe") as probe, patch.object(bench, "rss_mib", return_value=20):
+        with patch.object(bench, "ProcessProbe") as probe, patch.object(bench, "rss_mib", return_value=20), \
+                patch.object(bench, "physical_footprint", return_value={}):
             probe.return_value.pid = 2
             probe.return_value.snapshot.return_value = {2: 0, 3: 0}
             row = bench.title_timing(page, True)

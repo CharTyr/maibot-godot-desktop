@@ -1813,8 +1813,6 @@ func _build_ui() -> void:
 	_foot_row.add_child(_name_lbl)
 
 	name_input = LineEdit.new()
-	name_input.text = "麦麦"
-	name_input.placeholder_text = "称呼"
 	name_input.max_length = 12
 	name_input.custom_minimum_size = Vector2(92, 26)
 	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -1828,6 +1826,8 @@ func _build_ui() -> void:
 	name_input.add_theme_color_override("selection_color", Color("#F3DEC0"))
 	name_input.add_theme_color_override("caret_color", M.COL_HOT)
 	_foot_row.add_child(name_input)
+	name_input.text = "麦麦"
+	name_input.placeholder_text = "称呼"
 
 	_btn_rand_name = MBtn.new("sparkle", "随机名字", "normal", Vector2(26, 26), true, "")
 	_btn_rand_name.pressed.connect(_cycle_random_name)

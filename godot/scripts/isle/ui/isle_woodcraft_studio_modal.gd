@@ -234,7 +234,6 @@ func _build_name_edit() -> void:
 	_name_edit = LineEdit.new()
 	_name_edit.name = "WoodcraftNameEdit"
 	_name_edit.max_length = 16
-	_name_edit.placeholder_text = "家具名称"
 	_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_name_edit.context_menu_enabled = false
 	_name_edit.visible = false
@@ -261,6 +260,7 @@ func _build_name_edit() -> void:
 			_name_edit.release_focus()
 	)
 	add_child(_name_edit)
+	_name_edit.placeholder_text = "家具名称"
 
 
 func _set_name_programmatic(nm: String) -> void:

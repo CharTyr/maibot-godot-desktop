@@ -487,11 +487,13 @@ func _test_kernel_home_duo_and_pet_eviction() -> void:
 # ==============================================================================
 func _test_public_table_box_cache(k: IsleKernelScript) -> void:
 	var net := k.harbor_net
-	k.home_visit.mode = IsleKernelScript.HomeVisit.VISIT
+	var hv_sc := k._home_visit_script()
+	k.home_visit.mode = String(hv_sc.get("VISIT"))
 	var bundle := Starter.load_tidebridge_packed()
 	bundle.manifest.license = "play_only"
 	var blobs := {}
-	var public_hash := IsleKernelScript.HomeVisit.Snapshot.add_play_view(bundle, blobs)
+	var hv_snap: Variant = hv_sc.get("Snapshot")
+	var public_hash: String = String(hv_snap.call("add_play_view", bundle, blobs))
 	for h in blobs:
 		net.inject_blob_for_test(h, blobs[h])
 	var view := {
@@ -508,7 +510,7 @@ func _test_public_table_box_cache(k: IsleKernelScript) -> void:
 	print("BOX_CACHE 24 views in %d us" % (Time.get_ticks_usec() - start))
 	_assert(is_same(first, k._harbor_active_table_box), "Repeated public views reuse the assembled box")
 	bundle.manifest.title = "新版棋盘"
-	var revised_hash := IsleKernelScript.HomeVisit.Snapshot.add_play_view(bundle, blobs)
+	var revised_hash: String = String(hv_snap.call("add_play_view", bundle, blobs))
 	net.inject_blob_for_test(revised_hash, blobs[revised_hash])
 	view.manifest_hash = revised_hash
 	k._on_harbor_table_view_received(view)

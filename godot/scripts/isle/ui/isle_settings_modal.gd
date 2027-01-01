@@ -157,7 +157,6 @@ func _ensure_maibot_inputs() -> void:
 	_host_edit.name = "MaiBotHostEdit"
 	_host_edit.visible = false
 	_host_edit.max_length = 160
-	_host_edit.placeholder_text = "本机服务（默认）"
 	_host_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	if pf != null:
 		_host_edit.add_theme_font_override("font", pf)
@@ -169,13 +168,13 @@ func _ensure_maibot_inputs() -> void:
 	_host_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FCF9F1"), 6, 3))
 	M.apply_read_only_input_style(_host_edit, 6, 3)
 	add_child(_host_edit)
+	_host_edit.placeholder_text = "本机服务（默认）"
 
 	_pass_edit = LineEdit.new()
 	_pass_edit.name = "MaiBotPassEdit"
 	_pass_edit.visible = false
 	_pass_edit.secret = true
 	_pass_edit.max_length = 160
-	_pass_edit.placeholder_text = "WebUI 密码"
 	_pass_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	if pf != null:
 		_pass_edit.add_theme_font_override("font", pf)
@@ -188,6 +187,7 @@ func _ensure_maibot_inputs() -> void:
 	M.apply_read_only_input_style(_pass_edit, 6, 3)
 	_pass_edit.text_submitted.connect(func(_t: String) -> void: _trigger_maibot_login())
 	add_child(_pass_edit)
+	_pass_edit.placeholder_text = "WebUI 密码"
 
 
 func _target_volume_knob_x(options: Array[Dictionary], selected: String) -> float:

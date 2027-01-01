@@ -73,6 +73,8 @@ static func _desktop_pet_script() -> Script: return load("res://scripts/isle/ui/
 static func _resident_gateway_script() -> Script: return load("res://scripts/isle/agents/isle_resident_gateway.gd") as Script
 static func _maibot_companion_script() -> Script: return load("res://scripts/isle/agents/isle_maibot_companion.gd") as Script
 static func _harbor_gen_script() -> Script: return load("res://scripts/isle/world/isle_harbor_gen.gd") as Script
+static func _home_visit_script() -> Script: return load("res://scripts/isle/social/isle_home_visit.gd") as Script
+static func _cabin_ui_script() -> Script: return load("res://scripts/isle/ui/isle_cabin_ui.gd") as Script
 static func _harbor_excursion_script() -> Script: return load("res://scripts/isle/facilities/isle_harbor_excursion.gd") as Script
 static func _harbor_net_script() -> Script: return load("res://scripts/isle/social/isle_harbor_net_client.gd") as Script
 static func _harbor_peers_script() -> Script: return load("res://scripts/isle/social/isle_harbor_peers.gd") as Script
@@ -206,8 +208,10 @@ var harbor_excursion: RefCounted:
 	get: return _ensure_harbor_excursion()
 	set(v): _harbor_excursion = v
 var harbor_identity: IsleHarborIdentityScript = null # Alias to nook_miles.harbor_identity (zero new save module!)
-const HomeVisit = preload("res://scripts/isle/social/isle_home_visit.gd")
-var home_visit := HomeVisit.new()
+var _home_visit: RefCounted = null
+var home_visit: RefCounted:
+	get: return _ensure_home_visit()
+	set(v): _home_visit = v
 var _harbor_net: Node = null
 var harbor_net: Node:
 	get: return _ensure_harbor_net()
@@ -469,8 +473,9 @@ var lighting_preview: RefCounted:
 var wildlife = preload("res://scripts/isle/pasture/wildlife.gd").new()
 var hero_life := preload("res://scripts/isle/agents/isle_hero_life.gd").new()
 const ManagerLines = preload("res://scripts/isle/social/isle_manager_lines.gd")
-const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
+var CabinUi: Script:
+	get: return _cabin_ui_script()
 var _studio_return_source: String = ""
 var _atmos_sync_acc: float = 0.0
 var _last_atmos_sig: String = ""
@@ -850,6 +855,16 @@ func _ensure_lighting_preview() -> RefCounted:
 	return _lighting_preview
 
 
+func _ensure_home_visit() -> RefCounted:
+	if _home_visit != null:
+		return _home_visit
+	_home_visit = _home_visit_script().new()
+	_home_visit.call("setup", self)
+	if _harbor_net != null and is_instance_valid(_harbor_net):
+		_home_visit.call("bind_network", _harbor_net)
+	return _home_visit
+
+
 func _ensure_harbor_net() -> Node:
 	if _harbor_net != null and is_instance_valid(_harbor_net):
 		return _harbor_net
@@ -865,7 +880,8 @@ func _ensure_harbor_net() -> Node:
 		hn.set("server_base_url", String(net_sc.get("DEFAULT_DESKTOP_HARBOR_URL")))
 	hn.call("setup", harbor_identity, hex, _harbor_boot_args)
 	_connect_harbor_net_signals()
-	home_visit.bind_network(hn)
+	if _home_visit != null:
+		_home_visit.call("bind_network", hn)
 	return hn
 
 
@@ -1086,7 +1102,6 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	construction = IsleConstructionScript.new()
 	mystery_tour = IsleMysteryTourScript.new()
 	harbor_identity = nook_miles.harbor_identity
-	home_visit.setup(self)
 	closet = residents.get_closet("clover")
 	tailor = IsleTailorScript.new()
 	designs = IsleDesignsScript.new()
@@ -3443,7 +3458,7 @@ func execute_resident_sell(
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
 		if key == "clover":
 			_sync_player_handheld_prop()
-		CabinUi.refresh(self)
+		_cabin_ui_script().refresh(self)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	return res
@@ -3482,7 +3497,7 @@ func execute_resident_buy(
 				_sync_main_island_npcs()
 		if key == "clover":
 			_sync_player_handheld_prop()
-		CabinUi.refresh(self)
+		_cabin_ui_script().refresh(self)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	return res
@@ -4038,7 +4053,7 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 		return {"ok": true, "summary": sum}
 	)
 	if bool(res.get("ok", false)):
-		CabinUi.refresh(self)
+		_cabin_ui_script().refresh(self)
 		if swim_state != null and swim_state.is_in_water():
 			force_land_from_swim()
 		force_land_all_non_hero_swims()
@@ -4396,11 +4411,11 @@ func is_on_harbor() -> bool:
 
 
 func is_home_multiplayer() -> bool:
-	return home_visit.mode != ""
+	return _home_visit != null and not String(_home_visit.get("mode")).is_empty()
 
 
 func is_visiting_home() -> bool:
-	return home_visit.mode == HomeVisit.VISIT
+	return _home_visit != null and String(_home_visit.get("mode")) == "VISIT_HOME"
 
 
 func is_multiplayer_active() -> bool:
@@ -6828,7 +6843,7 @@ func _execute_partner_world_action(cid: String, act: Dictionary) -> void:
 	if k == "partner_cabin_counter":
 		var exec_cb := String(act.get("actor_cid", cid)).strip_edges().to_lower()
 		if controlled_cid == exec_cb and ui_root != null:
-			CabinUi.list_items(self, true, 0, exec_cb)
+			_cabin_ui_script().list_items(self, true, 0, exec_cb)
 		return
 	if k in ["enter_shop_t1", "enter_shop_t2", "enter_tailor_shop", "enter_cafe_shop", "visit_villager_house"]:
 		var exec_sb := String(act.get("actor_cid", cid)).strip_edges().to_lower()
@@ -8922,7 +8937,7 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		if is_visiting_home() and interior_stage.room_id == "main" and f_uid == "counter":
 			cab_acts = [{"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": stand_cab, "face_pos": fpos}]
 		else:
-			cab_acts = CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_cab, fpos)
+			cab_acts = _cabin_ui_script().actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_cab, fpos)
 		_tag_actions_interact_rect(cab_acts, frect)
 		return cab_acts
 	if interior_stage.site_id == "tailor_shop":
@@ -9049,7 +9064,7 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 	if actions.is_empty() and not db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname, "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	if bool(interior_stage.current_spec.get("editable", false)):
-		var can_open_decor := can_manage_stage_h and ((not is_visiting_home()) or (home_visit != null and home_visit.ready and home_visit.tier == "full"))
+		var can_open_decor: bool = can_manage_stage_h and ((not is_visiting_home()) or (home_visit != null and bool(home_visit.get("ready")) and String(home_visit.get("tier")) == "full"))
 		if can_open_decor:
 			actions.append({"kind": "open_decor_mode", "label": "布置房间", "icon": "house_edit", "immediate": true})
 		if _can_show_indoor_stow_action(interior_stage.room_id, f_uid):
@@ -10543,7 +10558,7 @@ func _on_ticket_outside_clicked(screen_pos: Vector2) -> void:
 
 func _show_world_menu(screen_pos: Vector2, acts: Array[Dictionary], world_pos: Vector3 = Vector3.INF) -> void:
 	# Bake the fitting only on click. Hover queries run every frame.
-	var ticket := CabinUi.ticket(self, acts[0]) if acts[0].kind == "cabin_buy" else {}
+	var ticket: Dictionary = (_cabin_ui_script().call("ticket", self, acts[0]) as Dictionary) if acts[0].kind == "cabin_buy" else {}
 	if acts[0].kind == "cabin_buy" and acts[0].has("dye"):
 		for ai in range(1, acts.size()):
 			acts[ai]["dye"] = acts[0]["dye"]
@@ -11135,7 +11150,7 @@ func _execute_world_action(act: Dictionary) -> void:
 		hero_life.arrive(self, act)
 		return
 	if k == "cabin_enter":
-		CabinUi.enter(self)
+		_cabin_ui_script().enter(self)
 		return
 	if k == "place_partner_cabin_plaza":
 		_open_partner_cabin_placement(true, false)
@@ -11145,29 +11160,29 @@ func _execute_world_action(act: Dictionary) -> void:
 		return
 	if k == "cabin_cabinet":
 		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
-		CabinUi.open_cabinet(self, act.department)
+		_cabin_ui_script().open_cabinet(self, act.department)
 		return
 	if k == "cabin_ledger":
 		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
-		CabinUi.open_ledger(self)
+		_cabin_ui_script().open_ledger(self)
 		return
 	if k in ["cabin_sell", "cabin_catalog"]:
-		CabinUi.list_items(self, k == "cabin_sell")
+		_cabin_ui_script().list_items(self, k == "cabin_sell")
 		return
 	if k == "cabin_fitting_room":
 		if is_interior_active() and _interior_stage.site_id == Cabin.SITE:
 			play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
-			CabinUi.open_fitting_room(self)
+			_cabin_ui_script().open_fitting_room(self)
 		return
 	if k == "cabin_buy":
 		if is_interior_active() and _interior_stage.site_id == Cabin.SITE:
 			## R3-06: an ALREADY-STARTED `cabin_buy` arrival settles even if control changed
 			## mid-walk (only the direct player UI callback is gated).
 			var buy_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else (controlled_cid if is_playable_resident(controlled_cid) else "clover")
-			CabinUi.trade(self, {"id": act.id, "uid": act.uid, "dye": int(act.get("dye", 0)), "wear_now": bool(act.get("wear_now", true)), "price": db.get_item(act.id).buy_price}, true, buy_cid)
+			_cabin_ui_script().trade(self, {"id": act.id, "uid": act.uid, "dye": int(act.get("dye", 0)), "wear_now": bool(act.get("wear_now", true)), "price": db.get_item(act.id).buy_price}, true, buy_cid)
 		return
 	if k == "shop" and villagers.manager_only:
-		CabinUi.open(self)
+		_cabin_ui_script().open(self)
 		return
 	if k == "profiles":
 		_open_profiles()
@@ -11488,7 +11503,8 @@ func _process(delta: float) -> void:
 	if not _is_booted:
 		return
 	_resident_team.tick(self, delta)
-	home_visit.tick(delta)
+	if _home_visit != null:
+		_home_visit.call("tick", delta)
 	_live_time_s += delta
 	if _building_place_mode.has("footprint") and not player_controller.building_site_visible(_building_place_mode.footprint):
 		_clear_building_preview()
@@ -12692,7 +12708,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		ui_root.open_almanac()
 	elif k == "shop":
 		if villagers.manager_only:
-			CabinUi.open(self)
+			_cabin_ui_script().open(self)
 			return
 	elif k == "vault_river" or k == "climb_cliff":
 		var need_tk := "vault_pole" if k == "vault_river" else "ladder"
@@ -13380,6 +13396,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	_last_vista_frame_sig = ""
 	_last_checkin_hemi_preview_sig = ""
 	ui_root.onboarding_ui.close_ui()
+	ui_root.trim_startup_and_onboarding_caches()
 	ui_root.set_pocket_allow_lock(true)
 	tile_nav.setup(tile_map)
 	sea_field.rebuild(tile_map, tile_nav)
@@ -13901,9 +13918,9 @@ func _open_partner_shop_menu() -> void:
 		],
 	}], func(cid: String) -> void:
 		if cid == "order_catalog":
-			CabinUi.list_items(self, false)
+			_cabin_ui_script().list_items(self, false)
 		elif cid == "stock_ledger":
-			CabinUi.open_ledger(self)
+			_cabin_ui_script().open_ledger(self)
 		elif cid == "pasture":
 			wildlife.show("farm")
 	)
@@ -14033,7 +14050,7 @@ func _open_partner_dialogue() -> void:
 		elif cid == "gift":
 			ui_root.open_gift_picker(vid, db.get_npc_name(vid))
 		elif cid == "sell_items":
-			CabinUi.list_items(self, true)
+			_cabin_ui_script().list_items(self, true)
 		elif cid == "home_management":
 			_open_manager_services()
 		elif cid == "shop_management":
@@ -15143,6 +15160,7 @@ func _on_island_named(chosen_name: String) -> void:
 		ui_root.show_toast("岛屿命名保存失败，请重试")
 		return
 	ui_root.onboarding_ui.close_ui()
+	ui_root.trim_startup_and_onboarding_caches()
 	_play_world_foley("inauguration_chord")
 	ui_root.refresh_all_views()
 	ui_root.open_dialogue([
@@ -16547,7 +16565,7 @@ func _on_diy_custom_craft(payload: Dictionary) -> void:
 			return
 	var helper_pk_wc: IslePocketsScript = get_craft_helper_pockets("clover")
 	var shared_homes_wc: Array = get_shared_homes_for_materials("clover")
-	var wc_script := preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
+	var wc_script := load("res://scripts/isle/activities/isle_custom_woodcraft.gd") as Script
 	var res := session.commit_op("player", "craft_custom_ugc", func() -> Dictionary:
 		var chk_wc: Dictionary = wc_script.can_craft_custom(payload, pockets, ugc_registry, true, st_mode, helper_pk_wc, db, shared_homes_wc)
 		if not bool(chk_wc.get("ok", false)):
@@ -16762,7 +16780,7 @@ func enter_player_home(room_id: String = "main", target_home_id: String = "") ->
 		if hid != IsleHomesStoreScript.HERO_HOME_ID and get_home_door_cell(hid).x < 0:
 			return {"ok": false, "reason": "home_not_built"}
 	var target_site := IsleIndoorWorldScript.canonical_home_site_id(hid)
-	if target_site == "home:player" and not home_visit.can_enter("home:player", room_id):
+	if target_site == "home:player" and is_visiting_home() and not home_visit.can_enter("home:player", room_id):
 		return {"ok": false, "reason": "private_room"}
 	var lm := _require_land_mode(true, false)
 	if not bool(lm.get("ok", false)):
@@ -18068,7 +18086,7 @@ func _on_stop_order_shopping(item_id: String) -> void:
 		if not villagers.cabin.known.has(item_id):
 			ui_root.show_toast("搭档小屋还没有这件商品的购买记录")
 			return
-		CabinUi.confirm(self, {"id": item_id, "uid": villagers.cabin.catalog_uid(item_id), "catalog": true, "price": db.get_item(item_id).buy_price})
+		_cabin_ui_script().confirm(self, {"id": item_id, "uid": villagers.cabin.catalog_uid(item_id), "catalog": true, "price": db.get_item(item_id).buy_price})
 		return
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "order_shopping", func() -> Dictionary:
@@ -18982,10 +19000,10 @@ func _tick_running_food_freshness(delta: float) -> void:
 	if int(fr_box["spoiled_count"]) > 0:
 		if ui_root != null:
 			ui_root.show_toast("有 %d 份食材变质了，可制成堆肥或鱼饵" % int(fr_box["spoiled_count"]))
-			CabinUi.refresh(self)
+			_cabin_ui_script().refresh(self)
 			ui_root.refresh_all_views()
 	elif bool(fr_box["state_changed"]) and ui_root != null:
-		CabinUi.refresh(self)
+		_cabin_ui_script().refresh(self)
 		ui_root.refresh_all_views()
 
 
@@ -21222,7 +21240,7 @@ func _on_visit_villager_house(vid: String, pid: String = "") -> Dictionary:
 		_custom_room_exit_pos = Vector3.INF
 		if ui_root != null:
 			ui_root.close_all_modals()
-		CabinUi.enter(self)
+		_cabin_ui_script().enter(self)
 		return {"ok": true, "site_id": Cabin.SITE}
 	var in_roster := villagers != null and not eff_vid.is_empty() and villagers.roster.has(eff_vid)
 	if not in_roster and bp.is_empty():
@@ -22215,7 +22233,7 @@ func _stop_harbor_multiplayer_session() -> void:
 	if _harbor_shared_items != null:
 		harbor_shared_items.clear_runtime_scene(true)
 		harbor_shared_items.reconcile_harbor_escrow(true)
-	if ui_root != null and ui_root.harbor_overlay != null:
+	if ui_root != null and ui_root.has_harbor_overlay():
 		ui_root.harbor_overlay.set_harbor_active(false)
 
 
@@ -22280,7 +22298,11 @@ func _on_harbor_net_state_changed(new_state: String, _label: String) -> void:
 
 
 func _sync_harbor_overlay_route() -> void:
-	if ui_root == null or ui_root.harbor_overlay == null:
+	if ui_root == null:
+		return
+	if not is_multiplayer_active() and not ui_root.has_harbor_overlay():
+		return
+	if ui_root.harbor_overlay == null:
 		return
 	var peer_n = harbor_peers.get_peer_count() if harbor_peers != null else 0
 	var st = harbor_net.net_state if harbor_net != null else "offline"
@@ -22435,7 +22457,7 @@ func _clear_harbor_photo_countdown() -> void:
 	_harbor_photo_cd_last_tick_num = -1
 	_harbor_photo_cd_pose_fired = false
 	if ui_root != null:
-		if ui_root.harbor_overlay != null:
+		if ui_root.has_harbor_overlay():
 			ui_root.harbor_overlay.update_photo_countdown(false, 3, "")
 		if ui_root.has_modal_built("camera_mode"):
 			ui_root.camera_mode.set_harbor_photo_countdown(false, 3, "")
@@ -22517,7 +22539,7 @@ func _reset_harbor_phase6_runtime() -> void:
 	if player_actor != null and is_instance_valid(player_actor) and player_actor.occupied_socket_uid.begins_with("stage:"):
 		player_actor.occupied_socket_uid = ""
 	if ui_root != null:
-		if ui_root.harbor_overlay != null:
+		if ui_root.has_harbor_overlay():
 			ui_root.harbor_overlay.update_photo_stage_state(false, 0.0)
 		if ui_root.has_modal_built("camera_mode"):
 			ui_root.camera_mode.set_harbor_photo_context(is_on_harbor() and not is_in_harbor_cafe(), false, 0.0)
@@ -22836,7 +22858,7 @@ func _on_harbor_peer_block_toggled(fp_id: String, blocked: bool) -> void:
 		session.commit_op("player", "harbor_toggle_block", do_blk)
 	else:
 		do_blk.call()
-	if home_visit.mode == HomeVisit.HOST and harbor_peers.has_peer(key):
+	if _home_visit != null and String(_home_visit.get("mode")) == "HOST_HOME" and harbor_peers.has_peer(key):
 		harbor_net.send_home({"t":"home_block","target_fp":key,"blocked":blocked})
 	if _harbor_peers != null:
 		harbor_peers.apply_block_state(key, blocked)
@@ -24327,7 +24349,7 @@ func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> 
 func _on_boutique_checkout(cart: Array, eq: Dictionary, ev: Dictionary, wear_now: bool) -> void:
 	if not _require_hero_control():
 		return
-	CabinUi.checkout_fitting_room(self, cart, eq, ev, wear_now)
+	_cabin_ui_script().checkout_fitting_room(self, cart, eq, ev, wear_now)
 
 
 func _do_talk_weaver() -> void:
@@ -29075,8 +29097,8 @@ func _collect_occupied_indoor_uids(room_id: String, target_home_id: String = "ho
 					var tfu := String((td_v as Dictionary).get("furn_uid", ""))
 					if not tfu.is_empty() and not out.has(tfu):
 						out.append(tfu)
-			if home_visit != null:
-				var z_arr: Variant = home_visit.active_tables_by_zone.get(rzone, [])
+			if _home_visit != null:
+				var z_arr: Variant = (_home_visit.get("active_tables_by_zone") as Dictionary).get(rzone, [])
 				if z_arr is Array:
 					for tu in (z_arr as Array):
 						var tus := String(tu)
@@ -30483,8 +30505,8 @@ func is_furniture_active_tabletop(furn_uid: String, zone: String = "") -> bool:
 		return false
 	if _find_harbor_table_for_furn(furn_uid) != "":
 		return true
-	if home_visit != null and not home_visit.mode.is_empty():
-		return home_visit.has_active_table_in_zone(zone, furn_uid)
+	if _home_visit != null and not String(_home_visit.get("mode")).is_empty():
+		return bool(_home_visit.call("has_active_table_in_zone", zone, furn_uid))
 	return false
 
 
@@ -30726,7 +30748,8 @@ func open_harbor_tabletop_from_pocket(box_id: String, game_id: String, play_mode
 	var room: String = harbor_net.current_room_id
 	if is_home_multiplayer() and manifest.get("license","play_only") == "play_only":
 		blobs.clear()
-		m_hash = HomeVisit.Snapshot.add_play_view(bset,blobs)
+		var hv_snap: Variant = _home_visit_script().get("Snapshot")
+		m_hash = String(hv_snap.call("add_play_view", bset, blobs))
 		if m_hash.is_empty():
 			return {"ok":false,"reason":"invalid_play_view"}
 		if source_kind == "pocket":

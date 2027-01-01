@@ -1,3 +1,19 @@
+diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
+index 4fe333e..42e38d6 100644
+--- a/drivers/gles3/shader_gles3.cpp
++++ b/drivers/gles3/shader_gles3.cpp
+@@ -709,9 +709,11 @@ void ShaderGLES3::_initialize_version(Version *p_version) {
+ 	p_version->variants.reserve(variant_count);
+ 	for (int i = 0; i < variant_count; i++) {
+ 		p_version->variants.push_back(AHashMap<uint64_t, Version::Specialization>());
++#ifndef WEB_ENABLED
+ 		Version::Specialization spec;
+ 		_compile_specialization(spec, i, p_version, specialization_default_mask);
+ 		p_version->variants[i].insert(specialization_default_mask, spec);
++#endif
+ 	}
+ 	if (use_cache) {
+ 		_save_to_cache(p_version);
 diff --git a/modules/gdscript/gdscript.cpp b/modules/gdscript/gdscript.cpp
 index f9f9567..de52e3b 100644
 --- a/modules/gdscript/gdscript.cpp
@@ -1136,10 +1152,20 @@ index 4c2a9f3..50c4b32 100644
  
  	virtual int get_cursor_line() const override;
 diff --git a/platform/web/detect.py b/platform/web/detect.py
-index 57b79b2..4f67ca9 100644
+index 57b79b2..5d2762b 100644
 --- a/platform/web/detect.py
 +++ b/platform/web/detect.py
-@@ -329,7 +329,7 @@ def configure(env: "SConsEnvironment"):
+@@ -260,7 +260,8 @@ def configure(env: "SConsEnvironment"):
+         # This setting just makes WebGL 2 APIs available, it does NOT disable WebGL 1.
+         env.Append(LINKFLAGS=["-sMAX_WEBGL_VERSION=2"])
+         # Allow use to take control of swapping WebGL buffers.
+-        env.Append(LINKFLAGS=["-sOFFSCREEN_FRAMEBUFFER=1"])
++        if env["threads"]:
++            env.Append(LINKFLAGS=["-sOFFSCREEN_FRAMEBUFFER=1"])
+         # Disables the use of *glGetProcAddress() which is inefficient.
+         # See https://emscripten.org/docs/tools_reference/settings_reference.html#gl-enable-get-proc-address
+         env.Append(LINKFLAGS=["-sGL_ENABLE_GET_PROC_ADDRESS=0"])
+@@ -329,7 +330,7 @@ def configure(env: "SConsEnvironment"):
      # Allow increasing memory buffer size during runtime. This is efficient
      # when using WebAssembly (in comparison to asm.js) and works well for
      # us since we don't know requirements at compile-time.
@@ -1148,3 +1174,39 @@ index 57b79b2..4f67ca9 100644
  
      # Do not call main immediately when the support code is ready.
      env.Append(LINKFLAGS=["-sINVOKE_RUN=0"])
+diff --git a/platform/web/display_server_web.cpp b/platform/web/display_server_web.cpp
+index 496bf89..a5e27ac 100644
+--- a/platform/web/display_server_web.cpp
++++ b/platform/web/display_server_web.cpp
+@@ -1139,7 +1139,11 @@ DisplayServerWeb::DisplayServerWeb(const String &p_rendering_driver, DisplayServ
+ 		attributes.alpha = OS::get_singleton()->is_layered_allowed();
+ 		attributes.antialias = false;
+ 		attributes.majorVersion = 2;
++#ifdef THREADS_ENABLED
+ 		attributes.explicitSwapControl = true;
++#else
++		attributes.explicitSwapControl = false;
++#endif
+ 
+ 		webgl_ctx = emscripten_webgl_create_context(canvas_id, &attributes);
+ 		webgl2_inited = webgl_ctx && emscripten_webgl_make_context_current(webgl_ctx) == EMSCRIPTEN_RESULT_SUCCESS;
+@@ -1192,7 +1196,9 @@ DisplayServerWeb::~DisplayServerWeb() {
+ 	}
+ #ifdef GLES3_ENABLED
+ 	if (webgl_ctx) {
++#ifdef THREADS_ENABLED
+ 		emscripten_webgl_commit_frame();
++#endif
+ 		emscripten_webgl_destroy_context(webgl_ctx);
+ 	}
+ #endif
+@@ -1510,7 +1516,9 @@ bool DisplayServerWeb::get_swap_cancel_ok() {
+ void DisplayServerWeb::swap_buffers() {
+ #ifdef GLES3_ENABLED
+ 	if (webgl_ctx) {
++#ifdef THREADS_ENABLED
+ 		emscripten_webgl_commit_frame();
++#endif
+ 	}
+ #endif
+ }

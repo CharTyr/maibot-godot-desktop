@@ -27602,6 +27602,7 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 				elif out_decor_open:
 					var odf_v: Variant = ui_root.outdoor_decor_ui.call("get_xray_focus_world") if ui_root.outdoor_decor_ui.has_method("get_xray_focus_world") else ui_root.outdoor_decor_ui.get("_cand_world_pos")
 					if odf_v is Vector3:
+						want_xray = true
 						xray_focus = odf_v as Vector3
 				elif not is_in:
 					var amap_occ := _active_outdoor_map()

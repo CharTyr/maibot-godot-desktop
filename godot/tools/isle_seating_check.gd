@@ -9,6 +9,7 @@ const HEIGHTS := {
 	"furn_south_wood_gazebo": 0.55, "furn_plaza_stone_fountain": 0.55,
 	"furn_wooden_chair": 0.838, "furn_harvest_chair": 0.838, "furn_camp_stool": 0.88,
 	"furn_stone_stool": 0.62, "furn_crescent_chair": 0.60, "furn_driftwood_bench": 0.48,
+	"farm_bench": 0.708,
 	"furn_bed_wide": 0.994, "furn_mermaid_bed": 0.994, "furn_hay_bed": 0.46,
 }
 

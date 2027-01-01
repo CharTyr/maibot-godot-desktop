@@ -112,7 +112,7 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
             "module_webrtc_enabled",
             "module_upnp_enabled",
             "module_theora_enabled",
-            "module_minimp3_enabled",
+            "module_mp3_enabled",
             "module_camera_enabled",
             "module_noise_enabled",
             "module_gltf_enabled",
@@ -140,9 +140,10 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
         for key in must_disable:
             self.assertEqual(ns.get(key), "no", f"Stripped module {key} must be 'no'")
 
-        # General size optimization flags; `lto` stays workflow-controlled per platform
+        # General size optimization flags; `lto` stays workflow-controlled per platform.
+        # `deprecated = "yes"` stays enabled because runtime GDScript still uses Image.create().
         self.assertEqual(ns.get("optimize"), "size")
-        self.assertEqual(ns.get("deprecated"), "no")
+        self.assertEqual(ns.get("deprecated"), "yes")
         self.assertEqual(ns.get("minizip"), "no")
         self.assertEqual(ns.get("debug_symbols"), "no")
         self.assertNotIn("lto", ns, "lto should be passed per-platform in CI workflow, not hardcoded in custom.py")

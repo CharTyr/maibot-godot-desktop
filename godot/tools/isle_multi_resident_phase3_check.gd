@@ -816,13 +816,18 @@ func _check_5_ui_three_residents_and_cap(ctx: Dictionary) -> void:
 	dbk.open(k)
 	check(dbk._scope_modes() == ["clover", "starter_uchi", cid3, "all"], "DailyBook scope modes cover all 3 residents + 'all'", dbk._scope_modes())
 	check(dbk._resident_name_for(cid3) == "小满三号", "DailyBook displays third resident real name", dbk._resident_name_for(cid3))
-	dbk._cycle_scope()
-	dbk._cycle_scope()
-	check(dbk._current_scope() == cid3, "DailyBook cycles cleanly to third resident tab", dbk._current_scope())
+	# DailyBook opens aligned to the active controlled resident (cid3 here)
+	check(dbk._current_scope() == cid3, "DailyBook opens aligned to controlled third resident tab", dbk._current_scope())
 	dbk.queue_redraw()
 	await process_frame
 	dbk._cycle_scope()
 	check(dbk._current_scope() == "all", "DailyBook cycles cleanly to 'all' tab", dbk._current_scope())
+	dbk.queue_redraw()
+	await process_frame
+	dbk._cycle_scope()
+	dbk._cycle_scope()
+	dbk._cycle_scope()
+	check(dbk._current_scope() == cid3, "DailyBook cycles cleanly back to third resident tab", dbk._current_scope())
 	dbk.queue_redraw()
 	await process_frame
 	dbk.close_immediate()

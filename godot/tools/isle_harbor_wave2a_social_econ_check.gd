@@ -84,6 +84,9 @@ class MockHeroLife extends RefCounted:
 
 
 class MockPlayerController extends RefCounted:
+	var player_commanded_move: bool = false
+	var _pending_action: Dictionary = {}
+
 	func is_moving() -> bool:
 		return false
 

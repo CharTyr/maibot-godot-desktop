@@ -408,6 +408,27 @@ func prop(catalog,id):
 		model.position.y=.14
 		model.scale*=.69
 		model.rotation.y=-.42
+		# Keep large bird carvings comfortably inside their 1x1 tile (2.0m x 2.0m) footprint.
+		var c_min := Vector3(INF, INF, INF)
+		var c_max := Vector3(-INF, -INF, -INF)
+		var c_stack: Array[Array] = [[model, model.transform]]
+		while not c_stack.is_empty():
+			var c_pair: Array = c_stack.pop_back()
+			var c_node: Node = c_pair[0]
+			var c_xf: Transform3D = c_pair[1]
+			if c_node is MeshInstance3D and (c_node as MeshInstance3D).mesh != null:
+				var c_ab: AABB = (c_node as MeshInstance3D).mesh.get_aabb()
+				for ci in range(8):
+					var c_pt: Vector3 = c_xf * c_ab.get_endpoint(ci)
+					c_min = c_min.min(c_pt)
+					c_max = c_max.max(c_pt)
+			for c_ch in c_node.get_children():
+				var c_ch_xf: Transform3D = c_xf * (c_ch as Node3D).transform if c_ch is Node3D else c_xf
+				c_stack.append([c_ch, c_ch_xf])
+		if c_min.x < INF:
+			var span_xz: float = maxf(c_max.x - c_min.x, c_max.z - c_min.z)
+			if span_xz > 1.62:
+				model.scale *= 1.62 / span_xz
 		actor=mount
 		o(0,.075,0,.38,.09,.38,honey,0,0,0,.25)
 		actor.set_script(preload("carving.gd"))

@@ -415,6 +415,7 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 	_agent_queues.clear()
 	_agent_queue_paused.clear()
 	_player_priority_holds.clear()
+	_handoff_control_gen.clear()
 	_pending_offers.clear()
 	_heard_speech.clear()
 	_wake_push_counts.clear()

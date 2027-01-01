@@ -3,6 +3,7 @@ extends SceneTree
 ## Rebuild after changes to starter recipes, arrival supplies, models, or the thumbnail studio.
 
 const Baker = preload("res://scripts/isle/world/isle_item_thumb_baker.gd")
+const Forge2D = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const COLS := 8
 
 
@@ -16,7 +17,10 @@ static func starter_ids(db: IsleContentDB) -> Array:
 		seen[recipe.output] = true
 		for id in recipe.ingredients:
 			seen[id] = true
-	var ids := seen.keys()
+	var ids: Array = []
+	for id in seen.keys():
+		if not Forge2D.is_2d_character_asset(String(id), db):
+			ids.append(id)
 	ids.sort()
 	return ids
 

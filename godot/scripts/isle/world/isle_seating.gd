@@ -18,6 +18,11 @@ static func effective_sockets(bid: String, iid: String, raw_sockets: Array) -> A
 			{"type": "seat", "offset": [-0.44, 0.48, 0.04], "facing_deg": 0.0},
 			{"type": "seat", "offset": [0.44, 0.48, 0.04], "facing_deg": 0.0},
 		]
+	if iid == "farm_bench":
+		return [
+			{"type": "seat", "offset": [-0.64, 0.708, 0.04], "facing_deg": 0.0},
+			{"type": "seat", "offset": [0.64, 0.708, 0.04], "facing_deg": 0.0},
+		]
 	return raw_sockets
 
 

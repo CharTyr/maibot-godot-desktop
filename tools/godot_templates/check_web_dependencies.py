@@ -17,7 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build_web_pages as web
 
 LIBRARY = """extends RefCounted
+signal delivered(amount: int)
+
 const VALUE = 7
+var received := 0
+
+func receive(amount: int = VALUE) -> void:
+    received = amount
+
 class Nested:
     func value() -> int:
         return VALUE
@@ -50,6 +57,25 @@ static func final_member() -> int:
 CALLER = """extends RefCounted
 const Lib = preload("res://dep.gd")
 
+static func check_signatures() -> bool:
+    var receiver := Lib.new()
+    var callback: Callable = receiver.receive
+    var event: Signal = receiver.delivered
+    callback.call()
+    if receiver.received != Lib.VALUE or event.connect(callback) != OK:
+        return false
+    event.emit(42)
+    if receiver.received != 42:
+        return false
+    var method_ok := false
+    for method in receiver.get_method_list():
+        if method.name == &"receive":
+            method_ok = method.args.size() == 1 and method.args[0].type == TYPE_INT and method.default_args == [Lib.VALUE]
+    for info in receiver.get_signal_list():
+        if info.name == &"delivered":
+            return method_ok and info.args.size() == 1 and info.args[0].type == TYPE_INT
+    return false
+
 static func run(tree: SceneTree) -> Array:
     var result: int = Lib.typed()
     var nested := Lib.Nested.new()
@@ -64,6 +90,9 @@ func _ready() -> void:
     var caller = load("res://caller.gd")
     if not pin.can_instantiate() or not caller.can_instantiate():
         push_error("Dependency or caller failed to compile")
+        return
+    if not caller.check_signatures():
+        push_error("Callable, signal or reflection mismatch")
         return
     var values = await caller.run(get_tree())
     if values != [14, 8, 7, 3, 5, 9, 11, 13]:

@@ -15,7 +15,28 @@
  					source_hash = source.hash();
 --- a/modules/gdscript/gdscript_parser.h
 +++ b/modules/gdscript/gdscript_parser.h
-@@ -1393,6 +1393,7 @@
+@@ -135,7 +135,10 @@
+ 		String script_path;
+ 		ClassNode *class_type = nullptr;
+ 
++		// Only editor completion reads the signature stored on a DataType.
++#ifdef TOOLS_ENABLED
+ 		MethodInfo method_info; // For callable/signals.
++#endif
+ 		HashMap<StringName, int64_t> enum_values; // For enums.
+ 
+ 		_FORCE_INLINE_ bool is_set() const { return kind != RESOLVING && kind != UNRESOLVED; }
+@@ -246,7 +249,9 @@
+ 			script_type = p_other.script_type;
+ 			script_path = p_other.script_path;
+ 			class_type = p_other.class_type;
++#ifdef TOOLS_ENABLED
+ 			method_info = p_other.method_info;
++#endif
+ 			enum_values = p_other.enum_values;
+ 			container_element_types = p_other.container_element_types;
+ 		}
+@@ -1393,6 +1398,7 @@
  #endif // DEBUG_ENABLED
  
  	GDScriptTokenizer *tokenizer = nullptr;
@@ -23,7 +44,7 @@
  	GDScriptTokenizer::Token previous;
  	GDScriptTokenizer::Token current;
  
-@@ -1630,7 +1631,7 @@
+@@ -1630,7 +1636,7 @@
  
  public:
  	Error parse(const String &p_source_code, const String &p_script_path, bool p_for_completion, bool p_parse_body = true);
@@ -76,6 +97,28 @@
  	} else {
  		function->body = parse_suite("function declaration", body);
  	}
+--- a/modules/gdscript/gdscript_analyzer.cpp
++++ b/modules/gdscript/gdscript_analyzer.cpp
+@@ -88,7 +88,9 @@
+ 	type.kind = GDScriptParser::DataType::BUILTIN;
+ 	type.builtin_type = Variant::CALLABLE;
+ 	type.is_constant = true;
++#ifdef TOOLS_ENABLED
+ 	type.method_info = p_info;
++#endif
+ 	return type;
+ }
+ 
+@@ -98,7 +100,9 @@
+ 	type.kind = GDScriptParser::DataType::BUILTIN;
+ 	type.builtin_type = Variant::SIGNAL;
+ 	type.is_constant = true;
++#ifdef TOOLS_ENABLED
+ 	type.method_info = p_info;
++#endif
+ 	return type;
+ }
+ 
 --- a/modules/gdscript/gdscript_tokenizer_buffer.h
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.h
 @@ -68,6 +68,7 @@

@@ -299,7 +299,7 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			return {"ok": false, "depart": dep}
 		var conn_ok := await _wait_until(func() -> bool:
 			return k.harbor_net.is_connected_online()
-		, float(cmd.get("timeout_s", 12.0)))
+		, float(cmd.get("timeout_s", 20.0)))
 		await _wait_until(func() -> bool:
 			return k.harbor_net._uploaded_hashes.size() >= 1
 		, 3.0)
@@ -308,6 +308,7 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			"fp_id": String(k.harbor_identity.fp_id),
 			"net_state": String(k.harbor_net.net_state),
 			"offline_reason": String(k.harbor_net.offline_reason),
+			"last_disconnect_reason": String(k.harbor_net.last_disconnect_reason),
 			"base_url": String(k.harbor_net.active_base_url),
 			"uploaded_blobs": int(k.harbor_net._uploaded_hashes.size()),
 			"server_errors": _server_errors_log.duplicate(true),

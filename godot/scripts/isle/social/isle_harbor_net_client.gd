@@ -70,7 +70,7 @@ const MAX_JSON_API_BYTES: int = 65536
 const MAX_BLOB_LRU: int = 128
 const HTTP_TIMEOUT_SEC: float = 15.0
 const WS_CONNECT_TIMEOUT_MS: int = 15000
-const WS_HANDSHAKE_TIMEOUT_MS: int = 16000
+const WS_HANDSHAKE_TIMEOUT_MS: int = 12000
 const WS_BUFFER_BYTES: int = 1048576
 const MAX_CONCURRENT_BLOB_PUTS := 4
 const MISSING_PAGE_SIZE := 60 # POST body < 4096 bytes
@@ -103,6 +103,7 @@ var room_cap: int = DEFAULT_ROOM_CAP
 var room_soft_cap: int = DEFAULT_ROOM_SOFT_CAP
 var last_resumed: bool = false
 var offline_reason: String = ""
+var last_disconnect_reason: String = ""
 var last_channels: Array[Dictionary] = []
 
 var last_sent_cx: float = 56.0
@@ -121,6 +122,7 @@ var _session_epoch: int = 0
 var _ping_acc: float = 0.0
 var _closing_started_ms := 0
 var _connect_started_ms: int = 0
+var _handshake_started_ms: int = 0
 var _grace_deadline_ms: int = 0
 var _reconnect_attempt: int = 0
 var _reconnect_wait_s: float = 0.0
@@ -1217,6 +1219,7 @@ func recover_home(room: String, probes: Array = []) -> bool:
 	current_ws_path = "/ws/" + room
 	_self_profile_ctx = {"recover_only":true,"home_probes":probes,"zone":"outdoors","cx":56,"cz":73}
 	_self_paint_book.clear()
+	last_disconnect_reason = ""
 	_grace_deadline_ms = 0
 	_open_websocket(_session_epoch)
 	return true
@@ -1231,6 +1234,7 @@ func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: 
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
 	offline_reason = ""
+	last_disconnect_reason = ""
 	current_mode = mode if mode in ["auto", "channel", "passcode", "home", "host_open"] else "auto"
 	current_channel_id = channel_id
 	current_passcode = passcode.strip_edges().to_upper()
@@ -1303,6 +1307,7 @@ func leave_room_gracefully() -> void:
 	_grace_deadline_ms = 0
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
+	last_disconnect_reason = ""
 	_intentional_close = true
 	if _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		send_bye()
@@ -1427,6 +1432,7 @@ func _open_websocket(epoch: int) -> void:
 	_hello_sent = false
 	_ping_acc = 0.0
 	_connect_started_ms = Time.get_ticks_msec()
+	_handshake_started_ms = 0
 	_closing_started_ms = 0
 
 	var peer := WebSocketPeer.new()
@@ -1459,8 +1465,12 @@ func _enter_offline(reason: String) -> void:
 	var prev_base := active_base_url
 	var prev_room := current_room_id
 	offline_reason = reason
-	if not reason.is_empty() and reason != "no_server_configured":
-		push_warning("IsleHarborNetClient: fallback to offline reason=%s base=%s room=%s" % [reason, prev_base, prev_room])
+	if not reason.is_empty():
+		var expected_non_error := reason in ["no_server_configured", "room_full", "invalid_passcode", "invalid_channel_id"]
+		if expected_non_error:
+			print_verbose("IsleHarborNetClient: offline reason=%s base=%s room=%s" % [reason, prev_base, prev_room])
+		else:
+			push_warning("IsleHarborNetClient: fallback to offline reason=%s base=%s room=%s" % [reason, prev_base, prev_room])
 	_grace_deadline_ms = 0
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
@@ -1514,7 +1524,8 @@ func _process(delta: float) -> void:
 	if net_state == STATE_RECONNECTING and _ws == null:
 		var now_ms := Time.get_ticks_msec()
 		if _grace_deadline_ms > 0 and now_ms >= _grace_deadline_ms:
-			_enter_offline("grace_timeout")
+			var gt_rsn := "grace_timeout:%s" % last_disconnect_reason if not last_disconnect_reason.is_empty() else "grace_timeout"
+			_enter_offline(gt_rsn)
 			return
 		_reconnect_wait_s -= delta
 		if _reconnect_wait_s <= 0.0:
@@ -1539,7 +1550,7 @@ func _process(delta: float) -> void:
 			if _ping_acc >= PING_INTERVAL_SEC:
 				_ping_acc = 0.0
 				_send_raw_text(PING_REQUEST_FRAME)
-		elif net_state == STATE_HANDSHAKING and Time.get_ticks_msec() - _connect_started_ms > WS_HANDSHAKE_TIMEOUT_MS:
+		elif net_state == STATE_HANDSHAKING and _handshake_started_ms > 0 and Time.get_ticks_msec() - _handshake_started_ms > WS_HANDSHAKE_TIMEOUT_MS:
 			_handle_unexpected_disconnect("handshake_timeout")
 		return
 	if st == WebSocketPeer.STATE_CLOSING:
@@ -1578,6 +1589,8 @@ func _process(delta: float) -> void:
 
 func _handle_unexpected_disconnect(reason: String) -> void:
 	_close_socket_immediately(false)
+	if not reason.is_empty() and last_disconnect_reason.is_empty():
+		last_disconnect_reason = reason
 	if _intentional_close or current_room_id.is_empty() or active_base_url.is_empty():
 		_enter_offline(reason)
 		return
@@ -1586,7 +1599,8 @@ func _handle_unexpected_disconnect(reason: String) -> void:
 		_grace_deadline_ms = now_ms + GRACE_RECONNECT_WINDOW_MS
 		_reconnect_attempt = 0
 	if now_ms >= _grace_deadline_ms:
-		_enter_offline("grace_expired")
+		var ge_rsn := "grace_expired:%s" % last_disconnect_reason if not last_disconnect_reason.is_empty() else "grace_expired"
+		_enter_offline(ge_rsn)
 		return
 	var step_idx := mini(_reconnect_attempt, RECONNECT_BACKOFF_STEPS.size() - 1)
 	_reconnect_wait_s = RECONNECT_BACKOFF_STEPS[step_idx]
@@ -1676,6 +1690,7 @@ func _send_hello_handshake() -> void:
 	_last_hello_appearance_hash = hello_ahash
 	_last_announced_appearance_hash = hello_ahash
 	_hello_sent = true
+	_handshake_started_ms = Time.get_ticks_msec()
 	_set_state(STATE_HANDSHAKING, display_label)
 	_send_json_frame(hello_msg)
 
@@ -1785,6 +1800,7 @@ func _handle_welcome(msg: Dictionary) -> void:
 	_grace_deadline_ms = 0
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
+	last_disconnect_reason = ""
 	_ping_acc = 0.0
 	current_room_id = String(msg.get("room_id", current_room_id))
 	var parsed_meta := parse_room_meta(current_room_id)

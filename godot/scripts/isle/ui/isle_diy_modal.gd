@@ -2625,11 +2625,12 @@ static func _format_freeform_stat_line(ev: Dictionary, max_px: float) -> String:
 		var t1 := String(tags_arr[0]) if not tags_arr.is_empty() else ""
 		if not t2.is_empty():
 			cands.append("体力+%d · 摆桌%d人份 · %s · %d G" % [stam, port, t2, price])
-			cands.append("体力+%d · %d人份 · %s · %d G" % [stam, port, t2, price])
-			cands.append("体力+%d·%d人份·%s·%dG" % [stam, port, t2, price])
+			cands.append("体力+%d·摆桌%d人份·%s·%dG" % [stam, port, t2, price])
 		if not t1.is_empty():
-			cands.append("体力+%d · %d人份 · %s · %d G" % [stam, port, t1, price])
-			cands.append("体力+%d·%d人份·%s·%dG" % [stam, port, t1, price])
+			cands.append("体力+%d · 摆桌%d人份 · %s · %d G" % [stam, port, t1, price])
+			cands.append("体力+%d·摆桌%d人份·%s·%dG" % [stam, port, t1, price])
+		cands.append("体力+%d · 摆桌%d人份 · %d G" % [stam, port, price])
+		cands.append("体力+%d·摆桌%d人份·%dG" % [stam, port, price])
 		cands.append("体力+%d · %d人份 · %d G" % [stam, port, price])
 		cands.append("体力+%d·%d人份·%dG" % [stam, port, price])
 	else:

@@ -90,8 +90,10 @@ func setup(p_ui_root: CanvasLayer, p_kernel: Node) -> void:
 
 func notify_actors_changed() -> void:
 	_hook_actor_containers()
+	_last_settled_sig = 0
 	if not _is_suspended_for_pet():
 		set_process(true)
+	queue_redraw()
 
 
 func _peek_ui_modal(key: String) -> Control:
@@ -205,8 +207,42 @@ func _occupancy_plaques() -> Array:
 	return [] if cafe.is_empty() else [cafe]
 
 
+func _cabin_wing_plaques() -> Array:
+	if kernel == null or not is_instance_valid(kernel):
+		return []
+	var istage: Node = kernel.get("_interior_stage") as Node if is_instance_valid(kernel.get("_interior_stage")) else null
+	if istage == null or not bool(istage.get("is_active")):
+		return []
+	if String(istage.get("site_id")) != "manager_cabin" or String(istage.get("room_id")) != "main":
+		return []
+	var spec_v: Variant = istage.get("current_spec")
+	if not (spec_v is Dictionary):
+		return []
+	var spec := spec_v as Dictionary
+	var rsb := load("res://scripts/room_shell_builder.gd") as Script
+	if rsb == null:
+		return []
+	var origin: Vector3 = (istage as Node3D).global_position if (istage is Node3D) else Vector3.ZERO
+	var out: Array = []
+	for door_v in (rsb.call("doors", spec) as Array):
+		if not (door_v is Dictionary):
+			continue
+		var door := door_v as Dictionary
+		var d_target := String(door.get("target", ""))
+		var txt := "家具区" if d_target == "left" else ("服装区" if d_target == "clothes" else "工具杂货")
+		var dot_col := Color("#C2764B") if d_target == "left" else (Color("#B65769") if d_target == "clothes" else Color("#548C58"))
+		var dc: Vector3 = rsb.call("room_door_center_for", spec, door) as Vector3
+		out.append({
+			"target": d_target,
+			"text": txt,
+			"dot_color": dot_col,
+			"anchor_world": origin + dc + Vector3(0.0, 4.18, 0.56),
+		})
+	return out
+
+
 func _has_any_active_bubble_quick() -> bool:
-	if not _occupancy_plaques().is_empty():
+	if not _occupancy_plaques().is_empty() or not _cabin_wing_plaques().is_empty():
 		return true
 	for act in _collect_live_actors():
 		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
@@ -554,6 +590,11 @@ func _process(delta: float) -> void:
 		else:
 			frame_sig ^= (int(plaque_info["count"]) * 8191)
 
+	for wing_info in _cabin_wing_plaques():
+		has_active = true
+		var wa_w: Vector3 = wing_info["anchor_world"] as Vector3
+		frame_sig ^= (String(wing_info["target"]).hash() * 31) ^ (int(roundf(wa_w.x * 16.0)) * 1019) ^ (int(roundf(wa_w.z * 16.0)) * 2027)
+
 	if has_active:
 		var obs := _collect_open_ui_obstacles(size)
 		_frame_actors = actors
@@ -833,6 +874,54 @@ func _draw() -> void:
 			M.draw_text(self, font, Vector2(roundf(px + 17.0), p_ty), p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, pfsize, p_ink)
 			placed_bubbles.append(p_rect)
 			last_placed_rects.append(p_rect)
+
+	# Partner Cabin Front Lobby: crisp native 12px department wayfinding plaques above the 3 wing doors
+	var cabin_ui_blocked := ui_root != null and is_instance_valid(ui_root) and (
+		(ui_root.has_method("is_input_blocked") and bool(ui_root.call("is_input_blocked")))
+		or (ui_root.has_method("is_modal_open") and (
+			bool(ui_root.call("is_modal_open", "decor_ui"))
+			or bool(ui_root.call("is_modal_open", "outdoor_decor_ui"))
+			or bool(ui_root.call("is_modal_open", "cabin_shelf_tray"))
+		))
+	)
+	if not is_cam_m and not cabin_ui_blocked:
+		for wing_info in _cabin_wing_plaques():
+			var w_anc: Vector3 = wing_info["anchor_world"] as Vector3
+			var w_sp := _world_to_hud(game_c, cam, w_anc, win_sz)
+			if w_sp.x > -48.0 and w_sp.x < win_sz.x + 48.0 and w_sp.y > -20.0 and w_sp.y < win_sz.y + 20.0:
+				var w_txt := String(wing_info.get("text", ""))
+				var wfsize := 12
+				var w_tw := font.get_string_size(w_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, wfsize).x
+				var ww := roundf(maxf(58.0, w_tw + 22.0))
+				if int(ww) % 2 == 1:
+					ww += 1.0
+				var wh := 20.0
+				var wx := roundf(clampf(w_sp.x - ww * 0.5, side_margin, maxf(side_margin, win_sz.x - ww - side_margin)))
+				var wy := roundf(clampf(w_sp.y - wh * 0.5, top_safe_y, maxf(top_safe_y, bot_safe_y - wh)))
+				var w_rect := Rect2(wx, wy, ww, wh)
+				var blocked_by_hud := false
+				for obs_r in ui_obstacles:
+					if w_rect.intersects(obs_r.grow(2.0)):
+						var shifted_x := roundf(obs_r.position.x - ww - 6.0)
+						var shifted_r := Rect2(shifted_x, wy, ww, wh)
+						if shifted_x >= side_margin and not shifted_r.intersects(obs_r.grow(2.0)):
+							wx = shifted_x
+							w_rect = shifted_r
+						else:
+							blocked_by_hud = true
+							break
+				if blocked_by_hud:
+					continue
+				M._draw_round_box(self, Rect2(wx + 1.0, wy + 2.0, ww, wh), Color(0.24, 0.16, 0.11, 0.22), Color(0, 0, 0, 0), 0, 4)
+				M._draw_round_box(self, w_rect, Color("#FAF0D6"), Color("#7A523B"), 1, 4)
+				draw_rect(Rect2(wx + 2.0, wy + 1.0, ww - 4.0, 1.0), Color("#FFFBF0"), true)
+				var w_dot: Color = wing_info.get("dot_color", Color("#C2764B")) as Color
+				draw_rect(Rect2(wx + 6.0, wy + roundf((wh - 6.0) * 0.5), 6.0, 6.0), w_dot, true)
+				var w_asc := font.get_ascent(wfsize)
+				var w_ty := roundf(wy + (wh - 12.0) * 0.5 + w_asc - 1.0)
+				M.draw_text(self, font, Vector2(roundf(wx + 15.0), w_ty), w_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, wfsize, Color("#4A2E24"))
+				placed_bubbles.append(w_rect)
+				last_placed_rects.append(w_rect)
 
 	if speakers.is_empty():
 		return

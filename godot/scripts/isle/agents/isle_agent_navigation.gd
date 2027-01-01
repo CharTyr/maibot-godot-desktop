@@ -392,6 +392,95 @@ static func _resident_pid_target(k: Node, cid: String, pid_s: String, here: Vect
 	return {"ok": true, "cell": best}
 
 
+static func _find_resident_approach_cell(k: Node, walker_cid: String, target_cid: String, here: Vector2i) -> Dictionary:
+	var tm = _resident_map(k, walker_cid)
+	var nav = _resident_nav(k, walker_cid)
+	if tm == null or nav == null:
+		return {"ok": false, "reason": "resident_not_in_scene"}
+	var stay_behind := _is_stay_behind(k, walker_cid)
+	var target_pos := Vector2i(-1, -1)
+	var need_emerge := false
+	var partner_in_cabin_main := false
+	if stay_behind:
+		# Stay-behind main-island residents must NEVER read Harbor/guest world_props or player_actor!
+		if k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", target_cid)):
+			return {"ok": false, "reason": "manager_not_nearby" if target_cid == "starter_uchi" else "resident_not_nearby"}
+		var sb_v: Variant = k.call("get_stay_behind_actor", target_cid) if k.has_method("get_stay_behind_actor") else null
+		if sb_v is Node3D and is_instance_valid(sb_v):
+			var sb_pos: Vector3 = sb_v.get("current_anchor_pos") as Vector3 if sb_v.get("current_anchor_pos") is Vector3 else (sb_v as Node3D).position
+			target_pos = Map.world_to_cell(sb_pos.x, sb_pos.z)
+		elif target_cid == "starter_uchi" and k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and k.autonomy.get_partner_cabin_room("starter_uchi") == "main":
+			var main_vil: Variant = k.call("get_main_module", "villagers") if k.has_method("get_main_module") else k.get("villagers")
+			var porch_sb: Vector2i = k.autonomy.resolve_cabin_porch_cell(main_vil, tm, nav, "starter_uchi")
+			if porch_sb.x >= 0:
+				target_pos = porch_sb
+				partner_in_cabin_main = true
+	elif target_cid == "clover":
+		var pa: Variant = k.get("player_actor")
+		if is_instance_valid(pa) and bool((pa as Node3D).is_visible_in_tree()):
+			var pa_pos: Vector3 = pa.get("current_anchor_pos") as Vector3 if pa.get("current_anchor_pos") is Vector3 else (pa as Node3D).position
+			target_pos = Map.world_to_cell(pa_pos.x, pa_pos.z)
+	else:
+		var actor = k.world_props.get_npc_actor(target_cid) if k.world_props != null else null
+		var actor_visible: bool = is_instance_valid(actor) and bool(actor.is_visible_in_tree())
+		if actor_visible:
+			var a_pos: Vector3 = actor.get("current_anchor_pos") as Vector3 if actor.get("current_anchor_pos") is Vector3 else (actor as Node3D).position
+			target_pos = Map.world_to_cell(a_pos.x, a_pos.z)
+		elif target_cid == "starter_uchi":
+			partner_in_cabin_main = k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and k.autonomy.get_partner_cabin_room("starter_uchi") == "main" and not k.mystery_tour.is_active and _has_placed_partner_cabin(k)
+			var partner_autonomous: bool = (k.autonomy == null or k.autonomy.get_owner("starter_uchi") == "autonomy") and not (k.has_method("is_resident_ai_online_fast") and bool(k.call("is_resident_ai_online_fast", "starter_uchi")))
+			if partner_in_cabin_main:
+				# R6-01: only emerge an autonomous partner on daytime main-room duty; when the partner
+				# is controlled by the player or an Agent, another resident's walk request MUST only
+				# compute the cabin porch approach cell and NEVER change the partner's location!
+				var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, tm, nav, "starter_uchi")
+				if porch_c.x >= 0:
+					target_pos = porch_c
+					need_emerge = partner_autonomous
+	if target_pos.x < 0 or not bool(tm.call("in_bounds", target_pos.x, target_pos.y)):
+		return {"ok": false, "reason": "manager_not_nearby" if target_cid == "starter_uchi" else "resident_not_nearby"}
+	var target_h: int = int(tm.call("get_height", target_pos.x, target_pos.y))
+	var space: PhysicsDirectSpaceState3D = null
+	if not stay_behind and k.player_actor != null and k.player_actor.is_inside_tree() and k.player_actor.get_world_3d() != null:
+		space = k.player_actor.get_world_3d().direct_space_state
+	var cands: Array = []
+	for dz in range(-2, 3):
+		for dx in range(-2, 3):
+			if dx == 0 and dz == 0:
+				continue
+			if float(dx * dx + dz * dz) > 5.29: # 2.3^2
+				continue
+			var cand := target_pos + Vector2i(dx, dz)
+			if not bool(tm.call("in_bounds", cand.x, cand.y)) or not bool(nav.call("is_walkable", cand.x, cand.y)):
+				continue
+			if int(tm.call("get_height", cand.x, cand.y)) != target_h:
+				continue
+			if space != null and not ValleyPhysicsContract._is_capsule_free_at(space, tm.call("cell_center_world", cand.x, cand.y), 0.42, 1.76):
+				continue
+			var ring := maxi(absi(dx), absi(dz))
+			# Prefer E/W side-by-side cells so the -28.5° oblique camera avoids N/S body occlusion,
+			# while keeping N/S penalty modest (2.5 tiles <= 5m) near walls/corridors.
+			var ring_pen := 0.0
+			if absi(dx) == 1 and dz == 0:
+				ring_pen = 0.0
+			elif ring == 1 and absi(dx) == 1:
+				ring_pen = 1.2
+			elif dx == 0 and absi(dz) == 1:
+				ring_pen = 2.5
+			else:
+				ring_pen = 5.0 if absi(dx) >= 1 else 7.0
+			cands.append({"cell": cand, "bias": ring_pen})
+	var multi_res: Dictionary = nav.call("find_path_to_any_cell", here, cands) as Dictionary
+	if bool(multi_res.get("ok", false)):
+		if need_emerge:
+			k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props, 45.0)
+		var out_res := {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": target_pos, "target_cid": target_cid}
+		if partner_in_cabin_main and not need_emerge:
+			out_res["manager_in_cabin"] = true
+		return out_res
+	return {"ok": false, "reason": "manager_not_nearby" if target_cid == "starter_uchi" else "resident_not_nearby"}
+
+
 static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: String = "clover") -> Dictionary:
 	var key := String(cid).strip_edges().to_lower()
 	if key.is_empty():
@@ -411,8 +500,15 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: Stri
 		if args.has("pid"):
 			return _resident_pid_target(k, key, String(args.get("pid", "")), here)
 		var nm := String(name)
-		if nm in ["manager", "fishing_spot", "shore"]:
+		if nm in ["fishing_spot", "shore"]:
 			return {"ok": false, "reason": "unsupported_partner_destination"}
+		if nm == "manager":
+			if key == "starter_uchi":
+				return {"ok": false, "reason": "unsupported_partner_destination"}
+			return _find_resident_approach_cell(k, key, "starter_uchi", here)
+		var nm_low := nm.strip_edges().to_lower()
+		if nm_low != key and k.has_method("is_playable_resident") and bool(k.call("is_playable_resident", nm_low)):
+			return _find_resident_approach_cell(k, key, nm_low, here)
 	if coords.mode == "explicit":
 		var cell := Vector2i(coords.cx, coords.cz)
 		if anav == null or not anav.is_walkable(cell.x, cell.y):
@@ -445,62 +541,10 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: Stri
 			coast.shadow = false
 		return coast
 	if name == "manager":
-		var actor = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
-		var actor_visible: bool = is_instance_valid(actor) and bool(actor.is_visible_in_tree())
-		var need_emerge := false
-		var target_pos := Vector2i(-1, -1)
-		var partner_in_cabin_main: bool = k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and k.autonomy.get_partner_cabin_room("starter_uchi") == "main" and not k.mystery_tour.is_active and _has_placed_partner_cabin(k)
-		var partner_autonomous: bool = (k.autonomy == null or k.autonomy.get_owner("starter_uchi") == "autonomy") and not (k.has_method("is_resident_ai_online_fast") and bool(k.call("is_resident_ai_online_fast", "starter_uchi")))
-		if actor_visible:
-			target_pos = Map.world_to_cell(actor.position.x, actor.position.z)
-		elif partner_in_cabin_main:
-			# R6-01: only emerge an autonomous partner on daytime main-room duty; when the partner
-			# is controlled by the player or an Agent, another resident's walk request MUST only
-			# compute the cabin porch approach cell and NEVER change the partner's location!
-			var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, k.tile_nav, "starter_uchi")
-			if porch_c.x >= 0:
-				target_pos = porch_c
-				need_emerge = partner_autonomous
-		if target_pos.x >= 0 and Map.in_bounds(target_pos.x, target_pos.y):
-			var target_h: int = int(k.tile_map.get_height(target_pos.x, target_pos.y))
-			var space: PhysicsDirectSpaceState3D = null
-			if k.player_actor != null and k.player_actor.is_inside_tree() and k.player_actor.get_world_3d() != null:
-				space = k.player_actor.get_world_3d().direct_space_state
-			var manager_cands: Array = []
-			for dz in range(-2, 3):
-				for dx in range(-2, 3):
-					if dx == 0 and dz == 0:
-						continue
-					if float(dx * dx + dz * dz) > 5.29: # 2.3^2
-						continue
-					var cand := target_pos + Vector2i(dx, dz)
-					if not Map.in_bounds(cand.x, cand.y) or not k.tile_nav.is_walkable(cand.x, cand.y):
-						continue
-					if k.tile_map.get_height(cand.x, cand.y) != target_h:
-						continue
-					if space != null and not ValleyPhysicsContract._is_capsule_free_at(space, k.tile_map.cell_center_world(cand.x, cand.y), 0.42, 1.76):
-						continue
-					var ring := maxi(absi(dx), absi(dz))
-					# Prefer E/W side-by-side cells so the -28.5° oblique camera avoids N/S body occlusion.
-					var ring_pen := 0.0
-					if absi(dx) == 1 and dz == 0:
-						ring_pen = 0.0
-					elif ring == 1 and absi(dx) == 1:
-						ring_pen = 1.5
-					elif dx == 0 and absi(dz) == 1:
-						ring_pen = 4.5
-					else:
-						ring_pen = 6.0 if absi(dx) >= 1 else 8.5
-					manager_cands.append({"cell": cand, "bias": ring_pen})
-			var multi_res: Dictionary = k.tile_nav.find_path_to_any_cell(here, manager_cands)
-			if bool(multi_res.get("ok", false)):
-				if need_emerge:
-					k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props, 45.0)
-				var mgr_res := {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": target_pos}
-				if partner_in_cabin_main and not need_emerge:
-					mgr_res["manager_in_cabin"] = true
-				return mgr_res
-		return {"ok": false, "reason": "manager_not_nearby"}
+		return _find_resident_approach_cell(k, key, "starter_uchi", here)
+	var dest_cid_low := String(name).strip_edges().to_lower()
+	if dest_cid_low != key and k.has_method("is_playable_resident") and bool(k.call("is_playable_resident", dest_cid_low)):
+		return _find_resident_approach_cell(k, key, dest_cid_low, here)
 	if name in ["shop", "partner_cabin"] and bool(k.villagers.get("cabin_pending")):
 		return {"ok": false, "reason": "cabin_pending"}
 	var doors := landmarks(k, key)

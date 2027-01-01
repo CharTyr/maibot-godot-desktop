@@ -410,6 +410,8 @@ const HANDHELD_ACTIONS := {
 }
 var _last_context_target: Dictionary = {}
 var _nearby_entries: Array[Dictionary] = []
+var _nearby_primary_key: String = ""
+var _reel_fish_guard_until_ms: int = 0
 var _terraform_strokes: Variant = null
 var terraform_strokes: Variant:
 	get: return _ensure_terraform_strokes()
@@ -11648,7 +11650,8 @@ func _process(delta: float) -> void:
 					player_controller != null and player_controller.is_moving(),
 					player_controller != null and player_controller.is_running(),
 					eq_net,
-					player_controller != null and player_controller.is_sneaking()
+					player_controller != null and player_controller.is_sneaking(),
+					amap_tick
 				)
 				for bev_v in (b_tick.get("events", []) as Array):
 					var bev := bev_v as Dictionary
@@ -11811,6 +11814,13 @@ func _push_nearby_entries(entries: Array[Dictionary]) -> void:
 			return da < db_d
 		return String(a.get("key", "")) < String(b.get("key", ""))
 	)
+	var prev_key := _nearby_primary_key
+	var next_key := String(entries[0].get("key", "")) if not entries.is_empty() else ""
+	if prev_key == "reel_fish" and not next_key.is_empty() and next_key != "reel_fish":
+		_reel_fish_guard_until_ms = Time.get_ticks_msec() + 500
+	elif next_key == "reel_fish" or next_key.is_empty():
+		_reel_fish_guard_until_ms = 0
+	_nearby_primary_key = next_key
 	_nearby_entries = entries
 	if entries.is_empty():
 		_last_context_target = {}
@@ -12574,6 +12584,8 @@ func _on_world_interact() -> void:
 		hero_life.interrupt(self, true)
 		return
 	if _last_context_target.is_empty():
+		return
+	if Time.get_ticks_msec() < _reel_fish_guard_until_ms and String(_last_context_target.get("kind", "")) != "reel_fish":
 		return
 	_execute_world_action(_last_context_target)
 
@@ -17572,6 +17584,8 @@ func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> v
 	ui_root.hud.home_stage = active_hud_home.stage if active_hud_home != null else 0
 	ui_root.hud._layout_controls()
 	ui_root.hud.queue_redraw()
+	if ui_root.world_bubble_overlay != null and is_instance_valid(ui_root.world_bubble_overlay) and ui_root.world_bubble_overlay.has_method("notify_actors_changed"):
+		ui_root.world_bubble_overlay.notify_actors_changed()
 
 
 func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
@@ -22974,6 +22988,7 @@ func get_harbor_status_snapshot() -> Dictionary:
 		"connected": harbor_net != null and harbor_net.is_connected_online(),
 		"net_state": harbor_net.net_state if harbor_net != null else "offline",
 		"offline_reason": harbor_net.offline_reason if harbor_net != null else "",
+		"last_disconnect_reason": harbor_net.last_disconnect_reason if harbor_net != null else "",
 		"base_url_configured": harbor_net != null and not String(harbor_net.active_base_url).is_empty(),
 		"mode": harbor_net.current_mode if harbor_net != null else "auto",
 		"room_id": harbor_net.current_room_id if harbor_net != null else "",

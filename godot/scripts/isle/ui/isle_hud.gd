@@ -85,6 +85,8 @@ var _nearby_entries: Array[Dictionary] = []
 var _nearby_sig: String = ""
 var _nearby_primary_key: String = ""
 var _nearby_slot0_guard_until_ms: int = 0
+var _nearby_slot0_guard_gen: int = 0
+var _nearby_down_keys: Dictionary = {}
 var _last_minimap_drawn: bool = false
 const MAX_NEARBY_BTNS: int = 6
 var _decor_btn: MBtn
@@ -652,12 +654,25 @@ func _ready() -> void:
 	_bind_hud_button_hover(_tools_btn, "工具")
 
 	_nearby_btns.clear()
+	_nearby_down_keys.clear()
 	for ni in range(MAX_NEARBY_BTNS):
 		var nb := MBtn.new("sparkle", "", "mint", Vector2(94, 34), false, "")
 		nb.visible = false
 		var idx_cap := ni
+		nb.button_down.connect(func() -> void:
+			_nearby_down_keys[idx_cap] = String(_nearby_entries[idx_cap].get("key", "")) if idx_cap < _nearby_entries.size() else ""
+		)
+		nb.button_up.connect(func() -> void:
+			if not nb.is_hovered():
+				_nearby_down_keys.erase(idx_cap)
+		)
 		nb.pressed.connect(func() -> void:
 			if idx_cap == 0 and Time.get_ticks_msec() < _nearby_slot0_guard_until_ms:
+				return
+			var cur_k := String(_nearby_entries[idx_cap].get("key", "")) if idx_cap < _nearby_entries.size() else ""
+			var down_k := String(_nearby_down_keys.get(idx_cap, ""))
+			_nearby_down_keys.erase(idx_cap)
+			if not down_k.is_empty() and down_k != cur_k:
 				return
 			if idx_cap < _nearby_entries.size():
 				var btn_ref := _nearby_btns[idx_cap]
@@ -1134,9 +1149,21 @@ func set_nearby_entries(entries: Array[Dictionary]) -> void:
 		return
 	# Prevent accidental misclick when a time-sensitive fishing reel prompt disappears and another action takes slot 0.
 	if _nearby_primary_key == "reel_fish" and not next_primary_key.is_empty() and next_primary_key != "reel_fish":
-		_nearby_slot0_guard_until_ms = Time.get_ticks_msec() + 500
+		if is_inside_tree():
+			_nearby_slot0_guard_until_ms = Time.get_ticks_msec() + 500
+			_nearby_slot0_guard_gen += 1
+			var guard_gen := _nearby_slot0_guard_gen
+			get_tree().create_timer(0.52, true, false, true).timeout.connect(func() -> void:
+				if not is_instance_valid(self) or guard_gen != _nearby_slot0_guard_gen:
+					return
+				_nearby_slot0_guard_until_ms = 0
+				_layout_controls()
+			, CONNECT_ONE_SHOT)
+		else:
+			_nearby_slot0_guard_until_ms = 0
 	elif next_primary_key == "reel_fish" or next_primary_key.is_empty():
 		_nearby_slot0_guard_until_ms = 0
+		_nearby_slot0_guard_gen += 1
 	_nearby_primary_key = next_primary_key
 	_nearby_sig = next_sig
 	_nearby_entries = filtered
@@ -1333,7 +1360,8 @@ func _layout_controls() -> void:
 			var cw := roundf(clampf(tw + pad_w, n_min_w, n_max_w))
 			var cy := roundf(cur_y_bot - n_ch)
 			var next_icon := String(ent.get("icon", "sparkle"))
-			var next_dis := bool(ent.get("disabled", false))
+			var slot0_guarded := (ni == 0 and Time.get_ticks_msec() < _nearby_slot0_guard_until_ms)
+			var next_dis := bool(ent.get("disabled", false)) or slot0_guarded
 			if (
 				nb.icon_name != next_icon
 				or nb.display_label != fit_lbl

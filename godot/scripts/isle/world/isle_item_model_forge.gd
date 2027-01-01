@@ -1135,20 +1135,13 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 		_add_cyl(decor, Vector3(x, 4.90, wall_z + 1.55), 0.48, 0.23, 0.36, Color("#EAB054"))
 		_add_sphere(decor, Vector3(x, 4.72, wall_z + 1.55), 0.19, ivory)
 	# Wooden department signboards mounted above every wing entrance in the front lobby.
-	var sign_label_anchors: Array[Dictionary] = []
 	for door in spec_doors:
 		var d_target := String(door.get("target", ""))
 		var sign_board := Node3D.new()
 		decor.add_child(sign_board)
-		var sb_pos: Vector3 = (rsb.call("room_door_center_for", spec, door) as Vector3) + Vector3(0, 3.44, 0.54)
-		sign_board.position = sb_pos
+		sign_board.position = (rsb.call("room_door_center_for", spec, door) as Vector3) + Vector3(0, 3.44, 0.54)
 		_add_box(sign_board, Vector3.ZERO, Vector3(1.22, 1.03, 0.16), Color("#80543E"))
 		_add_box(sign_board, Vector3(0, 0, 0.09), Vector3(1.07, 0.89, 0.06), Color("#FFF2C7"))
-		# Lower timber name plaque below motif for clear wing wayfinding
-		_add_box(sign_board, Vector3(0, -0.74, 0.02), Vector3(1.48, 0.42, 0.14), Color("#734A36"))
-		_add_box(sign_board, Vector3(0, -0.74, 0.10), Vector3(1.36, 0.32, 0.05), Color("#FAF0D6"))
-		var wing_txt := "家具区" if d_target == "left" else ("服装区" if d_target == "clothes" else "工具杂货")
-		sign_label_anchors.append({"pos": sb_pos + Vector3(0.0, -0.74, 0.15), "text": wing_txt, "target": d_target})
 		if d_target == "left":
 			# Furniture wing motif (cozy sofa/chair silhouette)
 			_add_box(sign_board, Vector3(0, -0.08, 0.16), Vector3(0.76, 0.24, 0.07), Color("#C2764B"))
@@ -1165,21 +1158,6 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 			for side_x in [-1, 1]:
 				_add_box(sign_board, Vector3(side_x * 0.17, 0.12, 0.16), Vector3(0.24, 0.44, 0.07), Color("#548C58"), Vector3(0, 0, -side_x * 0.8))
 	SeasonalForgeScript.merge_static_primitives(decor, "ShowroomDecorMesh", true)
-	var sign_font := ValleyPocketUiTheme.get_pixel_font()
-	for sa in sign_label_anchors:
-		var lbl := Label3D.new()
-		lbl.name = "CabinWingLabel_" + String(sa["target"])
-		lbl.position = sa["pos"] as Vector3
-		lbl.text = String(sa["text"])
-		lbl.pixel_size = 0.0115
-		lbl.font_size = 24
-		lbl.outline_size = 4
-		lbl.modulate = Color("#4A2E24")
-		lbl.outline_modulate = Color("#FAF0D6")
-		lbl.shaded = false
-		if sign_font != null:
-			lbl.font = sign_font
-		decor.add_child(lbl)
 
 
 static func _disable_rig_pixel_snap(rig: Node3D) -> void:

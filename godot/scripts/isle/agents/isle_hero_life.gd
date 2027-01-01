@@ -574,7 +574,7 @@ func tick(k: Node, delta: float) -> void:
 		# Pure observation modals (NookPhone, Partner Panel, Daily Book) pause starting NEW
 		# autonomous work without interrupting an already-started Agent or local walk.
 		if walking and k.player_controller.is_moving():
-			if plan.get("destination") == "manager" and Living.can_talk(k):
+			if plan.get("destination") == "manager" and Living.earshot_candidates(k, "clover").has(Living.MANAGER) and not _should_finish_lateral_manager_step(k):
 				k.player_controller.cancel_click_walk()
 				_finish_approach(k)
 				return
@@ -582,7 +582,7 @@ func tick(k: Node, delta: float) -> void:
 				idle = 0.0
 		return
 	if k.player_controller.is_moving():
-		if walking and plan.get("destination") == "manager" and Living.can_talk(k):
+		if walking and plan.get("destination") == "manager" and Living.earshot_candidates(k, "clover").has(Living.MANAGER) and not _should_finish_lateral_manager_step(k):
 			# Stop at speaking distance even when the manager moved during the approach.
 			k.player_controller.cancel_click_walk()
 			_finish_approach(k)
@@ -592,7 +592,7 @@ func tick(k: Node, delta: float) -> void:
 			idle = 0.0
 		return
 	if walking:
-		if plan.get("destination") == "manager" and Living.can_talk(k):
+		if plan.get("destination") == "manager" and Living.earshot_candidates(k, "clover").has(Living.MANAGER):
 			walking = false
 			_finish_approach(k)
 			return
@@ -721,11 +721,29 @@ func _walk(k: Node, stand: Vector3, face: Vector3, action: Dictionary) -> bool:
 	return false
 
 
+func _should_finish_lateral_manager_step(k: Node) -> bool:
+	var actor = k.world_props.get_npc_actor(Living.MANAGER) if k.world_props != null else null
+	if not is_instance_valid(actor) or k.player_actor == null or k.tile_map == null:
+		return false
+	var dc: Variant = plan.get("destination_cell", null)
+	if not (dc is Array) or (dc as Array).size() < 2:
+		return false
+	var mgr_pos: Vector3 = actor.current_anchor_pos
+	var cur_pos: Vector3 = k.player_actor.current_anchor_pos
+	if absf(cur_pos.x - mgr_pos.x) >= 0.85:
+		return false
+	var goal_w: Vector3 = k.tile_map.cell_center_world(int((dc as Array)[0]), int((dc as Array)[1]))
+	if absf(goal_w.x - mgr_pos.x) < 1.15:
+		return false
+	return Vector2(cur_pos.x - goal_w.x, cur_pos.z - goal_w.z).length() <= 3.8
+
+
 func _finish_approach(k: Node) -> void:
 	walking = false
-	var actor = k.world_props.get_npc_actor(Living.MANAGER)
-	k.player_controller.face_world_point(actor.current_anchor_pos)
-	k.autonomy.pause_for_conversation(Living.MANAGER, actor, k.player_actor)
+	var actor = k.world_props.get_npc_actor(Living.MANAGER) if k.world_props != null else null
+	if is_instance_valid(actor):
+		k.player_controller.face_world_point(actor.current_anchor_pos)
+		k.autonomy.pause_for_conversation(Living.MANAGER, actor, k.player_actor)
 	var here: Vector2i = k.get_player_cell()
 	plan.cell = [here.x, here.y]
 	_end_plan("done")
@@ -745,7 +763,7 @@ func walk_to(k: Node, target: Dictionary) -> Dictionary:
 	generation += 1
 	travel_phase = "walking"
 	plan = {"kind": "walk", "state": "running", "action_id": id, "destination_cell": [cell.x, cell.y]}
-	if target.has("face") and not bool(target.get("manager_in_cabin", false)):
+	if target.has("face") and not bool(target.get("manager_in_cabin", false)) and String(target.get("target_cid", Living.MANAGER)) == Living.MANAGER:
 		plan.destination = "manager"
 	if target.has("water"):
 		plan.water = target.water

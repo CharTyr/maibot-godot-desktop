@@ -243,11 +243,23 @@ func _is_clover_seated_now(k: Node) -> bool:
 	return k != null and k.player_actor != null and k.player_actor.is_seated_or_seating()
 
 
+func _has_active_wildlife_work(k: Node) -> bool:
+	if k == null:
+		return false
+	var w: Variant = k.get("wildlife")
+	if w == null:
+		return false
+	var w_job: Variant = w.get("job")
+	var w_pend: Variant = w.get("pending")
+	return (w_job is Dictionary and not (w_job as Dictionary).is_empty()) or (w_pend is Dictionary and not (w_pend as Dictionary).is_empty())
+
+
 func blocked(k: Node, waking := false) -> bool:
 	var ui_blk: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	return k.onboarding.phase != "active" or ui_blk \
 		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
+		or _has_active_wildlife_work(k) \
 		or (not waking and _is_clover_seated_now(k) and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
 
 
@@ -256,6 +268,7 @@ func interrupts(k: Node, waking := false) -> bool:
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	return k.onboarding.phase != "active" or ui_intr \
 		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
+		or _has_active_wildlife_work(k) \
 		or (not waking and _is_clover_seated_now(k) and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
 
 
@@ -700,7 +713,8 @@ func _walk(k: Node, stand: Vector3, face: Vector3, action: Dictionary) -> bool:
 	walking = true
 	_active_local_excursion = started_local_exc
 	_active_local_rest = keep_local_rest
-	if k.player_controller.walk_and_interact(stand, face, action):
+	var walk_src: String = "agent" if (k.autonomy != null and k.autonomy.get_owner("clover") == "agent") else ("autonomy" if local(k) else "player")
+	if k.player_controller.walk_and_interact(stand, face, action, Vector3.ZERO, 0.55, false, walk_src):
 		return true
 	walking = false
 	_active_local_excursion = false
@@ -719,6 +733,8 @@ func _finish_approach(k: Node) -> void:
 
 
 func walk_to(k: Node, target: Dictionary) -> Dictionary:
+	if busy(k):
+		return {"ok": false, "reason": "player_priority_active"}
 	var cell: Vector2i = target.cell
 	var point: Vector3 = k.tile_map.cell_center_world(cell.x, cell.y)
 	var face := point

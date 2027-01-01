@@ -11,6 +11,7 @@ var revision=[]
 var elapsed=0.
 var pet={}
 var route={}
+var _route_seq: int = 0
 var k
 
 static func public_herd(r):
@@ -90,14 +91,15 @@ func click(screen):
 		var dest=k._find_adjacent_walkable_cell(u.cell,k.player_actor.current_anchor_pos)
 		if not k.tile_map.get_walkable_land(dest.x,dest.y): return false
 		var stand=k.tile_map.cell_center_world(dest.x,dest.y)
-		route={"kind":"pasture_work","op":"visitor_pet","index":i,"face_pos":at,"stand_pos":stand}
+		_route_seq += 1
+		route={"kind":"pasture_work","op":"visitor_pet","index":i,"face_pos":at,"stand_pos":stand,"pet_token":_route_seq}
 		if k.player_actor.current_anchor_pos.distance_to(at)<2.25: arrive(route)
 		elif not k.player_controller.walk_and_interact(stand,at,route,Vector3.ZERO,.69,true): route={}
 		return true
 	return false
 
 func arrive(action):
-	if route.is_empty() or route!=action or not is_instance_valid(root): return
+	if route.is_empty() or int(route.get("pet_token",-1))!=int(action.get("pet_token",-2)) or not is_instance_valid(root): return
 	route={}
 	var u=visitors[action.index]
 	if k.player_actor.current_anchor_pos.distance_to(u.n.position)>2.75: return

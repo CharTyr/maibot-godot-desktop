@@ -182,6 +182,7 @@ func work():
 	missing.visits["1"]={"kind":"sparrow","pos":[0,0,0]}
 	check(not loaded.restore(missing),"broken visitor rejected")
 	check_ecology()
+	await check_walk_pasture_and_agent_loop(k)
 	survey(k,false)
 	survey(k,true)
 	k.queue_free()
@@ -285,3 +286,173 @@ func check_ecology():
 	check(copy.journey(11).visits.size()==1 and copy.journey(12).visits.is_empty() and copy.data.visits.has("4"),"separate habitats")
 	var sound=preload("res://scripts/isle/pasture/pasture_audio.gd")
 	for kind in A.STOCK.keys()+A.BIRDS.keys(): check(sound.clip(kind).get_length()>.05,"sound "+kind)
+
+func _collect_label_texts(node: Node, out: Array[String]) -> void:
+	if node is Label:
+		out.append((node as Label).text)
+	for ch in node.get_children():
+		_collect_label_texts(ch, out)
+
+func check_walk_pasture_and_agent_loop(k) -> void:
+	var tm = k.tile_map
+	var r = k.farming.ranch
+	var Care = preload("res://scripts/isle/pasture/care.gd")
+	var pc_start: Vector2i = k.get_player_cell()
+	var coop_cell := Vector2i(-1, -1)
+	var door_cell := Vector2i(-1, -1)
+	var far_cell := Vector2i(-1, -1)
+	for dz in range(-18, 19):
+		for dx in range(-18, 19):
+			var c := pc_start + Vector2i(dx, dz)
+			if not tm.can_place_footprint(c.x, c.y, 3, 2, false, false):
+				continue
+			var dc := Vector2i(c.x + 1, c.y + 2)
+			if not tm.get_walkable_land(dc.x, dc.y):
+				continue
+			if not k.tile_nav.are_cells_connected(pc_start, dc):
+				continue
+			# Find a connected start cell >= 4.0m away from door_cell on same height
+			var found_far := Vector2i(-1, -1)
+			for fdz in range(3, 8):
+				for fdx in range(-4, 5):
+					var fc := dc + Vector2i(fdx, fdz)
+					if not tm.get_walkable_land(fc.x, fc.y):
+						continue
+					if tm.walk_height(fc.x, fc.y) != tm.walk_height(dc.x, dc.y):
+						continue
+					if tm.cell_center_world(fc.x, fc.y).distance_to(tm.cell_center_world(dc.x, dc.y)) < 4.0:
+						continue
+					if k.tile_nav.are_cells_connected(fc, dc):
+						found_far = fc
+						break
+				if found_far.x >= 0:
+					break
+			if found_far.x >= 0:
+				coop_cell = c
+				door_cell = dc
+				far_cell = found_far
+				break
+		if coop_cell.x >= 0:
+			break
+	check(coop_cell.x >= 0, "found walkable farm_coop site + far start cell")
+	if coop_cell.x < 0:
+		return
+
+	var pid := "pf_test_coop_walk"
+	tm.add_placement({"id": pid, "kind": "furniture", "item_id": "farm_coop", "cx": coop_cell.x, "cz": coop_cell.y, "w": 3, "h": 2, "rot": 0, "blocking": true, "meta": {}})
+	k.tile_nav.setup(tm)
+	var h: Dictionary = r.house(pid, "farm_coop")
+	r.sync(tm)
+	check(r.data.houses.has(pid), "ranch synced placed farm_coop")
+
+	# 1. Empty coop journal label must show "喂食  ·  暂无动物" (not "已吃饱")
+	var JournalScript = preload("res://scripts/isle/pasture/journal.gd")
+	var journal = JournalScript.new()
+	root.add_child(journal)
+	journal.w = k.wildlife
+	journal.k = k
+	journal.r = r
+	journal.pid = pid
+	journal.h = h
+	journal.page = "house"
+	journal.list = VBoxContainer.new()
+	journal.rail = HBoxContainer.new()
+	journal.add_child(journal.list)
+	journal.add_child(journal.rail)
+	journal.house(tm.placements[pid])
+	var lbls: Array[String] = []
+	_collect_label_texts(journal, lbls)
+	var joined := " | ".join(lbls)
+	check(joined.contains("暂无动物") and not joined.contains("已吃饱"), "empty coop shows 暂无动物 instead of 已吃饱: " + joined)
+	journal.free()
+
+	# 2. Adopt free starter hen -> starter gift egg + reserve=3 + demand=1
+	var offers: Array = r.offers(k.session.world_seed, k.wildlife.day(), h)
+	var starter_offer: Dictionary = {}
+	for off_v in offers:
+		var off: Dictionary = off_v as Dictionary
+		if String(off.get("kind", "")) == "hen" and bool(off.get("female", false)) and not off.has("offer"):
+			starter_offer = off
+			break
+	check(not starter_offer.is_empty(), "found free starter hen offer")
+	var ad: Dictionary = Care.apply(k, "adopt", pid, "", starter_offer)
+	check(bool(ad.get("ok", false)), "adopted free starter hen: " + str(ad))
+	var hens: Array = r.residents(h)
+	check(hens.size() == 1 and int(h.reserve) == 3 and r.demand(h, k.wildlife.day()) == 1, "starter hen gift/reserve/demand initialized")
+	var hen_id := String(hens[0].id)
+
+	# 3. Walk from >=4m away to collect starter gift egg (real mover stamping + arrival + progress!)
+	var far_wp: Vector3 = tm.cell_center_world(far_cell.x, far_cell.y)
+	k.player_actor.current_anchor_pos = far_wp
+	k.player_actor.position = far_wp
+	k.player_controller.cancel_click_walk(true)
+	var eggs_before: int = k.pockets.count_item("farm_egg")
+	var started_collect: bool = k.wildlife.task("collect", pid, hen_id, false)
+	check(started_collect and k.player_controller.is_moving() and int(k.wildlife.pending.get("task_token", 0)) > 0, "far collect started real click-walk with task_token")
+
+	# Verify wildlife-vs-hero_life race guard: even if player_hold decayed to 0.0, busy/walk_to must block!
+	k.hero_life.player_hold = 0.0
+	check(k.hero_life.blocked(k), "hero_life.blocked() stays true while wildlife.pending active even at player_hold=0")
+	var race_walk: Dictionary = k.hero_life.walk_to(k, {"cell": door_cell})
+	check(not bool(race_walk.get("ok", true)) and String(race_walk.get("reason", "")) == "player_priority_active", "hero_life.walk_to refuses agent walk while wildlife work active")
+
+	for _step in range(260):
+		k.player_controller._process(0.05)
+		k.wildlife.progress(0.05)
+		if k.wildlife.pending.is_empty() and k.wildlife.job.is_empty():
+			break
+	check(k.pockets.count_item("farm_egg") == eggs_before + 1, "far walking collect delivered exactly 1 farm_egg into pockets")
+	check(not bool(r.data.stock[hen_id].gift) and int(r.data.stock[hen_id].collected) == 1, "starter hen gift marked consumed after walking collect")
+
+	# 4. Walk from >=4m away to feed hen (reserve 3 -> 2, demand 1 -> 0)
+	k.player_actor.current_anchor_pos = far_wp
+	k.player_actor.position = far_wp
+	k.player_controller.cancel_click_walk(true)
+	var started_feed: bool = k.wildlife.task("feed", pid, "", false)
+	check(started_feed and k.player_controller.is_moving(), "far feed started real click-walk")
+	for _step in range(260):
+		k.player_controller._process(0.05)
+		k.wildlife.progress(0.05)
+		if k.wildlife.pending.is_empty() and k.wildlife.job.is_empty():
+			break
+	check(int(h.reserve) == 2 and r.demand(h, k.wildlife.day()) == 0, "far walking feed decremented reserve 3->2 and cleared demand 1->0")
+
+	# 5. VisitingHerd mover-stamped token matching
+	var vh = preload("res://scripts/isle/pasture/visiting_herd.gd").new()
+	vh.k = k
+	vh.root = Node3D.new()
+	k.player_actor.get_parent().add_child(vh.root)
+	var vn := Node3D.new()
+	vn.position = k.player_actor.current_anchor_pos
+	vh.root.add_child(vn)
+	vh.visitors = [{"n": vn, "kind": "hen", "cell": far_cell, "amount": 1.0}]
+	vh._route_seq = 9
+	vh.route = {"kind": "pasture_work", "op": "visitor_pet", "index": 0, "pet_token": 9}
+	vh.arrive({"kind": "pasture_work", "op": "visitor_pet", "index": 0, "pet_token": 999, "actor_cid": "clover", "execution_id": 1})
+	check(vh.pet.is_empty() and not vh.route.is_empty(), "visiting_herd rejects mismatched pet_token")
+	vh.arrive({"kind": "pasture_work", "op": "visitor_pet", "index": 0, "pet_token": 9, "actor_cid": "clover", "execution_id": 2})
+	check(not vh.pet.is_empty() and vh.route.is_empty(), "visiting_herd accepts mover-stamped action with matching pet_token")
+	vh.clear()
+
+	# 6. Agent walk_to truthful source == "agent" + slow-frame (0.45s) completion without spurious interrupt
+	k.player_actor.current_anchor_pos = far_wp
+	k.player_actor.position = far_wp
+	k.player_controller.cancel_click_walk(true)
+	k.wildlife.stop()
+	k.hero_life.player_hold = 0.0
+	k.autonomy.on_agent_lease_acquired("clover", "pasture_regression_agent")
+	var ag_w: Dictionary = k.hero_life.walk_to(k, {"cell": door_cell})
+	check(bool(ag_w.get("ok", false)) and String(ag_w.get("state", "")) == "running", "agent walk_to accepted cleanly after wildlife idle")
+	check(String(k.player_controller._clover().source) == "agent", "agent walk_to stamps truthful execution source == agent")
+	for _step in range(80):
+		k.player_controller._process(0.45)
+		k.hero_life.tick(k, 0.45)
+		if k.hero_life.plan.is_empty():
+			break
+	var last_out: Dictionary = k.hero_life.outcomes.front() if not k.hero_life.outcomes.is_empty() else {}
+	check(String(last_out.get("state", "")) == "done", "agent walk_to completed cleanly under 0.45s slow frames without spurious interrupt: " + str(last_out))
+	k.autonomy.on_agent_lease_ended("clover", 12, k.wildlife.day(), k.session.world_seed, tm, "pasture_regression_agent")
+	k.wildlife.stop()
+	tm.remove_placement(pid)
+	k.tile_nav.setup(tm)
+	r.sync(tm)

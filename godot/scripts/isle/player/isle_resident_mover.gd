@@ -1202,10 +1202,11 @@ func step(delta: float, other_actors: Array, input_blocked: bool, game_yaw_deg: 
 			var closing := (cur_wp_d < _wp_best_dist - 0.03)
 			if closing:
 				_wp_best_dist = cur_wp_d
+			var dt_stuck := minf(delta, 0.10)
 			var expected_min_mps := 0.45 if (_nav_sneaking or swim_field != null) else 0.75
-			var min_prog := expected_min_mps * delta * clampf(nav_speed_scale, 0.28, 1.0)
+			var min_prog := expected_min_mps * dt_stuck * clampf(nav_speed_scale, 0.28, 1.0)
 			if progress < min_prog or not closing:
-				_stuck_timer_s += delta if (progress < min_prog) else (delta * 0.45)
+				_stuck_timer_s += dt_stuck if (progress < min_prog) else (dt_stuck * 0.45)
 				if _stuck_timer_s >= 0.24 and _repath_attempts < 2 and interior_walk == null and swim_field == null and tile_nav != null and world_dir.length_squared() > 0.01:
 					_repath_attempts += 1
 					var probe_p := actor.current_anchor_pos + Vector3(world_dir.x * 0.72, 0.0, world_dir.y * 0.72)

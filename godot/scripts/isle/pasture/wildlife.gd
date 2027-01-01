@@ -25,6 +25,7 @@ var cooldown=8.
 var social_at=31.
 var autosave=15.
 var pending={}
+var _task_seq: int = 0
 var time=0.
 var previous_slot=""
 var failed_auto={}
@@ -139,7 +140,8 @@ func task(op,pid,aid="",auto=false):
 		side.y=0
 		var near=face+side.normalized()*.88
 		if TM.world_to_cell(near.x,near.z)==stand: dst=near
-	var action={"kind":"pasture_work","op":op,"pid":pid,"aid":aid,"auto":auto,"face_pos":face,"stand_pos":dst,"site":[p.cx,p.cz,p.rot]}
+	_task_seq += 1
+	var action={"kind":"pasture_work","op":op,"pid":pid,"aid":aid,"auto":auto,"face_pos":face,"stand_pos":dst,"site":[p.cx,p.cz,p.rot],"task_token":_task_seq}
 	pending=action
 	route_age=0.
 	if k.player_actor.current_anchor_pos.distance_to(dst)<1.05:
@@ -154,7 +156,7 @@ func arrive(act):
 	if act.get("op")=="visitor_pet":
 		if k.is_visiting_home(): guests.arrive(act)
 		return
-	if pending!=act or not outside(): return
+	if pending.is_empty() or int(pending.get("task_token",-1))!=int(act.get("task_token",-2)) or not outside(): return
 	pending={}
 	var op=act.op
 	var a=r.data.stock.get(act.aid,{})
@@ -372,7 +374,7 @@ func progress(dt):
 				pour.tween_callback(spill.queue_free)
 		if old.mode in ["挤奶","剪毛","刷毛","抚摸"]: herd.react(old.aid,{"挤奶":"看桶","剪毛":"抖毛","刷毛":"张望","抚摸":"歪头端详"}[old.mode])
 		if res.has("animal"): show("animal",old.pid,res.animal)
-		elif not old.auto: k.ui_root.show_toast(old.mode+"完成")
+		elif not old.auto and k.ui_root!=null: k.ui_root.show_toast(old.mode+"完成")
 		if not upcoming.is_empty():
 			var next=upcoming.pop_front()
 			orders=upcoming

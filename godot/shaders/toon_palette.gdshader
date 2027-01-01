@@ -203,8 +203,12 @@ void vertex() {
 		float mask = smoothstep(0.0, 0.75, VERTEX.y) + smoothstep(1.0, 4.2, VERTEX.y);
 		vec3 push = vec3(1.0, -0.06, 0.39) * valley_gust(world_pos.xz) * wind_amp * 1.32;
 		mat3 m3 = mat3(MODEL_MATRIX);
-		float inv_s2 = 1.0 / max(dot(m3[0], m3[0]), 0.0001);
-		VERTEX += (transpose(m3) * push) * (inv_s2 * mask);
+		vec3 inv_s2 = vec3(
+			1.0 / max(dot(m3[0], m3[0]), 0.01),
+			1.0 / max(dot(m3[1], m3[1]), 0.01),
+			1.0 / max(dot(m3[2], m3[2]), 0.01)
+		);
+		VERTEX += ((transpose(m3) * push) * inv_s2) * mask;
 		VERTEX.x += (mv_fast_sin(phase) + 0.32 * mv_fast_sin(phase * 2.1 - 0.6)) * wind_amp * gust_env * mask;
 		VERTEX.z += mv_fast_cos(phase * 0.83) * wind_amp * 0.56 * gust_env * mask;
 	}
@@ -267,7 +271,7 @@ void light() {
 			float corner_z = smoothstep(indoor_room_extent.z * 0.52, indoor_room_extent.z * 0.98, -v_world_pos.z);
 			float room_vignette = clamp(ceil_prox * 0.52 + corner_x * corner_z * 0.48 + corner_x * 0.14, 0.0, 0.92);
 
-			float bayer_gi = bayer2x2_norm(w_bayer) * 0.026;
+			float bayer_gi = bayer2x2_norm(w_bayer) * 0.026 * pixel_dither_strength;
 
 			float base_unshadowed = 0.77 + sky_gi * 0.08 - room_vignette * 0.14 + bayer_gi;
 			float shadow_f = mix(0.46 - room_vignette * 0.06, base_unshadowed, clean_att);

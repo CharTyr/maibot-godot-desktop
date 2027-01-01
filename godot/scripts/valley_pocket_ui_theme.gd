@@ -1897,25 +1897,26 @@ static var _icon_cache: Dictionary = {}
 static var _face_cache: Dictionary = {}
 static var _nine_slice_cache: Dictionary = {}
 const UI_SOUNDS := {
-	"hover": preload("res://assets/interactions/hover.wav"),
-	"select": preload("res://assets/interactions/select.wav"),
-	"press": preload("res://assets/interactions/press.wav"),
-	"confirm": preload("res://assets/interactions/confirm.wav"),
-	"close": preload("res://assets/interactions/close.wav"),
-	"cancel": preload("res://assets/interactions/cancel.wav"),
-	"deny": preload("res://assets/interactions/deny.wav"),
-	"blip": preload("res://assets/interactions/blip.wav"),
-	"bite": preload("res://assets/interactions/bite.wav"),
-	"cursor": preload("res://assets/interactions/cursor.wav"),
-	"tab": preload("res://assets/interactions/tab.wav"),
-	"open": preload("res://assets/interactions/open.wav"),
-	"pocket_open": preload("res://assets/interactions/pocket_open.wav"),
-	"drawer": preload("res://assets/interactions/drawer.wav"),
-	"shutter": preload("res://assets/interactions/shutter.wav"),
-	"coin": preload("res://assets/interactions/coin.wav"),
-	"success": preload("res://assets/interactions/success.wav"),
-	"fanfare": preload("res://assets/interactions/fanfare.wav"),
+	"hover": "res://assets/interactions/hover.wav",
+	"select": "res://assets/interactions/select.wav",
+	"press": "res://assets/interactions/press.wav",
+	"confirm": "res://assets/interactions/confirm.wav",
+	"close": "res://assets/interactions/close.wav",
+	"cancel": "res://assets/interactions/cancel.wav",
+	"deny": "res://assets/interactions/deny.wav",
+	"blip": "res://assets/interactions/blip.wav",
+	"bite": "res://assets/interactions/bite.wav",
+	"cursor": "res://assets/interactions/cursor.wav",
+	"tab": "res://assets/interactions/tab.wav",
+	"open": "res://assets/interactions/open.wav",
+	"pocket_open": "res://assets/interactions/pocket_open.wav",
+	"drawer": "res://assets/interactions/drawer.wav",
+	"shutter": "res://assets/interactions/shutter.wav",
+	"coin": "res://assets/interactions/coin.wav",
+	"success": "res://assets/interactions/success.wav",
+	"fanfare": "res://assets/interactions/fanfare.wav",
 }
+static var _ui_wav_cache: Dictionary = {}
 
 static var _sfx_players: Array[AudioStreamPlayer] = []
 static var _sfx_ring_idx: int = 0
@@ -2254,7 +2255,14 @@ static func _is_audio_enabled(ctx: Node = null) -> bool:
 
 
 static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
-	return UI_SOUNDS.get(kind) as AudioStreamWAV
+	if not UI_SOUNDS.has(kind):
+		return null
+	if _ui_wav_cache.has(kind):
+		return _ui_wav_cache[kind] as AudioStreamWAV
+	var wav := load(String(UI_SOUNDS[kind])) as AudioStreamWAV
+	if wav != null:
+		_ui_wav_cache[kind] = wav
+	return wav
 
 
 ## Procedural wooden-mechanical slider detent click (44100 Hz 16-bit mono, ~1ms instant attack).

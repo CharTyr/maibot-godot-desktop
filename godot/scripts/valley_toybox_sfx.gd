@@ -8,30 +8,31 @@ class_name ValleyToyboxSfx
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 const INTERACTION_SOUNDS := {
-	"tree_rustle": preload("res://assets/interactions/tree_rustle.wav"),
-	"apple_drop": preload("res://assets/interactions/apple_drop.wav"),
-	"crop_pluck": preload("res://assets/interactions/crop_pluck.wav"),
-	"water_pour": preload("res://assets/interactions/water_pour.wav"),
-	"tool_whoosh": preload("res://assets/interactions/tool_whoosh.wav"),
-	"campfire_crackle": preload("res://assets/interactions/campfire_crackle.wav"),
-	"bait_scatter": preload("res://assets/interactions/bait_scatter.wav"),
-	"rod_cast": preload("res://assets/interactions/rod_cast.wav"),
-	"water_plop": preload("res://assets/interactions/water_plop.wav"),
-	"fish_notice": preload("res://assets/interactions/fish_notice.wav"),
-	"fish_nibble": preload("res://assets/interactions/fish_nibble.wav"),
-	"fish_bite": preload("res://assets/interactions/fish_bite.wav"),
-	"fish_escape": preload("res://assets/interactions/fish_escape.wav"),
-	"reel_splash": preload("res://assets/interactions/reel_splash.wav"),
-	"dive_splash": preload("res://assets/interactions/dive_splash.wav"),
-	"lamp_on": preload("res://assets/interactions/lamp_on.wav"),
-	"lamp_off": preload("res://assets/interactions/lamp_off.wav"),
-	"curtain_open": preload("res://assets/interactions/curtain_open.wav"),
-	"curtain_close": preload("res://assets/interactions/curtain_close.wav"),
-	"hearth_on": preload("res://assets/interactions/hearth_on.wav"),
-	"furniture_pop": preload("res://assets/interactions/furniture_pop.wav"),
-	"door_step": preload("res://assets/interactions/door_step.wav"),
-	"wood_tap": preload("res://assets/interactions/wood_tap.wav"),
+	"tree_rustle": "res://assets/interactions/tree_rustle.wav",
+	"apple_drop": "res://assets/interactions/apple_drop.wav",
+	"crop_pluck": "res://assets/interactions/crop_pluck.wav",
+	"water_pour": "res://assets/interactions/water_pour.wav",
+	"tool_whoosh": "res://assets/interactions/tool_whoosh.wav",
+	"campfire_crackle": "res://assets/interactions/campfire_crackle.wav",
+	"bait_scatter": "res://assets/interactions/bait_scatter.wav",
+	"rod_cast": "res://assets/interactions/rod_cast.wav",
+	"water_plop": "res://assets/interactions/water_plop.wav",
+	"fish_notice": "res://assets/interactions/fish_notice.wav",
+	"fish_nibble": "res://assets/interactions/fish_nibble.wav",
+	"fish_bite": "res://assets/interactions/fish_bite.wav",
+	"fish_escape": "res://assets/interactions/fish_escape.wav",
+	"reel_splash": "res://assets/interactions/reel_splash.wav",
+	"dive_splash": "res://assets/interactions/dive_splash.wav",
+	"lamp_on": "res://assets/interactions/lamp_on.wav",
+	"lamp_off": "res://assets/interactions/lamp_off.wav",
+	"curtain_open": "res://assets/interactions/curtain_open.wav",
+	"curtain_close": "res://assets/interactions/curtain_close.wav",
+	"hearth_on": "res://assets/interactions/hearth_on.wav",
+	"furniture_pop": "res://assets/interactions/furniture_pop.wav",
+	"door_step": "res://assets/interactions/door_step.wav",
+	"wood_tap": "res://assets/interactions/wood_tap.wav",
 }
+static var _interaction_wav_cache: Dictionary = {}
 
 const SAMPLE_RATE: int = 44100
 const FSTEP_MAGIC_B0: int = 0x4D # 'M'
@@ -1749,7 +1750,12 @@ static func _build_chirp_wav(base_hz: float) -> AudioStreamWAV:
 
 static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 	if INTERACTION_SOUNDS.has(kind):
-		return INTERACTION_SOUNDS[kind]
+		if _interaction_wav_cache.has(kind):
+			return _interaction_wav_cache[kind] as AudioStreamWAV
+		var wav := load(String(INTERACTION_SOUNDS[kind])) as AudioStreamWAV
+		if wav != null:
+			_interaction_wav_cache[kind] = wav
+		return wav
 	var dur: float = 0.11
 	match kind:
 		"cook_chime":

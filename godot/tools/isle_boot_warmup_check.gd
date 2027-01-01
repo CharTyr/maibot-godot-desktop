@@ -26,6 +26,9 @@ const DEFERRED_SUBSYSTEMS: Array[String] = [
 	"res://scripts/isle/agents/isle_resident_gateway.gd",
 	"res://scripts/isle/ui/isle_desktop_pet_mode.gd",
 	"res://scripts/room_shell_builder.gd",
+	"res://scripts/isle/activities/isle_custom_woodcraft.gd",
+	"res://scripts/isle/activities/isle_terraform_strokes.gd",
+	"res://scripts/valley_midi_sequencer.gd",
 	MOTION_PATH,
 ]
 

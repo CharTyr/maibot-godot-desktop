@@ -24,6 +24,8 @@ var scene_loader: ValleySceneLoader
 var weather_system: ValleyWeatherSystem
 var nature
 var ambient_bgm = null
+var _ambient_bgm_delay_s: float = 45.0
+var _ambient_bgm_mounted: bool = false
 
 # Legacy V2 null-compat slots kept for shared ValleyNature/IsleKernel property probes.
 var workbench = null
@@ -892,10 +894,20 @@ func _build_world_host() -> void:
 	nature = load("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
 	nature.setup(self)
+	_ambient_bgm_delay_s = 45.0
+	_ambient_bgm_mounted = false
+
+
+func _ensure_ambient_bgm_mounted() -> void:
+	if _ambient_bgm_mounted or sub_viewport == null or not is_instance_valid(sub_viewport):
+		return
+	_ambient_bgm_mounted = true
 	ambient_bgm = load("res://scripts/valley_midi_sequencer.gd").new()
 	ambient_bgm.name = "ValleyAmbientBgm"
 	sub_viewport.add_child(ambient_bgm)
 	ambient_bgm.setup_ambient_director(self)
+	# Preserve the exact 90-180s first-track silence budget after the 45s deferred mount.
+	ambient_bgm._ambient_cooldown_s = maxf(45.0, float(ambient_bgm._ambient_cooldown_s) - 45.0)
 
 
 func _report_boot_failure(result: Dictionary) -> void:
@@ -2529,6 +2541,10 @@ func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
 
 
 func _process(delta: float) -> void:
+	if not _ambient_bgm_mounted and sub_viewport != null and not _startup_3d_paused and DisplayServer.get_name() != "headless":
+		_ambient_bgm_delay_s -= minf(delta, 0.25)
+		if _ambient_bgm_delay_s <= 0.0:
+			_ensure_ambient_bgm_mounted()
 	if desktop_pet_mode_active:
 		return
 	_refresh_window_metrics()

@@ -399,6 +399,32 @@ class TestBuildMacOSApp(unittest.TestCase):
             self.assertTrue(summary["lipo_skipped"])
             self.assertEqual(exe.read_bytes(), b"THIN_ARM64_BINARY")
 
+    def test_configure_macos_allocator_plist_injects_and_preserves_ls_environment(self) -> None:
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as td:
+            app = Path(td) / "MaiValley.app"
+            plist_path = app / "Contents" / "Info.plist"
+            plist_path.parent.mkdir(parents=True)
+            with plist_path.open("wb") as f:
+                plistlib.dump(
+                    {
+                        "CFBundleIdentifier": "com.maivalley.game",
+                        "LSEnvironment": {"EXISTING_KEY": "keep"},
+                    },
+                    f,
+                )
+            self.assertTrue(bma.configure_macos_allocator_plist(app))
+            with plist_path.open("rb") as f:
+                updated = plistlib.load(f)
+            self.assertEqual(updated["CFBundleIdentifier"], "com.maivalley.game")
+            self.assertEqual(updated["LSEnvironment"]["EXISTING_KEY"], "keep")
+            self.assertEqual(updated["LSEnvironment"]["MallocNanoZone"], "1")
+            self.assertEqual(updated["LSEnvironment"]["MallocSpaceEfficient"], "1")
+
+            # Missing Info.plist returns False gracefully.
+            self.assertFalse(bma.configure_macos_allocator_plist(Path(td) / "Missing.app"))
+
 
 if __name__ == "__main__":
     unittest.main()

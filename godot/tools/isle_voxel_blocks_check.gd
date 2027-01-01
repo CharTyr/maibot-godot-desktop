@@ -189,7 +189,7 @@ func _run() -> void:
 
 	# Drag stroke layer lock: lock at vy=1 across 4 voxels along +X
 	kernel.terraform_strokes.begin_voxel(Vector3i(v0.x, 1, v0.z), false)
-	var drag_pts := kernel.terraform_strokes.voxel_line_to(Vector2i(v0.x + 3, v0.z))
+	var drag_pts: Array = kernel.terraform_strokes.voxel_line_to(Vector2i(v0.x + 3, v0.z))
 	_assert(drag_pts.size() == 4 and drag_pts[0].y == 1 and drag_pts[3].y == 1,
 		"Drag Bresenham stroke locks strictly to stroke_vy=1 across 4 voxels")
 	for dp in drag_pts:

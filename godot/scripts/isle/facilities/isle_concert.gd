@@ -14,7 +14,16 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
-const ValleyMidiSequencerScript = preload("res://scripts/valley_midi_sequencer.gd")
+
+static func _midi_seq_script() -> Script:
+	return load("res://scripts/valley_midi_sequencer.gd") as Script
+
+const VALID_ARRANGEMENT_MODES: Array[String] = [
+	"chamber_original",
+	"rainy_music_box",
+	"campfire_guitar",
+	"toy_noteblock",
+]
 
 const VALID_MOODS: Array[String] = ["breezy", "cozy", "wistful", "adventure", "random"]
 const VALID_SONG_IDS: Array[String] = [
@@ -282,23 +291,23 @@ func set_active_indoor_song(song_id: String) -> Dictionary:
 
 
 func set_active_arrangement_mode(mode: String) -> Dictionary:
-	if not ValleyMidiSequencerScript.ARRANGEMENT_MODES.has(mode):
+	if not VALID_ARRANGEMENT_MODES.has(mode):
 		return {"ok": false, "reason": "unknown_arrangement_mode", "mode": mode}
 	active_arrangement_mode = mode
 	return {
 		"ok": true,
 		"mode": active_arrangement_mode,
-		"label": ValleyMidiSequencerScript.get_arrangement_mode_label(active_arrangement_mode),
+		"label": String(_midi_seq_script().get_arrangement_mode_label(active_arrangement_mode)),
 	}
 
 
 func cycle_active_arrangement_mode(step: int = 1) -> Dictionary:
-	var next_m := ValleyMidiSequencerScript.next_arrangement_mode(active_arrangement_mode, step)
+	var next_m: String = String(_midi_seq_script().next_arrangement_mode(active_arrangement_mode, step))
 	return set_active_arrangement_mode(next_m)
 
 
 func list_user_custom_midis() -> Array[Dictionary]:
-	return ValleyMidiSequencerScript.list_user_custom_midis()
+	return _midi_seq_script().list_user_custom_midis() as Array[Dictionary]
 
 
 func set_active_custom_midi(path_or_name: String) -> Dictionary:
@@ -307,7 +316,7 @@ func set_active_custom_midi(path_or_name: String) -> Dictionary:
 	if clean.is_empty():
 		active_custom_midi_path = ""
 		return {"ok": true, "path": ""}
-	var parsed := ValleyMidiSequencerScript.load_user_custom_midi(clean)
+	var parsed: Dictionary = _midi_seq_script().load_user_custom_midi(clean)
 	if not bool(parsed.get("ok", false)):
 		return parsed
 	active_custom_midi_path = String(parsed.get("path", ""))
@@ -361,7 +370,7 @@ func validate_state(db: IsleContentDBScript = null) -> Array[String]:
 			errs.append("unknown_active_indoor_song_%s" % active_indoor_song_id)
 		elif not jukebox_tracks.has(active_indoor_song_id):
 			errs.append("dangling_active_indoor_song")
-	if not ValleyMidiSequencerScript.ARRANGEMENT_MODES.has(active_arrangement_mode):
+	if not VALID_ARRANGEMENT_MODES.has(active_arrangement_mode):
 		errs.append("unknown_active_arrangement_mode_%s" % active_arrangement_mode)
 	return errs
 

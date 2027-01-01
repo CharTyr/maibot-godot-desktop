@@ -21,7 +21,6 @@ const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_hou
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
-const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleTerrainChunksScript = preload("res://scripts/isle/world/isle_terrain_chunks.gd")
 const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
@@ -91,6 +90,10 @@ static func _partner_stroll_script() -> Script: return load("res://scripts/isle/
 static func _partner_small_talk_script() -> Script: return load("res://scripts/isle/social/isle_partner_small_talk.gd") as Script
 static func _lighting_preview_script() -> Script: return load("res://scripts/valley_lighting_preview.gd") as Script
 static func _bubble_layout_script() -> Script: return load("res://scripts/bubble_layout.gd") as Script
+static func _island_gen_script() -> Script: return load("res://scripts/isle/world/isle_island_gen.gd") as Script
+static func _terraform_strokes_script() -> Script: return load("res://scripts/isle/activities/isle_terraform_strokes.gd") as Script
+static func _midi_seq_script() -> Script: return load("res://scripts/valley_midi_sequencer.gd") as Script
+static func _save_manager_modal_script() -> Script: return load("res://scripts/isle/ui/isle_save_manager_modal.gd") as Script
 
 class _DeferredGatewayModule extends RefCounted:
 	var _kernel: Node = null
@@ -152,7 +155,6 @@ const IsleDivingScript = preload("res://scripts/isle/activities/isle_diving.gd")
 const IsleVisitorsScript = preload("res://scripts/isle/facilities/isle_visitors.gd")
 const IsleStarlightScript = preload("res://scripts/isle/meta/isle_starlight.gd")
 const IsleIslandEvalScript = preload("res://scripts/isle/meta/isle_island_eval.gd")
-const Strokes = preload("res://scripts/isle/activities/isle_terraform_strokes.gd")
 const BuildMaterials = preload("res://scripts/isle/activities/isle_build_materials.gd")
 const IsleHomesteadStorageScript = preload("res://scripts/isle/facilities/isle_homestead_storage.gd")
 const IsleTerraformingScript = preload("res://scripts/isle/activities/isle_terraforming.gd")
@@ -165,7 +167,6 @@ const IsleCafeScript = preload("res://scripts/isle/facilities/isle_cafe.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
-const ValleyMidiSequencerScript = preload("res://scripts/valley_midi_sequencer.gd")
 const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ValleyWeatherModelScript = preload("res://scripts/valley_weather_model.gd")
 
@@ -409,8 +410,8 @@ const HANDHELD_ACTIONS := {
 }
 var _last_context_target: Dictionary = {}
 var _nearby_entries: Array[Dictionary] = []
-var _terraform_strokes: Strokes = null
-var terraform_strokes: Strokes:
+var _terraform_strokes: Variant = null
+var terraform_strokes: Variant:
 	get: return _ensure_terraform_strokes()
 	set(v): _terraform_strokes = v
 var _terraform_hover_cell: Vector2i = Vector2i(-1, -1)
@@ -464,7 +465,7 @@ var _indoor_jukebox_step: int = 0
 var _indoor_jukebox_freqs: Array[float] = []
 var _indoor_jukebox_id: String = ""
 var _indoor_jukebox_mode: String = ""
-var _indoor_jukebox_midi: ValleyMidiSequencerScript = null
+var _indoor_jukebox_midi: Variant = null
 var _indoor_gyroid_acc: float = 0.0
 var _indoor_gyroid_step: int = 0
 var _lighting_preview: RefCounted = null
@@ -793,9 +794,9 @@ func _ensure_housing() -> IsleHousingServiceScript:
 	return _housing
 
 
-func _ensure_terraform_strokes() -> Strokes:
+func _ensure_terraform_strokes() -> Variant:
 	if _terraform_strokes == null:
-		_terraform_strokes = Strokes.new()
+		_terraform_strokes = _terraform_strokes_script().new()
 	return _terraform_strokes
 
 
@@ -1242,15 +1243,16 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				else:
 					var fixed_slots := save_store.list_fixed_slots()
 					_startup_preview_slots_list = fixed_slots
+					var smm_sc := _save_manager_modal_script()
 					if not _startup_title_mode:
-						IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
+						smm_sc.stage_preloaded_fixed_slots(save_store, fixed_slots)
 					if not focus_slot_arg.is_empty():
 						for fs in fixed_slots:
 							if String(fs.get("slot_id", "")) == focus_slot_arg and bool(fs.get("exists", false)):
 								preview_slot = fs
 								break
 					if preview_slot.is_empty():
-						preview_slot = IsleSaveManagerModal.pick_preview_slot(fixed_slots)
+						preview_slot = smm_sc.pick_preview_slot(fixed_slots)
 				if not preview_slot.is_empty() and bool(preview_slot.get("exists", false)) and String(preview_slot.get("status", "corrupt")) != "corrupt":
 					_startup_preview_slot = preview_slot.duplicate(true)
 					init_lake = bool(preview_slot.get("is_lake", false))
@@ -1266,7 +1268,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					_startup_preview_slot = {}
 			_startup_preview_hemi = init_hemi
 			clock.initialize_fresh(init_hemi, sim_utc_arg)
-			IsleIslandGenScript.generate_island(tile_map, init_seed, init_layout, init_hemi, init_name, init_lake, init_gen_params)
+			_island_gen_script().generate_island(tile_map, init_seed, init_layout, init_hemi, init_name, init_lake, init_gen_params)
 			Infra.backfill(tile_map, db)
 			trees.native_fruit = nat_fruit
 			_tag_fruit_trees(nat_fruit)
@@ -1300,7 +1302,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	elif onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 		if not session.read_only and tile_map.is_lake() and not bool(tile_map.landmarks.get("lake_gen_v2", false)):
 			var lake_upg_res := session.commit_op("system", "lake_v2_terrain_upgrade", func() -> Dictionary:
-				var upg := IsleIslandGenScript.migrate_legacy_lake_terrain(tile_map, session.world_seed, {
+				var upg: Dictionary = _island_gen_script().migrate_legacy_lake_terrain(tile_map, session.world_seed, {
 					"onboarding": onboarding,
 					"villagers": villagers,
 					"shop": shop,
@@ -7078,7 +7080,7 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	if _startup_select_mode and save_store != null:
 		ui_root.set_startup_save_store(save_store)
 	ui_root.setup_renovation(self, cat)
-	var yard_overlay := preload("res://scripts/isle/ui/isle_yard_overlay.gd").new()
+	var yard_overlay: Node = (load("res://scripts/isle/ui/isle_yard_overlay.gd") as Script).new()
 	ui_root.ui_sub_viewport.add_child(yard_overlay)
 	yard_overlay.setup(self)
 	autonomy.water_target = _water_partner_garden
@@ -7378,7 +7380,7 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	)
 	ui_root.save_create_new_slot_requested.connect(func() -> void:
 		if ui_root.is_modal_open("save_manager_modal"):
-			var modal: IsleSaveManagerModal = ui_root.save_manager_modal
+			var modal: Variant = ui_root.save_manager_modal
 			modal.queue_slot_transition(request_create_new_slot.bind(modal.creation_target()), "cart_insert_enter")
 		elif ui_root.is_title_screen_open():
 			_queue_title_slot_transition(request_create_new_slot.bind(""))
@@ -13333,13 +13335,14 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 			return {"ok": false, "reason": "not_in_checkin"}
 		clock.initialize_fresh(hemi, clock.sim_now_utc_override)
 		var lake: bool = ui_root != null and ui_root.has_modal_built("onboarding_ui") and bool(ui_root.onboarding_ui.chosen_lake)
-		var custom_isl_name: String = String(ui_root.onboarding_ui.get_chosen_island_name(lake, layout_idx)) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else (IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "MaiValley")
+		var ig_sc := _island_gen_script()
+		var custom_isl_name: String = String(ui_root.onboarding_ui.get_chosen_island_name(lake, layout_idx)) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else (String(ig_sc.LAKE_NAMES[layout_idx]) if lake else "MaiValley")
 		var ob = ui_root.onboarding_ui if ui_root != null and ui_root.has_modal_built("onboarding_ui") else null
 		if ob == null or not ob.apply_candidate(tile_map, session.world_seed, lake, layout_idx, hemi, custom_isl_name):
 			if ob != null and ob.step == ob.LAST_CHECKIN_STEP:
 				return {"ok": false, "reason": "checkin_candidate_not_ready"}
 			# Scripted check-ins can choose a layout without visiting the map page.
-			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake, ob.gen_params if ob != null else {})
+			ig_sc.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake, ob.gen_params if ob != null else {})
 		Infra.backfill(tile_map, db)
 		tile_map.landmarks["open_plaza_center"] = true
 		_seed_movable_plaza_props(tile_map)
@@ -20612,7 +20615,8 @@ func shutdown_kernel() -> void:
 	_cancel_fell_tree_sequence()
 	_stop_indoor_jukebox_midi()
 	_cancel_live_concert_runtime()
-	ValleyMidiSequencerScript.set_music_indoor_muffle(false)
+	if ResourceLoader.has_cached("res://scripts/valley_midi_sequencer.gd"):
+		_midi_seq_script().set_music_indoor_muffle(false)
 	if _companion_moment != null:
 		_companion_moment.reset_runtime()
 	if _duo_micro_events != null:
@@ -24451,8 +24455,10 @@ func _on_design_ground(design_id: String) -> void:
 		var old_path := tile_map.get_path(pc.x, pc.y)
 		tile_map.set_path(pc.x, pc.y, 0)
 		var applied := designs.apply_to_ground(tile_map, pc.x, pc.y, design_id)
-		if applied.ok and Strokes.ROAD.has(old_path):
-			return BuildMaterials.new(pockets, get_shared_homes_for_materials("clover")).consume_build_materials({Strokes.ROAD[old_path]: -1})
+		if applied.ok and old_path > 0:
+			var strokes_sc := _terraform_strokes_script()
+			if strokes_sc.ROAD.has(old_path):
+				return BuildMaterials.new(pockets, get_shared_homes_for_materials("clover")).consume_build_materials({strokes_sc.ROAD[old_path]: -1})
 		return applied
 	)
 	if bool(res.get("ok", false)):
@@ -24638,10 +24644,10 @@ func _tick_m6_outdoor_runtime(delta: float, pc: Vector2i, on_tour_live: bool) ->
 				finish_live_concert_op()
 
 
-func _ensure_indoor_jukebox_midi() -> ValleyMidiSequencerScript:
+func _ensure_indoor_jukebox_midi() -> Variant:
 	if _indoor_jukebox_midi != null and is_instance_valid(_indoor_jukebox_midi):
 		return _indoor_jukebox_midi
-	_indoor_jukebox_midi = ValleyMidiSequencerScript.new()
+	_indoor_jukebox_midi = _midi_seq_script().new()
 	_indoor_jukebox_midi.name = "IndoorJukeboxMidi"
 	_indoor_jukebox_midi.ambient_director_enabled = false
 	_indoor_jukebox_midi.loop_enabled = true
@@ -24673,7 +24679,7 @@ func _room_has_jukebox(room_items: Array) -> bool:
 	return false
 
 
-func _apply_indoor_jukebox_room_acoustics(seq: ValleyMidiSequencerScript, room_items: Array) -> void:
+func _apply_indoor_jukebox_room_acoustics(seq: Variant, room_items: Array) -> void:
 	var in_room := _room_has_jukebox(room_items)
 	var in_house := in_room or _house_has_any_jukebox()
 	# Muffle through interior doorway (2800 Hz LPF + -8.0 dB) only when a speaker exists in another room!
@@ -24681,7 +24687,7 @@ func _apply_indoor_jukebox_room_acoustics(seq: ValleyMidiSequencerScript, room_i
 	seq.master_volume_db = -8.0 if want_muffle else -4.5
 	if want_muffle != _indoor_jukebox_muffled:
 		_indoor_jukebox_muffled = want_muffle
-		ValleyMidiSequencerScript.set_music_indoor_muffle(want_muffle)
+		_midi_seq_script().set_music_indoor_muffle(want_muffle)
 
 
 func _stop_indoor_jukebox_midi() -> void:
@@ -24689,15 +24695,17 @@ func _stop_indoor_jukebox_midi() -> void:
 		_indoor_jukebox_midi.stop_playback()
 	if _indoor_jukebox_muffled:
 		_indoor_jukebox_muffled = false
-		ValleyMidiSequencerScript.set_music_indoor_muffle(false)
+		if ResourceLoader.has_cached("res://scripts/valley_midi_sequencer.gd"):
+			_midi_seq_script().set_music_indoor_muffle(false)
 	_indoor_jukebox_id = ""
 	_indoor_jukebox_mode = ""
 
 
 func _resolve_room_jukebox_arrangement(room_items: Array) -> String:
+	var midi_sc := _midi_seq_script()
 	if concert != null:
 		var pref_m := String(concert.get("active_arrangement_mode")).strip_edges()
-		if ValleyMidiSequencerScript.is_valid_arrangement_mode(pref_m) and pref_m != "chamber_original":
+		if midi_sc.is_valid_arrangement_mode(pref_m) and pref_m != "chamber_original":
 			return pref_m
 	var has_music_box := false
 	var has_full_player := false
@@ -24712,7 +24720,7 @@ func _resolve_room_jukebox_arrangement(room_items: Array) -> String:
 		return "rainy_music_box"
 	if concert != null:
 		var fallback_m := String(concert.get("active_arrangement_mode")).strip_edges()
-		if ValleyMidiSequencerScript.is_valid_arrangement_mode(fallback_m):
+		if midi_sc.is_valid_arrangement_mode(fallback_m):
 			return fallback_m
 	return "chamber_original"
 
@@ -24740,11 +24748,11 @@ func _tick_indoor_jukebox_audio(delta: float) -> void:
 	var target_mode := _resolve_room_jukebox_arrangement(room_items)
 	# G3 Desktop-only custom .mid runtime playback (strictly runtime-only active_custom_midi_path; NEVER persisted into active_indoor_song_id!)
 	var custom_mid_path := String(concert.get("active_custom_midi_path")).strip_edges() if concert != null else ""
-	if not custom_mid_path.is_empty() and ValleyMidiSequencerScript.is_custom_midi_supported():
-		var seq_c := _ensure_indoor_jukebox_midi()
+	if not custom_mid_path.is_empty() and _midi_seq_script().is_custom_midi_supported():
+		var seq_c: Variant = _ensure_indoor_jukebox_midi()
 		var custom_key := "custom:" + custom_mid_path
 		if not seq_c.is_playing or _indoor_jukebox_id != custom_key:
-			var cp_res := seq_c.play_user_custom_midi(custom_mid_path, target_mode, false)
+			var cp_res: Dictionary = seq_c.play_user_custom_midi(custom_mid_path, target_mode, false)
 			if bool(cp_res.get("ok", false)):
 				_indoor_jukebox_id = custom_key
 				_indoor_jukebox_mode = target_mode
@@ -24766,11 +24774,12 @@ func _tick_indoor_jukebox_audio(delta: float) -> void:
 		var sid: String = concert.active_indoor_song_id
 		var sdef := db.get_song_def(sid)
 		if not sdef.is_empty():
-			var midi_path := ValleyMidiSequencerScript.get_vinyl_midi_path(sid)
+			var midi_sc := _midi_seq_script()
+			var midi_path: String = midi_sc.get_vinyl_midi_path(sid)
 			if FileAccess.file_exists(midi_path):
-				var seq := _ensure_indoor_jukebox_midi()
+				var seq: Variant = _ensure_indoor_jukebox_midi()
 				if not seq.is_playing or _indoor_jukebox_id != sid:
-					var parsed := ValleyMidiSequencerScript.load_midi_file(midi_path)
+					var parsed: Dictionary = midi_sc.load_midi_file(midi_path)
 					if bool(parsed.get("ok", false)):
 						var song_doc := parsed.duplicate(false)
 						song_doc["root_hz"] = float(sdef.get("root_hz", parsed.get("root_hz", 261.63)))
@@ -27030,10 +27039,11 @@ func _apply_startup_save_preview_slot(slot_info: Dictionary) -> void:
 		_startup_preview_regen_count += 1
 		_last_vista_frame_sig = ""
 		_last_checkin_hemi_preview_sig = ""
+		var ig_sc := _island_gen_script()
 		var nm := String(_startup_preview_slot.get("island_name", "")) if valid_slot else ""
 		if nm.is_empty():
-			nm = String(IsleIslandGenScript.LAKE_NAMES[0]) if target_lake else "MaiValley"
-		IsleIslandGenScript.generate_island(tile_map, target_seed, target_layout, target_hemi, nm, target_lake, target_params)
+			nm = String(ig_sc.LAKE_NAMES[0]) if target_lake else "MaiValley"
+		ig_sc.generate_island(tile_map, target_seed, target_layout, target_hemi, nm, target_lake, target_params)
 		if terrain_chunks != null:
 			_free_stashed_main_terrain_chunks()
 			terrain_chunks.clear_all_chunks()
@@ -27059,8 +27069,9 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 	if tile_map.is_lake() != is_lake or tile_map.hemisphere != clean_hm:
 		_last_vista_frame_sig = ""
 		_last_checkin_hemi_preview_sig = ""
-		var nm := String(IsleIslandGenScript.LAKE_NAMES[0]) if is_lake else "MaiValley"
-		IsleIslandGenScript.generate_island(tile_map, session.world_seed, 0, clean_hm, nm, is_lake)
+		var ig_sc := _island_gen_script()
+		var nm := String(ig_sc.LAKE_NAMES[0]) if is_lake else "MaiValley"
+		ig_sc.generate_island(tile_map, session.world_seed, 0, clean_hm, nm, is_lake)
 		if terrain_chunks != null:
 			_free_stashed_main_terrain_chunks()
 			terrain_chunks.clear_all_chunks()
@@ -29405,7 +29416,7 @@ func set_custom_midi_runtime_op(path_or_name: String) -> Dictionary:
 	## Pure runtime custom Desktop .mid playback (0 save writes; NEVER touches active_indoor_song_id!).
 	if concert == null:
 		return {"ok": false, "reason": "missing_concert"}
-	if not ValleyMidiSequencerScript.is_custom_midi_supported():
+	if not _midi_seq_script().is_custom_midi_supported():
 		if ui_root != null:
 			ui_root.show_toast("自选乐谱仅支持桌面版使用")
 		return {"ok": false, "reason": "desktop_only"}
@@ -29437,7 +29448,7 @@ func clear_custom_midi_runtime_op() -> Dictionary:
 func _open_custom_midi_picker(_payload: Dictionary = {}) -> void:
 	if concert == null or ui_root == null:
 		return
-	if not ValleyMidiSequencerScript.is_custom_midi_supported():
+	if not _midi_seq_script().is_custom_midi_supported():
 		ui_root.show_toast("自选乐谱仅支持桌面版使用")
 		return
 	var listed: Array = concert.list_user_custom_midis()
@@ -29468,7 +29479,7 @@ func _open_custom_midi_picker(_payload: Dictionary = {}) -> void:
 
 
 func _open_desktop_midi_file_dialog() -> void:
-	if not ValleyMidiSequencerScript.is_custom_midi_supported() or DisplayServer.get_name() == "headless":
+	if not _midi_seq_script().is_custom_midi_supported() or DisplayServer.get_name() == "headless":
 		return
 	if _active_midi_dialog != null and is_instance_valid(_active_midi_dialog):
 		_active_midi_dialog.queue_free()
@@ -29545,7 +29556,7 @@ func _on_context_music_action(action_id: String, payload: Dictionary) -> void:
 				var iid := String(payload.get("item_id", "piano"))
 				var lbl := String(payload.get("label", db.get_item_name(iid) if db != null else ""))
 				var apos: Vector3 = payload.get("world_pos", player_actor.current_anchor_pos if player_actor != null else Vector3.INF) as Vector3
-				var root_hz := _indoor_jukebox_midi.get_current_root_hz() if (_indoor_jukebox_midi != null and is_instance_valid(_indoor_jukebox_midi) and _indoor_jukebox_midi.is_playing) else 261.63
+				var root_hz: float = float(_indoor_jukebox_midi.get_current_root_hz()) if (_indoor_jukebox_midi != null and is_instance_valid(_indoor_jukebox_midi) and _indoor_jukebox_midi.is_playing) else 261.63
 				ui_root.open_pentatonic_bar(iid, apos, lbl, root_hz, _indoor_jukebox_midi)
 				if player_actor != null:
 					player_actor.show_pixel_bubble("music", "", 2.4)

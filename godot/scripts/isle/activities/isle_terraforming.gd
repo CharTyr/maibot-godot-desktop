@@ -2,7 +2,8 @@ extends RefCounted
 class_name IsleTerraforming
 ## MaiValley ACNH M7 3D Island Designer Terraforming Engine.
 ## All placement and actor checks run before terrain and inventory changes.
-const Gen = preload("res://scripts/isle/world/isle_island_gen.gd")
+static func _island_gen_script() -> Script:
+	return load("res://scripts/isle/world/isle_island_gen.gd") as Script
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
@@ -474,7 +475,7 @@ func apply_water_at(cx: int, cz: int, tile_map: IsleTileMapScript, actor_cell :=
 				return {"ok": false, "reason": "must_be_grass"}
 			var carved := _carve_freshwater(cx, cz, tile_map, designs)
 			if carved.ok:
-				tile_map.landmarks.river_mouths = Gen._detect_river_mouths(tile_map, [])
+				tile_map.landmarks.river_mouths = _island_gen_script()._detect_river_mouths(tile_map, [])
 			return carved
 		"reclaim_grass":
 			if not ((g in [G.SEA, G.BEACH, G.ROCK_SHORE] and lv == 0) or (tile_map.is_freshwater_cell(cx, cz) and lv >= 1 and lv <= 3)):
@@ -520,7 +521,7 @@ static func refresh_water(tm: IsleTileMapScript, cells: Array, acres: Array) -> 
 			for ac in reclassify_freshwater_component(tm, c.x + d.x, c.y + d.y, visited):
 				if not acres.has(ac):
 					acres.append(ac)
-	tm.landmarks.river_mouths = Gen._detect_river_mouths(tm, [])
+	tm.landmarks.river_mouths = _island_gen_script()._detect_river_mouths(tm, [])
 
 
 func _carve_freshwater(cx: int, cz: int, tile_map: IsleTileMapScript, designs: Variant) -> Dictionary:

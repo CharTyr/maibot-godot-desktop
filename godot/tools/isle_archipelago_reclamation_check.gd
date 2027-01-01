@@ -504,9 +504,9 @@ func _check_construction() -> void:
 	bag.add_item("stone", 10)
 	tm.set_height(11, 10, 2)
 	tf.set_active_mode("cliff")
-	var journal := k.terraform_strokes
+	var journal: Variant = k.terraform_strokes
 	journal.begin(Vector2i(9, 10), 1)
-	for point in journal.line_to(Vector2i(13, 10)):
+	for point: Vector2i in journal.line_to(Vector2i(13, 10)):
 		k.terraform_apply_op(point, true)
 	check(journal.line_to(Vector2i(9, 10)).is_empty(), "backtracking does not raise twice")
 	journal.finish()
@@ -587,7 +587,7 @@ func _check_frame_strokes(k: Kernel) -> void:
 	var tm := k.tile_map
 	var chunks := k.terrain_chunks
 	var hud := k.ui_root.hud
-	var journal := k.terraform_strokes
+	var journal: Variant = k.terraform_strokes
 	var tf := k.terraforming
 	var bag := k.pockets
 	var ledger := Ledger.new(bag, k.home)
@@ -610,9 +610,9 @@ func _check_frame_strokes(k: Kernel) -> void:
 	var depths := chunks.water_depth_rebuilds
 	var refreshes := k.terraform_refresh_count
 	journal.begin(Vector2i(7, 11), 1)
-	for point in journal.line_to(Vector2i(14, 11)):
+	for point: Vector2i in journal.line_to(Vector2i(14, 11)):
 		var res := k.terraform_apply_op(point)
-		var left := 14 - point.x
+		var left: int = 14 - point.x
 		check(res.ok and res.visuals_queued and tm.get_path(point.x, 11) == Map.PathKind.STONE, "path committed %s" % point)
 		check(ledger.available("stone") == left and bag.count_item("stone") == maxi(0, left - 5), "path pocket first %s" % point)
 		check(k.tile_nav._cost_buf[Map.idx(point.x, 11)] == Nav.COST_PAVED_ROAD, "path navigation immediate %s" % point)
@@ -634,9 +634,9 @@ func _check_frame_strokes(k: Kernel) -> void:
 	bag.add_item("stone", 3)
 	refreshes = k.terraform_refresh_count
 	journal.begin(Vector2i(8, 12), 1)
-	for point in journal.line_to(Vector2i(12, 12)):
+	for point: Vector2i in journal.line_to(Vector2i(12, 12)):
 		var res := k.terraform_apply_op(point)
-		var paid := point.x <= 10
+		var paid: bool = point.x <= 10
 		check(res.ok == paid and (paid or res.reason == "missing_material"), "shortage result %s" % point)
 		check(ledger.available("stone") == maxi(0, 10 - point.x) and tm.get_path(point.x, 12) == (Map.PathKind.STONE if paid else 0), "shortage stock and map %s" % point)
 	journal.finish()

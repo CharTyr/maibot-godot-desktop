@@ -241,13 +241,17 @@ func _find_sketch_index(sketch_id: String) -> int:
 	return -1
 
 
+static func _woodcraft_canvas_dim(dim: int) -> int:
+	return 16 if dim == 16 else (12 if dim == 12 else 8)
+
+
 func save_woodcraft_sketch(entry: Dictionary) -> Dictionary:
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
 	var rle_s := String(entry.get("rle", "")).strip_edges()
 	if rle_s.is_empty() or rle_s.length() > 3600:
 		return {"ok": false, "reason": "invalid_sketch_rle"}
-	var dim_v := IsleCustomWoodcraft.canvas_dim(int(entry.get("dim", 8)))
+	var dim_v := _woodcraft_canvas_dim(int(entry.get("dim", 8)))
 	var mount_s := "wall" if String(entry.get("mount_mode", "ground")) == "wall" else "ground"
 	var nm_s := _sanitize_single_line(String(entry.get("name", "木工图纸")), 16)
 	if nm_s.is_empty():
@@ -2005,7 +2009,7 @@ func from_dict(d: Dictionary) -> void:
 				sketches.append({
 					"id": sid,
 					"name": _sanitize_single_line(String(sd.get("name", "木工图纸")), 16),
-					"dim": IsleCustomWoodcraft.canvas_dim(int(sd.get("dim", 8))),
+					"dim": _woodcraft_canvas_dim(int(sd.get("dim", 8))),
 					"mount_mode": "wall" if String(sd.get("mount_mode", "ground")) == "wall" else "ground",
 					"rle": rle_s,
 					"flower_id": _sanitize_single_line(String(sd.get("flower_id", "")), 40),

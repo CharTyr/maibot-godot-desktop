@@ -50,9 +50,17 @@ static func delayed(tree: SceneTree) -> int:
     await tree.process_frame
     return 11
 
+{labels}
+
+static func literals() -> Array:
+    return [LABEL_0, LABEL_256, &"海港", ^"pier/seat", 0x100000001, -3.125, is_nan(NAN)]
+
 static func final_member() -> int:
     return 13
-"""
+""".format(
+    # Exercise both identifier and constant table indices above one byte.
+    labels="\n".join(f'const LABEL_{i} = "岛屿{i}"' for i in range(257))
+)
 
 CALLER = """extends RefCounted
 const Lib = preload("res://dep.gd")
@@ -93,6 +101,11 @@ func _ready() -> void:
         return
     if not caller.check_signatures():
         push_error("Callable, signal or reflection mismatch")
+        return
+    var literals = pin.literals()
+    var expected := ["岛屿0", "岛屿256", &"海港", ^"pier/seat", 4294967297, -3.125, true]
+    if literals != expected or typeof(literals[2]) != TYPE_STRING_NAME or typeof(literals[3]) != TYPE_NODE_PATH:
+        push_error("Binary token mismatch")
         return
     var values = await caller.run(get_tree())
     if values != [14, 8, 7, 3, 5, 9, 11, 13]:

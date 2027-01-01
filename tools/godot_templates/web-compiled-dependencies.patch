@@ -121,7 +121,29 @@
  
 --- a/modules/gdscript/gdscript_tokenizer_buffer.h
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.h
-@@ -68,6 +68,7 @@
+@@ -49,7 +49,15 @@
+ 	Vector<int> continuation_lines;
+ 	HashMap<int, int> token_lines;
+ 	HashMap<int, int> token_columns;
+-	Vector<Token> tokens;
++	// Materialize the Variant only when scan() consumes this token. The
++	// dependency parser can skip a compiled body using just kind and line.
++	struct BinaryToken {
++		uint32_t encoded;
++		uint32_t line;
++
++		Token::Type type() const { return Token::Type(encoded & TOKEN_MASK); }
++	};
++	Vector<BinaryToken> tokens;
+ 	int current = 0;
+ 	uint32_t current_line = 1;
+ 
+@@ -64,10 +72,11 @@
+ #endif // TOOLS_ENABLED
+ 
+ 	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
+-	Token _binary_to_token(const uint8_t *p_buffer);
++	Token _binary_to_token(const BinaryToken &p_token);
  
  public:
  	Error set_code_buffer(const Vector<uint8_t> &p_buffer);
@@ -131,10 +153,56 @@
  	virtual int get_cursor_line() const override;
 --- a/modules/gdscript/gdscript_tokenizer_buffer.cpp
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-@@ -411,6 +411,52 @@
- 	indent_stack_stack.pop_back();
+@@ -85,18 +85,11 @@
+ 	return token_len;
  }
  
+-GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t *p_buffer) {
++GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const BinaryToken &p_token) {
+ 	Token token;
+-	const uint8_t *b = p_buffer;
+-
+-	uint32_t token_type = decode_uint32(b);
+-	token.type = (Token::Type)(token_type & TOKEN_MASK);
+-	if (token_type & TOKEN_BYTE_MASK) {
+-		b += 4;
+-	} else {
+-		b++;
+-	}
+-	token.start_line = decode_uint32(b);
++	const uint32_t token_type = p_token.encoded;
++	token.type = p_token.type();
++	token.start_line = p_token.line;
+ 	token.end_line = token.start_line;
+ 
+ 	token.literal = token.get_name();
+@@ -220,15 +213,13 @@
+ 
+ 	tokens.resize(token_count);
+ 	for (uint32_t i = 0; i < token_count; i++) {
+-		int token_len = 5;
+-		if ((*b) & TOKEN_BYTE_MASK) {
+-			token_len = 8;
+-		}
++		ERR_FAIL_COND_V(total_len < 5, ERR_INVALID_DATA);
++		const int token_len = (*b & TOKEN_BYTE_MASK) ? 8 : 5;
+ 		ERR_FAIL_COND_V(total_len < token_len, ERR_INVALID_DATA);
+-		Token token = _binary_to_token(b);
+-		b += token_len;
+-		ERR_FAIL_INDEX_V(token.type, Token::TK_MAX, ERR_INVALID_DATA);
++		const BinaryToken token = { token_len == 8 ? decode_uint32(b) : *b, decode_uint32(b + token_len - 4) };
++		ERR_FAIL_INDEX_V(token.type(), Token::TK_MAX, ERR_INVALID_DATA);
+ 		tokens.write[i] = token;
++		b += token_len;
+ 		total_len -= token_len;
+ 	}
+ 
+@@ -409,6 +400,52 @@
+ 	ERR_FAIL_COND(indent_stack_stack.is_empty());
+ 	indent_stack = indent_stack_stack.back()->get();
+ 	indent_stack_stack.pop_back();
++}
++
 +// Called just after the newline following a top-level function signature.
 +// Inspect without consuming so coroutines and nested functions use the normal
 +// parser. Column 1 inside a multiline expression is not a member boundary.
@@ -150,7 +218,7 @@
 +		if (depth == 0 && column && *column == 1) {
 +			break;
 +		}
-+		switch (tokens[end].type) {
++		switch (tokens[end].type()) {
 +			case Token::FUNC:
 +			case Token::AWAIT:
 +				return false;
@@ -175,12 +243,18 @@
 +	}
 +
 +	current = end;
-+	current_line = tokens[end - 1].end_line;
++	current_line = tokens[end - 1].line;
 +	pending_indents = 0;
 +	indent_stack.clear();
 +	return true;
-+}
-+
+ }
+ 
  GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
- 	// Add final newline.
- 	if (current >= tokens.size() && !last_token_was_newline) {
+@@ -488,6 +525,5 @@
+ 
+ 	last_token_was_newline = false;
+ 
+-	Token token = tokens[current++];
+-	return token;
++	return _binary_to_token(tokens[current++]);
+ }

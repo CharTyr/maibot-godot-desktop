@@ -1,12 +1,12 @@
 # MaiValley 网页端全链路性能优化 — 会话交接单（HANDOFF）
 
-> 本轮会话：[网页端全链路性能优化（续 5）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:a9869e4895b8b13028f3e4d3505e92616ad1bae15b787712132a07d7b8b0ac12)
-> 上一轮会话：[网页端全链路性能优化（续 4）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:58a84fc145b93aaa676e5775eeaddae2efd70728ef56c222b9fc79314a34a33b)
-> 前序会话：[网页端全链路性能优化](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0854e8cd-25db-4f38-b66a-e0aa9701f706)（已并入原启动线 [Windows 网页端千禧终端卡死](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/9c776494-4bcc-4925-ba5c-724e806fe9e7)）
+> 本轮会话：[网页端全链路性能优化（续 6 · 个人 Astra）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:47a9172ffad342d2a711362a617f72b3015a3254eedbd6c5e6eff11353b91120)
+> 上一轮会话：[网页端全链路性能优化（续 5 · 个人 Astra）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:a9869e4895b8b13028f3e4d3505e92616ad1bae15b787712132a07d7b8b0ac12)
+> 前序会话：[网页端全链路性能优化（续 4）](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:58a84fc145b93aaa676e5775eeaddae2efd70728ef56c222b9fc79314a34a33b) / [续 3](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/mcp:launch:6d6d46354885022ac0169d4b857028299b45a82008b6eda832ec3e2ea21a0c9e) / [原主线](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0854e8cd-25db-4f38-b66a-e0aa9701f706)（已并入 [Windows 网页端千禧终端卡死](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/9c776494-4bcc-4925-ba5c-724e806fe9e7)）
 > 总控线程：[MaiValley 总控](t3-thread://v2/823da0d7-236e-4d78-9576-08c8a88f4660/0b6a5036-e449-45c9-833b-809f311e4beb)
-> 从 `8c31a2a3` 开始，`3ee4c913` 已在本地 `main` 提交并通过总控复审，未推送、未发布。Chrome 159 同包对照中，冷启动标题渲染进程少用 184–185 MiB，标题提前约 1.6 秒停稳，户外持续移镜 60 秒后少用 123.9 MiB。第 3.5 节是本轮基线，第 4 节是接手顺序。
+> 从 `ceef4d75` 开始，`f599fad0` 与 `f1c931a0` 两笔单变量引擎模板优化已在本地 `main` 提交并通过总控源码级复审与独立验证，未推送、未发布。对比 `3ee4c913` 起点，标题 / 户外 WASM 堆再降至 **238.50 / 286.25 MiB**（较最初 494.75 MiB 累计直降 **51.8% / 42.1%**），Chrome 159 冷 / 暖标题 Renderer RSS 降至 **830.8–832.7 / 765.2–766.2 MiB**、冷停稳提速至 **13.64–13.67 秒**、4× 户外持续移镜 60 秒降至 **928.2 MiB**（`59.95 FPS`）。第 3.6–3.7 节是最新基线，第 4 节是接手顺序。
 >
-> **线上生效条件**：先通过 `.github/workflows/build-custom-godot-templates.yml` 构建并发布带补丁的 `4.7.2-stable` Web 模板，再重新导出并部署网页包。核对发布清单的 `dependency_patch_sha256` 和模板 SHA-256。远端 URL 缓存可能保留旧模板，重新构建时选用干净的模板缓存目录，并核对导出 WASM 与目标模板一致。官方回退模板不含补丁。
+> **线上生效条件**：先通过 `.github/workflows/build-custom-godot-templates.yml` 构建并发布含最新 `tools/godot_templates/web-compiled-dependencies.patch` 的 `4.7.2-stable` Web 模板，再重新导出并部署网页包。核对发布清单的 `dependency_patch_sha256` 和模板 SHA-256。远端 URL 缓存可能保留旧模板，重新构建时选用干净的模板缓存目录，并核对导出 WASM 与目标模板一致。官方回退模板不含补丁。
 
 ---
 
@@ -72,9 +72,18 @@
     - `.github/workflows/build-custom-godot-templates.yml` 在 Web 构建中为 `4.7.2-stable` 应用补丁，保留默认引擎模块，单线程 ThinLTO，上传前跑浏览器回归，清单记录补丁哈希。`tools/godot_templates/README.md` 记录本地构建与验证命令。`.gitattributes` 处理补丁文件的上下文空白。
     - `tools/godot_templates/check_web_dependencies.py` 隔离导出、比对实际 WASM 并在 Chromium 中加载游戏脚本和执行边界用例。`tools/build_web_pages.py` 的 `ensure_web_templates()` 每次重读 `file://` 本机模板，`tools/test_web_pages_chunk_cache.py` 验证同路径重建。`tools/benchmark_web.py` 的 `ProcessProbe.metrics()` 新增户外 GPU 进程 RSS，`tools/test_benchmark_web.py` 按进程 ID 验证归属。
 
+12. **`f599fad0` — 缩减 Web 脚本解析节点，保留运行时方法和信号签名**
+    - `tools/godot_templates/web-compiled-dependencies.patch` 将 `GDScriptParser::DataType::method_info` 的声明、拷贝与 `gdscript_analyzer.cpp` 填充限定在 `#ifdef TOOLS_ENABLED` 内（经全仓源码核验，该字段仅在 `gdscript_editor.cpp` 代码补全中读取；运行时 `GDScriptFunction::method_info`、`SignalNode::method_info` 与 `FunctionNode::info` 原样保留）。
+    - `tools/godot_templates/check_web_dependencies.py` 新增 `check_signatures()`，在真实 Web 导出中验证带默认参数的 `Callable` 调用、`Signal` 连接与触发，以及 `get_method_list()` / `get_signal_list()` 反射一致性；同步更新 `tools/godot_templates/README.md`。
+
+13. **`f1c931a0` — 按需解码 Web 脚本词法单元，缩减启动缓冲**
+    - `tools/godot_templates/web-compiled-dependencies.patch` 将 `GDScriptTokenizerBuffer::tokens` 从 `Vector<Token>`（含完整 `Variant`）改为 8 字节紧凑项 `BinaryToken { uint32_t encoded; uint32_t line; }`；在 `set_code_buffer()` 中补全 `total_len < 5` 前检与 5/8 字节安全读入，在 `scan()` 实际消费时按需调用 `_binary_to_token()` 还原 `Variant`，跳过已编译依赖函数体时全程不构造内部字面量。导出 `.gdc` 格式完全不变。
+    - `tools/godot_templates/check_web_dependencies.py` 扩展 257 个中文常量（覆盖 >255 标识符与常量表索引）、`StringName`、`NodePath`、64 位整数、负浮点与 `is_nan(NAN)` 真机浏览器解码回归；同步更新 `tools/godot_templates/README.md`。
+
 ### 2.2 证据与复现脚本归档
 
-- **本轮** [peak 实测目录](renders/web-perf-handoff-20261231/peak/) 由 Git 忽略。先看 [results.json](renders/web-perf-handoff-20261231/peak/results.json)。[web_nothreads_release.zip](renders/web-perf-handoff-20261231/peak/web_nothreads_release.zip) 是已编好的候选模板，[control.zip](renders/web-perf-handoff-20261231/peak/control.zip) 是同工具链未打补丁的对照。进入该目录执行 `shasum -a 256 -c template-checksums.txt` 可核对两包。临时编译目录 `/tmp/mv-peak.sZ1KJA` 可能随系统清理消失。
+- **最新两批实测目录** [tokens 实测目录](renders/web-perf-handoff-20261231/tokens/)（`f1c931a0`）与 [method 实测目录](renders/web-perf-handoff-20261231/method/)（`f599fad0`）均由 Git 忽略。最新基线模板为 [tokens/web_nothreads_release.zip](renders/web-perf-handoff-20261231/tokens/web_nothreads_release.zip)（其中 `tokens/control.zip` 逐字节等同 `method/web_nothreads_release.zip`）。进入对应目录执行 `shasum -a 256 -c template-checksums.txt` 可核对补丁与模板；`results.json`、`fixed.log`、`cross.log`、`compare.log`、`gl-diff.log` 保存完整计时、分配器采样、固定种子着色器集合与 PCM 哈希证据。临时编译环境 `/tmp/mv-types.aihiBE/compact` 与 `/tmp/mv-peak.sZ1KJA` 可能随系统清理消失。
+- **前序** [peak 实测目录](renders/web-perf-handoff-20261231/peak/) 由 Git 忽略。先看 [results.json](renders/web-perf-handoff-20261231/peak/results.json)。[web_nothreads_release.zip](renders/web-perf-handoff-20261231/peak/web_nothreads_release.zip) 是已编好的候选模板，[control.zip](renders/web-perf-handoff-20261231/peak/control.zip) 是同工具链未打补丁的对照。进入该目录执行 `shasum -a 256 -c template-checksums.txt` 可核对两包。临时编译目录 `/tmp/mv-peak.sZ1KJA` 可能随系统清理消失。
 - `C0.txt` 至 `C3.txt`、`E0.txt` / `E1.txt`、`Cplay.txt` / `Cplay1.txt` 分别记录 Chrome、Edge 启动与 Chrome 户外。`tracingnogc.json` 记录官方模板的脚本读取，`controlnogc.json` / `candidatenogc.json` 记录自编模板的分配器采样。`compare.log` 与两组 PNG 保存挂载、进度、开场点击和画面证据。`gl-diff.log`、两侧 `*-capture/gl.json.gz` 与 `zones.json` 保存着色程序及音色样本哈希。`release.log`、`semcandidate.log`、`regress.log`、`contracts.log` 可复核构建与回归。
 - 上轮 [内存实测目录](renders/web-perf-handoff-20261231/mem/) 和 [开源及引擎调研](renders/web-perf-handoff-20261231/oss-research.md) 在本机，均由 Git 忽略。调研中的模板裁剪、代码缓存和堆增长策略仍是候选。复查该轮时选用第 3.4 节列出的同包数据，文件名对应目录内同名 `.txt` 的首行 JSON。独立冷导出有 102 个导入场景的字节不同，`CF1` 和 `CF2` 不计入对照。
 - `mem/benchmark-manifest.json` 记录共用的原始包。`bench`、`read.py`、`probe.py`、`heap.js` 和 `A2nogc.json/.log` 等可复查启动及分配器采样。`build-final.log`、`unit.log`、`contracts.log` 和各 `*_check.log` 保存验证记录。临时目录 `/tmp/mv-mem.LNngtY` 中 `base/web-dist` 与 `same/web-dist` 仅 `index.js` 不同。重建时用同一个官方导出，保留其清单、分片和 HTML，只替换经新构建流程处理的同版本引擎脚本。
@@ -203,15 +212,51 @@ Chrome 两组冷标题分别少用 183.9、185.1 MiB，提前 1567、1645 ms 停
 - 两侧 35 组音色 PCM 共 2,676,132 字节，逐组长度和 SHA-256 全部相同。比较实际链接的顶点与片元 GLSL、属性绑定和变换反馈参数，标题 / 入档首帧 / 户外分别有 84 / 154 / 187 种程序，两侧集合差异均为 0，累计链接 84 / 154 / 194 次。
 - `node tools/web_shell_check.cjs` 通过，`python3 -m unittest tools/test_web_pages_chunk_cache.py tools/test_benchmark_web.py` 通过 34/34。隔离串行 Godot 检查 `isle_staged_startup_check` 46、`isle_boot_warmup_check` 32、`isle_web_runtime_check` 120、`isle_title_screen_check` 379 项全过，无 `SCRIPT ERROR`。`python3 tools/lint_valley_contracts.py --with-godot` 通过 7/7。总控对照引擎源码复审，并独立复跑 Python、Web 壳层及契约门禁，全部通过。
 
+### 3.6 语法节点方法签名减脂（`3ee4c913` → `f599fad0`）
+
+**实验口径**。同 M4 Mac / macOS 27.2.1 / ANGLE Metal / 1320×828 DPR 1 / 50 Mbps 40 ms，Godot 4.7.2 + Emscripten 4.0.9 单线程 ThinLTO 默认模块，对照 A 为 `3ee4c913` 带补丁模板（`method/control.zip`），候选 B 仅叠加 `DataType::method_info` 限定 `TOOLS_ENABLED`（`method/web_nothreads_release.zip`），挂载同一 PCK/JS/音频工作线程。
+
+| 样本（1× 默认开场，冷 / 暖） | Renderer RSS (MiB) | GPU 进程 RSS (MiB) | 内核耗时 (ms) | 标题停稳 (ms) | 最长任务 (ms) | 二访回车至首帧 / 最长任务 (ms) | WASM 堆 (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| C0 A | 889.6 / 831.4 | 208.1 / 218.0 | 845 / 845 | 14398 / 8949 | 847 / 847 | 1441 / 1412 | 286.25 |
+| C1 B | 853.3 / 791.1 | 207.6 / 222.4 | 812 / 825 | 14109 / 8731 | 814 / 826 | 1407 / 1378 | **238.50** |
+| C2 B | 854.7 / 787.3 | 206.6 / 222.2 | 815 / 822 | 14102 / 8809 | 817 / 823 | 1421 / 1403 | **238.50** |
+| C3 A | 892.4 / 827.4 | 208.8 / 220.0 | 844 / 844 | 14344 / 8997 | 845 / 846 | 1420 / 1402 | 286.25 |
+| E0 A | 895.6 / 845.1 | 190.8 / 200.9 | 884 / 875 | 14638 / 9151 | 885 / 878 | 1495 / 1476 | 286.25 |
+| E1 B | 852.9 / 789.2 | 192.5 / 203.1 | 846 / 850 | 14429 / 9043 | 848 / 852 | 1478 / 1456 | **238.50** |
+
+- Chrome 冷 / 暖标题 Renderer RSS 分别再降 36–39 MiB / 40 MiB，冷停稳快 242–289 ms；Edge 冷 / 暖降 42.7 / 55.9 MiB，冷停稳快 209 ms。标题停稳堆在用块持平（~96.5 MiB），空闲块由 160.3 降至 119.4 MiB。
+- **Chrome 固定种子 4× 户外**（`seed 20261223`，`Cplay` A → `Cplay1` B）：户外 WASM 堆由 **343.5 → 286.25 MiB**，选档 RSS `614.2 → 595.5 MiB`，入住最长阻塞 `902 → 885 ms`；五场景 Renderer RSS 全线低 51–57 MiB：静止 `990.7 → 933.7`、平移 `998.6 → 945.9`、重走 `969.8 → 918.7`、缩放 `971.1 → 916.4`、60 秒连续移镜 `1013.1 → 958.0 MiB`（双侧 `59.95 FPS`，GPU 进程 RSS `298.5 → 294.2 MiB`）。独立 CDP `gpu/angle/metal` 显存分配采样标题 `75.08 → 76.70 MiB`、固定户外 `109.44 → 113.58 MiB`，无显存下降证据。
+
+### 3.7 二进制词法缓冲按需解码（`f599fad0` → `f1c931a0`）
+
+**实验口径**。同 M4 Mac / macOS 27.2.1 / ANGLE Metal / 1320×828 DPR 1 / 50 Mbps 40 ms，同工具链同默认模块同 PCK，对照 A（`tokens/control.zip`）逐字节等同 `f599fad0` 模板，候选 B（`tokens/web_nothreads_release.zip`）仅叠加 8 字节紧凑 `BinaryToken` 与按需解码。实际 283 份游戏脚本共 3,227,440 个词法项（内核占 288,758 项）。
+
+| 样本（1× 默认开场，冷 / 暖） | Renderer RSS (MiB) | GPU 进程 RSS (MiB) | 内核耗时 (ms) | 标题停稳 (ms) | 最长任务 (ms) | 二访回车至首帧 / 最长任务 (ms) | WASM 堆 (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| C0 A | 851.4 / 787.4 | 207.8 / 224.3 | 813 / 812 | 14169 / 8741 | 814 / 814 | 1457 / 1426 | 238.50 |
+| C1 B | **832.7 / 765.2** | 207.8 / 220.2 | **762 / 773** | **13669 / 8356** | **764 / 775** | 1435 / 1412 | 238.50 |
+| C2 B | **830.8 / 766.2** | 207.7 / 221.6 | **746 / 747** | **13639 / 8164** | **748 / 750** | 1408 / 1378 | 238.50 |
+| C3 A | 854.4 / 787.0 | 208.7 / 219.4 | 817 / 817 | 14113 / 8754 | 818 / 818 | 1409 / 1384 | 238.50 |
+| E0 A | 852.2 / 789.8 | 192.4 / 203.7 | 846 / 846 | 14388 / 8997 | 847 / 848 | 1484 / 1465 | 238.50 |
+| E1 B | **836.9 / 775.2** | 196.8 / 203.3 | **777 / 779** | **13814 / 8454** | **779 / 781** | 1468 / 1437 | 238.50 |
+
+- Chrome 冷 / 暖标题 Renderer RSS 再降 19–24 MiB / 21–22 MiB，冷停稳再快 444–530 ms，暖停稳快 385–590 ms；Edge 冷标题降 15.3 MiB、冷停稳快 574 ms。标题停稳堆上限保持 238.50 MiB，空闲块由 119.4 进一步压低至 **99.5 MiB**（在用块仍约 96.5 MiB）。
+- **Chrome 固定种子 4× 户外**（`seed 20261223`，`Cplay` A → `Cplay1` B，户外 WASM 堆保持 286.25 MiB）：选档 RSS `596.1 → 582.9 MiB`，入住最长阻塞 `896 → 867 ms`；五场景 Renderer RSS 再降 11.3–21.5 MiB：静止 `918.2 → 906.0`、平移 `929.4 → 918.1`、重走 `905.7 → 885.7`、缩放 `906.4 → 886.8`、60 秒连续移镜 `949.7 → 928.2 MiB`（双侧 `59.95 FPS`，1% Low `41.55 → 41.63`，GPU 进程 RSS `293.6 → 289.8 MiB`）。独立 CDP ANGLE/Metal 固定户外分配 `115.69 → 115.47 MiB`，无稳定显存收益。
+- **两批全套无损验收与总控独立复审**：
+  - 全部 283 份游戏脚本加载与 `can_instantiate()` 通过，新增 `Callable`/默认参数/`Signal`/反射及 257 项大索引、中文、`StringName`、`NodePath`、64 位整数、负浮点与 `NAN` 真实 Web 解码回归全过；
+  - 固定同种子四次捕获的标题 / 入档首帧 / 户外着色程序集合均为 **84 / 154 / 169** 零差异，35 组 PCM 共 2,676,132 字节 SHA-256 全同，挂载 PCK 哈希一致、进度可见、千禧终端不可点击跳过、按钮与入住表单逐像素一致；
+  - 34/34 Python 单测、`web_shell_check.cjs`、5 套串行 Godot 回归（含 `isle_staged_startup_check` 46/46）及 `python3 tools/lint_valley_contracts.py --with-godot` 7/7 全部通过（总控已对照 Godot 4.7.2 原版源码逐行复审并独立复跑全部门禁与单测）。
+
 ---
 
 ## 4. 未完成事项与下一步第一条指令
 
-**下一轮先用 `3ee4c913` 的带补丁模板作为对照，只改变模块配置。** 从项目根目录执行 `git status -sb && git log -2 --oneline && (cd renders/web-perf-handoff-20261231/peak && shasum -a 256 -c template-checksums.txt)`，核对第 3.5 节与 [本机调研](renders/web-perf-handoff-20261231/oss-research.md)。`control.zip` 用于复核本轮补丁，下一轮基线选 `web_nothreads_release.zip`。
+**下一轮先以 `f1c931a0` 带补丁模板作为新基线（`renders/web-perf-handoff-20261231/tokens/web_nothreads_release.zip`），只改变模块配置。** 从项目根目录执行 `git status -sb && git log -3 --oneline && (cd renders/web-perf-handoff-20261231/tokens && shasum -a 256 -c template-checksums.txt)`，核对第 3.6–3.7 节与 [本机调研](renders/web-perf-handoff-20261231/oss-research.md)。
 
 1. 审核 `tools/godot_templates/custom.py` 的模块引用和运行期能力，先用 `profile=` 显式加载配置，核实编译日志和实际启用模块。再把 `.gdbuild` 类裁剪作为独立变量。以原始 WASM 小于 24 MiB 为探索目标。逐项核对文字排版、字体、导入资源、联机、音频与光影，复跑真实 Web 依赖检查、同包冷暖启动、回车首帧、入住和固定种子户外。不能证明无损的裁剪不合入。
-2. 在体积允许时，单独测带内容指纹的原生 WASM 响应、V8 代码缓存命中和壳层流式解压成本，保留逐块进度与异常回退。另做一组收紧 Emscripten 堆增长步长或上限的实验，记录扩容次数、触发阶段、在用块、空闲块、RSS 和最长任务，重点追踪选档入档与户外 343.5 MiB 的来源。
-3. 继续拆分户外约 513–520 次/帧绘制的来源，复查 `isle_kernel._process`、`commit_op` 和首次移镜尖峰。补齐多轮长挂、切档、室内外、菜单、自动保存和多居民回归，最后在 Windows 集显实机的 Chrome / Edge 复测启动、着色器等待、入住及持续移镜。
+2. 在体积允许时，单独测带内容指纹的原生 WASM 响应、V8 代码缓存命中和壳层流式解压成本，保留逐块进度与异常回退。另做一组收紧 Emscripten 堆增长步长或上限的实验，记录扩容次数、触发阶段、在用块、空闲块、RSS 和最长任务（当前标题空闲块已压到 99.5 MiB，继续缩减堆增长余量或户外 286.25 MiB 触发峰值有望再降一档线性内存）。
+3. 继续拆分户外约 513–527 次/帧绘制的来源，复查 `isle_kernel._process`、`commit_op` 和首次移镜尖峰。补齐多轮长挂、切档、室内外、菜单、自动保存和多居民回归，最后在 Windows 集显实机的 Chrome / Edge 复测启动、着色器等待、入住及持续移镜。
 
 ---
 

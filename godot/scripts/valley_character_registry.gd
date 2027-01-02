@@ -505,7 +505,7 @@ static func validate_pack_images(
 			var f_cnt: int = sw / ref_w
 			var grounded_frames: int = 0
 			for fi in range(f_cnt):
-				var cell := Image.create(ref_w, STRICT_HEIGHT_PX, false, Image.FORMAT_RGBA8)
+				var cell := Image.create_empty(ref_w, STRICT_HEIGHT_PX, false, Image.FORMAT_RGBA8)
 				cell.blit_rect(s_img, Rect2i(fi * ref_w, 0, ref_w, STRICT_HEIGHT_PX), Vector2i.ZERO)
 				var cm: Dictionary = inspect_image_metrics(cell)
 				if int(cm.get("opaque_px", 0)) < MIN_OPAQUE_PX:
@@ -1010,9 +1010,9 @@ func _assemble_validated_record(
 		var right_strip_img: Image = clean_images["walk_side_strip"]
 		var cnt: int = int(strips["walk_side_strip"]["frames"])
 		var fw: int = right_strip_img.get_width() / maxi(1, cnt)
-		var left_strip_img: Image = Image.create(right_strip_img.get_width(), 46, false, Image.FORMAT_RGBA8)
+		var left_strip_img: Image = Image.create_empty(right_strip_img.get_width(), 46, false, Image.FORMAT_RGBA8)
 		for fi in range(cnt):
-			var cell := Image.create(fw, 46, false, Image.FORMAT_RGBA8)
+			var cell := Image.create_empty(fw, 46, false, Image.FORMAT_RGBA8)
 			cell.blit_rect(right_strip_img, Rect2i(fi * fw, 0, fw, 46), Vector2i.ZERO)
 			cell.flip_x()
 			left_strip_img.blit_rect(cell, Rect2i(0, 0, fw, 46), Vector2i(fi * fw, 0))
@@ -1631,7 +1631,7 @@ static func _paint_traveler_frame(
 	mode: String,
 	blink: bool
 ) -> Image:
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	var cx: float = float(w - 1) * 0.5
 	# 1. 兜帽与头部 (y = 0..23)
 	for y in range(0, 24):

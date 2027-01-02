@@ -272,7 +272,7 @@ static func face(r: Dictionary, pose: int, c: Dictionary, blink: bool) -> Image:
 
 static func eye_icon(shape: int, c: Dictionary) -> Image:
 	## 角色自定义界面「眼型」缩略图（动态跟随当前所选左右瞳色）。
-	var image := Image.create(16, 7, false, Image.FORMAT_RGBA8)
+	var image := Image.create_empty(16, 7, false, Image.FORMAT_RGBA8)
 	var shape_idx := clampi(shape, 0, EYES.size() - 1)
 	var r_eye: Array = c.get("right_eye", c.eyes)
 	var l_eye: Array = c.get("left_eye", c.eyes)

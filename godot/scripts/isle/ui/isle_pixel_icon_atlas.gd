@@ -4217,7 +4217,7 @@ static func render_native_24(icon_name: String, muted: bool = false) -> ImageTex
 				min_y = mini(min_y, y)
 				max_x = maxi(max_x, x)
 				max_y = maxi(max_y, y)
-	var img := Image.create(24, 24, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(24, 24, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	if max_x < min_x:
 		var empty_tex := ImageTexture.create_from_image(img)

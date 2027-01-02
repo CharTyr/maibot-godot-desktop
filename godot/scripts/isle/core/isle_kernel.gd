@@ -401,7 +401,7 @@ var _weather_sample_count: int = 0
 var _low_tide_rock_pool_cells: Array[Vector2i] = []
 var _last_previewed_room_draft_id: String = ""
 var _outdoor_inactive_music_pids: Dictionary = {}
-var _active_midi_dialog: FileDialog = null
+var _active_midi_dialog: Node = null
 var _live_time_s: float = 0.0
 var _cabin_retry_at := 0.0
 const HANDHELD_ACTIONS := {
@@ -29732,22 +29732,26 @@ func _open_custom_midi_picker(_payload: Dictionary = {}) -> void:
 func _open_desktop_midi_file_dialog() -> void:
 	if not _midi_seq_script().is_custom_midi_supported() or DisplayServer.get_name() == "headless":
 		return
+	if not ClassDB.class_exists(&"FileDialog"):
+		return
 	if _active_midi_dialog != null and is_instance_valid(_active_midi_dialog):
 		_active_midi_dialog.queue_free()
-	var dlg := FileDialog.new()
-	dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	dlg.access = FileDialog.ACCESS_FILESYSTEM
-	dlg.use_native_dialog = true
-	dlg.title = "选择本地 MIDI 乐谱"
-	dlg.filters = PackedStringArray(["*.mid, *.midi ; MIDI 乐谱文件"])
-	dlg.file_selected.connect(func(sel_path: String) -> void:
+	var dlg := ClassDB.instantiate(&"FileDialog") as Node
+	if dlg == null:
+		return
+	dlg.set(&"file_mode", 0) # FileDialog.FILE_MODE_OPEN_FILE
+	dlg.set(&"access", 2) # FileDialog.ACCESS_FILESYSTEM
+	dlg.set(&"use_native_dialog", true)
+	dlg.set(&"title", "选择本地 MIDI 乐谱")
+	dlg.set(&"filters", PackedStringArray(["*.mid, *.midi ; MIDI 乐谱文件"]))
+	dlg.connect(&"file_selected", func(sel_path: String) -> void:
 		set_custom_midi_runtime_op(sel_path)
 		if is_instance_valid(dlg):
 			dlg.queue_free()
 		if _active_midi_dialog == dlg:
 			_active_midi_dialog = null
 	)
-	dlg.canceled.connect(func() -> void:
+	dlg.connect(&"canceled", func() -> void:
 		if is_instance_valid(dlg):
 			dlg.queue_free()
 		if _active_midi_dialog == dlg:
@@ -29755,7 +29759,7 @@ func _open_desktop_midi_file_dialog() -> void:
 	)
 	_active_midi_dialog = dlg
 	add_child(dlg)
-	dlg.popup_centered_ratio(0.6)
+	dlg.call(&"popup_centered_ratio", 0.6)
 
 
 func _on_context_custom_midi_pick_requested(payload: Dictionary) -> void:

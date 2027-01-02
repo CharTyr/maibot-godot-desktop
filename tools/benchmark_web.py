@@ -61,10 +61,43 @@ class ReleaseHandler(SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(payload)
                 return
+        range_hdr = self.headers.get("Range", "")
+        if range_hdr.startswith("bytes="):
+            fs_path = Path(self.translate_path(self.path))
+            if fs_path.is_file():
+                size = fs_path.stat().st_size
+                spec = range_hdr[len("bytes="):].split(",", 1)[0].strip()
+                parts = spec.split("-", 1)
+                if len(parts) == 2 and (parts[0].isdigit() or parts[1].isdigit()):
+                    if parts[0]:
+                        start = int(parts[0])
+                        end = int(parts[1]) if parts[1] else size - 1
+                    else:
+                        suffix = int(parts[1])
+                        start = max(0, size - suffix)
+                        end = size - 1
+                    if 0 <= start <= end < size:
+                        length = end - start + 1
+                        with fs_path.open("rb") as fh:
+                            fh.seek(start)
+                            chunk = fh.read(length)
+                        self.send_response(206)
+                        self.send_header("Content-Type", self.guess_type(str(fs_path)))
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.end_headers()
+                        self.wfile.write(chunk)
+                        return
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.end_headers()
+                    return
         super().do_GET()
 
     def end_headers(self):
         cache = "public, max-age=31536000, immutable" if self.path.startswith("/chunks/") else "no-cache"
+        self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", cache)
         super().end_headers()
 

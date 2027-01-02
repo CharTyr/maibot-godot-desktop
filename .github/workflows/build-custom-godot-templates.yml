@@ -76,7 +76,8 @@ jobs:
         working-directory: godot-src
         run: |
           emcc --version
-          scons platform=web target=template_release threads=no lto=thin \
+          scons platform=web target=template_release threads=no lto=full \
+            stack_size=1024 accesskit=no graphite=no \
             profile="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
             build_profile="${GITHUB_WORKSPACE}/tools/godot_templates/web_build_profile.gdbuild" \
             -j"$(nproc)"

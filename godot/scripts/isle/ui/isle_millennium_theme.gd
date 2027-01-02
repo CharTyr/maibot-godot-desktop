@@ -507,7 +507,7 @@ static func _get_nineslice_fill_mask(p_rad: int) -> ImageTexture:
 	var insets: PackedInt32Array = _INSETS_1 if p_rad == 1 else (_INSETS_2 if p_rad == 2 else (_INSETS_3 if p_rad == 3 else _INSETS_4))
 	var k := insets.size()
 	var dim := k * 2 + 2
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1.0, 1.0, 1.0, 0.0))
 	for py in range(dim):
 		var dy := mini(py, dim - 1 - py)
@@ -527,7 +527,7 @@ static func _get_nineslice_ring_mask(p_rad: int, bw: int) -> ImageTexture:
 	var k := insets.size()
 	var m := k + bw
 	var dim := m * 2 + 2
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1.0, 1.0, 1.0, 0.0))
 	for row in range(m):
 		var out_ins := insets[row] if row < k else 0
@@ -753,7 +753,7 @@ static func make_pixel_input_style(focused: bool = false, bg_col: Color = COL_SC
 	if _input_style_cache.has(key):
 		return _input_style_cache[key] as StyleBoxTexture
 	var dim := 12
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	var insets := PackedInt32Array([2, 1])
 	for py in range(dim):
@@ -838,7 +838,7 @@ static func draw_text(ci: CanvasItem, _font: Font, pos: Vector2, text: String, a
 static func get_speck_texture() -> ImageTexture:
 	if _speck_tex != null:
 		return _speck_tex
-	var img := Image.create(10, 10, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(10, 10, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	img.set_pixel(1, 1, COL_SPECK)
 	img.set_pixel(6, 6, COL_SPECK)
@@ -851,7 +851,7 @@ static func get_speck_texture() -> ImageTexture:
 static func get_lcd_grid_texture() -> ImageTexture:
 	if _lcd_grid_tex != null:
 		return _lcd_grid_tex
-	var img := Image.create(6, 6, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(6, 6, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	for i in range(6):
 		img.set_pixel(i, 0, COL_SCREEN_GRID)
@@ -903,7 +903,7 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 		return null
 	var grid := rows as Array
 	var dim := 12 * scale_i
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	var safe_p := Color(maxf(p_col.r, 0.16), maxf(p_col.g, 0.12), maxf(p_col.b, 0.12), 1.0)
 	var safe_a := Color(maxf(a_col.r, 0.18), maxf(a_col.g, 0.14), maxf(a_col.b, 0.14), 1.0)

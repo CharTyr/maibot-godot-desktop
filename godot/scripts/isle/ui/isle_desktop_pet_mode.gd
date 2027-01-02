@@ -2648,7 +2648,7 @@ func _rebuild_passthrough_polygon() -> void:
 		else:
 			var alpha_img := img
 			if full_sz != img_sz:
-				alpha_img = Image.create(full_sz.x, full_sz.y, false, Image.FORMAT_RGBA8)
+				alpha_img = Image.create_empty(full_sz.x, full_sz.y, false, Image.FORMAT_RGBA8)
 				alpha_img.fill(Color(0, 0, 0, 0))
 				if img.get_format() != Image.FORMAT_RGBA8:
 					img.convert(Image.FORMAT_RGBA8)

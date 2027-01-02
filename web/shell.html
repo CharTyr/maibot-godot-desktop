@@ -1329,6 +1329,10 @@
 	function removeLoaderIfReady() {
 		if (!window._mvReady || window._mvBootError || !loaderEl.isConnected) return;
 		loaderEl.remove();
+		window._mvLoaderRemoved = true;
+		if (typeof window._mvOnLoaderRemoved === 'function') {
+			try { window._mvOnLoaderRemoved(); } catch (_e) {}
+		}
 	}
 
 	loaderEl.addEventListener('transitionend', function (ev) {
@@ -1401,6 +1405,7 @@
 
 	// Transparent streaming chunk reassembler for Cloudflare Pages (< 25 MiB per file).
 	const nativeFetch = window.fetch.bind(window);
+	window._mvNativeFetch = nativeFetch;
 	const pageBaseUrl = new URL('./', window.location.href);
 
 	// <mv-chunk-runtime:start>
@@ -1857,6 +1862,9 @@
 			const allDirectSingle = Object.keys(files).every(function (k) {
 				return files[k].encoding === 'identity' && files[k].parts.length === 1;
 			});
+			if (files['index.pck'] && files['index.pck'].encoding === 'identity' && files['index.pck'].parts.length === 1) {
+				window._mvPckRangeUrl = new URL(files['index.pck'].parts[0].path, pageBaseUrl).toString();
+			}
 			if (!allDirectSingle && parsed.totalCompressedBytes > 0) {
 				wireProgressActive = true;
 				wireTotalBytes = parsed.totalCompressedBytes;

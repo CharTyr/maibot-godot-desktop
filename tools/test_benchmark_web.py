@@ -247,6 +247,41 @@ class BenchmarkTests(unittest.TestCase):
         """
         subprocess.run(["node", "-e", script, str(bench.PROBE.resolve())], check=True, timeout=10)
 
+    def test_release_handler_serves_http_206_range_and_416(self):
+        from functools import partial
+        from http.server import ThreadingHTTPServer
+        from threading import Thread
+        import tempfile
+        import urllib.error
+        import urllib.request
+
+        payload = b"GDPC" + bytes(range(256))
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "index.pck.00.test.part"
+            p.write_bytes(payload)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(bench.ReleaseHandler, directory=td))
+            t = Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                url = f"http://127.0.0.1:{srv.server_address[1]}/{p.name}"
+                req = urllib.request.Request(url, headers={"Range": "bytes=0-3"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 206)
+                    self.assertEqual(resp.headers.get("Accept-Ranges"), "bytes")
+                    self.assertEqual(resp.headers.get("Content-Range"), f"bytes 0-3/{len(payload)}")
+                    self.assertEqual(resp.read(), b"GDPC")
+                req2 = urllib.request.Request(url, headers={"Range": "bytes=10-19"})
+                with urllib.request.urlopen(req2, timeout=5) as resp2:
+                    self.assertEqual(resp2.status, 206)
+                    self.assertEqual(resp2.read(), payload[10:20])
+                req_bad = urllib.request.Request(url, headers={"Range": f"bytes={len(payload) + 10}-"})
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_bad, timeout=5)
+                self.assertEqual(ctx.exception.code, 416)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

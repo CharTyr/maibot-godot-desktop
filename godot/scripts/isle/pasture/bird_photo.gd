@@ -105,7 +105,7 @@ class TiltedPrint:
 		# Pad for the largest ejection angle (7.5 degrees), in source pixels.
 		var pad=Vector2i((Vector2(image.get_height(),image.get_width())*.067).ceil())+Vector2i.ONE
 		var size=image.get_size()+2*pad
-		rotated=Image.create(size.x,size.y,false,image.get_format())
+		rotated=Image.create_empty(size.x,size.y,false,image.get_format())
 
 	func sample_at(point:Vector2) -> Vector2i:
 		var pixel=(inverse*point).floor()

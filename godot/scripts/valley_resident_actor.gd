@@ -723,7 +723,7 @@ static func _get_or_build_selection_ring_texture() -> ImageTexture:
 	# 24x12 静态 2px 阶梯像素空心椭圆选中环（严格零 #000000）
 	var w: int = 24
 	var h: int = 12
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1.0, 1.0, 1.0, 0.0))
 	var col_outline := Color("#422A2D")
 	var col_ring := Color("#EAC465")

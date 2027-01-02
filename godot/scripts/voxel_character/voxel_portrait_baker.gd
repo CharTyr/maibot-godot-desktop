@@ -29,7 +29,7 @@ static func render_recipe_pose(recipe: Dictionary, pose: int, blink: bool = fals
 static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, out_size := Vector2i(PORTRAIT_W, PORTRAIT_H), walk_swing: float = 0.0) -> Image:
 	var w := out_size.x
 	var h := out_size.y
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
 	if book == null:
 		return img
@@ -299,7 +299,7 @@ static func render_garment_icon(garment_id: String, slot: String, dye_idx: int =
 static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 	var w := 56
 	var h := 56
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
 	var zbuf := PackedFloat32Array()
 	zbuf.resize(w * h)
@@ -422,7 +422,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 	if not used.has_area():
 		return img
 	var side := maxi(24, maxi(used.size.x, used.size.y) + 2)
-	var out := Image.create(side, side, false, Image.FORMAT_RGBA8)
+	var out := Image.create_empty(side, side, false, Image.FORMAT_RGBA8)
 	out.fill(Color(0.0, 0.0, 0.0, 0.0))
 	out.blit_rect(img, used, Vector2i((side - used.size.x) / 2, (side - used.size.y) / 2))
 	return out
@@ -430,7 +430,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 
 static func render_three_angle_strip(recipe: Dictionary, char_id: String = "") -> Image:
 	# 672x240 three-angle preview strip (front / side / back) for IsleAgentLiving.preview
-	var strip := Image.create(672, 240, false, Image.FORMAT_RGBA8)
+	var strip := Image.create_empty(672, 240, false, Image.FORMAT_RGBA8)
 	strip.fill(Color("f4efe4"))
 	var book := Bridge.book_from_recipe(recipe, char_id)
 	var poses: Array[int] = [0, 2, 3]

@@ -163,7 +163,7 @@ static func _downsample_hd_mc_skin(raw: Image) -> Image:
 	var sz := raw.get_size()
 	if sz == Vector2i(128, 128) or sz == Vector2i(128, 64):
 		var target_h := 64 if sz.y == 128 else 32
-		var out := Image.create(64, target_h, false, Image.FORMAT_RGBA8)
+		var out := Image.create_empty(64, target_h, false, Image.FORMAT_RGBA8)
 		for y in range(target_h):
 			for x in range(64):
 				var acc_r := 0.0
@@ -274,7 +274,7 @@ static func _region_is_uniform_matte(img: Image, r: Rect2i, matte: Color) -> boo
 static func normalize_mc_skin(raw: Image) -> Dictionary:
 	var src := _downsample_hd_mc_skin(raw)
 	var was_legacy := (src.get_height() == 32)
-	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(64, 64, false, Image.FORMAT_RGBA8)
 	img.fill(Color.TRANSPARENT)
 	img.blit_rect(src, Rect2i(Vector2i.ZERO, src.get_size()), Vector2i.ZERO)
 
@@ -316,7 +316,7 @@ static func normalize_mc_skin(raw: Image) -> Dictionary:
 static func _composite_face_grid(img: Image, base_ox: int, base_oy: int, outer_ox: int, outer_oy: int, w: int, h: int, d: int, side: int, skip_outer_rows: Vector2i = Vector2i(-1, -1)) -> Image:
 	var br := _mc_face_rect(base_ox, base_oy, w, h, d, side)
 	var or_rect := _mc_face_rect(outer_ox, outer_oy, w, h, d, side)
-	var out := Image.create(br.size.x, br.size.y, false, Image.FORMAT_RGBA8)
+	var out := Image.create_empty(br.size.x, br.size.y, false, Image.FORMAT_RGBA8)
 	for y in range(br.size.y):
 		var ignore_outer := (skip_outer_rows.x >= 0 and y >= skip_outer_rows.x and y <= skip_outer_rows.y)
 		for x in range(br.size.x):
@@ -1274,7 +1274,7 @@ static func _detect_back_accessory(img: Image, skin_tone: Color, head_info: Dict
 		back_gid = "back_bow"
 
 	var fb := _dominant_color_from_samples(samples, Color("876652"))
-	var sub_im := Image.create(maxi(1, span_w), maxi(1, span_h), false, Image.FORMAT_RGBA8)
+	var sub_im := Image.create_empty(maxi(1, span_w), maxi(1, span_h), false, Image.FORMAT_RGBA8)
 	sub_im.fill(fb)
 	for pt in valid_pts:
 		sub_im.set_pixel(pt.x - min_x, pt.y - min_y, jb.get_pixel(pt.x, pt.y))
@@ -1373,7 +1373,7 @@ static func _build_outfit_canvas_32(img: Image, is_slim: bool, skin_tone: Color,
 		else:
 			garment_id = "top_long_tee"
 
-	var canvas := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	var canvas := Image.create_empty(32, 32, false, Image.FORMAT_RGBA8)
 	canvas.fill(body_fb)
 
 	# Center 16x32 (x=8..23): MC Torso+Jacket Front (8x12 -> 16x32, exact 2x width!)
@@ -1531,7 +1531,7 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 
 	var leg_end_y := (maxi(2, gap_start) if gap_start >= 2 else 4) if is_shorts else maxi(4, shoe_y)
 	var pants_fb := _dominant_garment_color(r_leg, 0, leg_end_y, skin_tone, hair_dye, false)
-	var bot_canvas := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	var bot_canvas := Image.create_empty(32, 32, false, Image.FORMAT_RGBA8)
 	bot_canvas.fill(pants_fb)
 
 	for y in range(11):
@@ -1579,7 +1579,7 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 						toe_skin += 1
 			shoes_gid = "shoes_sandals" if toe_skin >= 3 else "shoes_canvas"
 
-		var shoe_canvas := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+		var shoe_canvas := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
 		var shoe_fb := _dominant_garment_color(r_leg, shoe_y, 12, skin_tone, hair_dye, false)
 		var sock_y0 := gap_end if has_knee_socks else maxi(0, shoe_y - 1)
 		var sock_y1 := maxi(sock_y0 + 1, shoe_y)
@@ -1644,7 +1644,7 @@ static func _build_hat_design_pixels(img: Image, dim: int) -> PackedInt32Array:
 				if h_front.get_pixel(x, y).a < 0.5:
 					var side_c := h_right.get_pixel(x, y)
 					h_front.set_pixel(x, y, side_c if side_c.a >= 0.5 else fb)
-	var hat_canvas := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var hat_canvas := Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	var crown_lim := int(roundf(float(dim) * 0.25))
 	for y in range(dim):
 		for x in range(dim):
@@ -1687,7 +1687,7 @@ static func extract_slot_design_from_mc_skin(raw: Image, slot_id: String, prefer
 			var sh_d := _build_bottom_and_shoes_designs(img, skin_tone, head_info)
 			var px_s: PackedInt32Array = sh_d["shoes_pixels"] as PackedInt32Array
 			if px_s.is_empty():
-				var bare_im := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+				var bare_im := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
 				bare_im.fill(skin_tone)
 				px_s = _quantize_grid_to_design(bare_im, 16)
 			if dim == 32:

@@ -173,7 +173,7 @@ var _btn_more: MBtn = null
 var _btn_close: MBtn = null
 
 var _selector: _MillenniumPopupMenu = null
-var _file_dlg: FileDialog = null
+var _file_dlg: Node = null
 var _menu_cb: Callable = Callable()
 var _web_png_cb: Variant = null
 
@@ -2770,7 +2770,7 @@ func _open_custom_color(target: String) -> void:
 
 
 func _apply_custom_target_live(c: Color) -> void:
-	var safe := P.Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
+	var safe := P.Atlas.sanitize_non_black(Color.from_rgba8(c.r8, c.g8, c.b8))
 	match _cp_target:
 		"brush":
 			_set_brush(safe)
@@ -2818,7 +2818,7 @@ func _on_custom_color_confirmed(c: Color) -> void:
 	_cp_target = ""
 	_cp_start_snap = {}
 	_cp_dirty = false
-	var safe := P.Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
+	var safe := P.Atlas.sanitize_non_black(Color.from_rgba8(c.r8, c.g8, c.b8))
 	if target == "brush":
 		_set_brush(safe)
 		_recent.erase(_brush)
@@ -3108,7 +3108,7 @@ func _toggle_grid() -> void:
 
 
 func _set_brush(c: Color) -> void:
-	_brush = P.Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
+	_brush = P.Atlas.sanitize_non_black(Color.from_rgba8(c.r8, c.g8, c.b8))
 	if _tool in ["pick", "erase"]:
 		_tool = "brush"
 	_sync_all_ui()
@@ -3392,14 +3392,18 @@ func _open_import_file() -> void:
 		_open_web_png_picker()
 		return
 	if _file_dlg == null:
-		_file_dlg = FileDialog.new()
-		_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
-		_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-		_file_dlg.use_native_dialog = true
-		_file_dlg.filters = PackedStringArray(["*.png ; PNG / Minecraft Skin"])
-		_file_dlg.file_selected.connect(func(p: String) -> void: _on_files_dropped(PackedStringArray([p])))
+		if not ClassDB.class_exists(&"FileDialog"):
+			return
+		_file_dlg = ClassDB.instantiate(&"FileDialog") as Node
+		if _file_dlg == null:
+			return
+		_file_dlg.set(&"access", 2) # FileDialog.ACCESS_FILESYSTEM
+		_file_dlg.set(&"file_mode", 0) # FileDialog.FILE_MODE_OPEN_FILE
+		_file_dlg.set(&"use_native_dialog", true)
+		_file_dlg.set(&"filters", PackedStringArray(["*.png ; PNG / Minecraft Skin"]))
+		_file_dlg.connect(&"file_selected", func(p: String) -> void: _on_files_dropped(PackedStringArray([p])))
 		add_child(_file_dlg)
-	_file_dlg.popup_centered_ratio(0.65)
+	_file_dlg.call(&"popup_centered_ratio", 0.65)
 
 
 func _open_web_png_picker() -> void:

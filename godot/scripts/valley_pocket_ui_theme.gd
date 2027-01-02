@@ -2204,7 +2204,9 @@ static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> voi
 
 static func get_pixel_font() -> Font:
 	if _cached_font == null:
-		_cached_base_font = load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
+		const OTF_PATH := "res://assets/fonts/fusion-pixel-12px-zh_hans.otf"
+		const TTF_PATH := "res://assets/fonts/fusion-pixel-12px-zh_hans.ttf"
+		_cached_base_font = load(OTF_PATH if ResourceLoader.exists(OTF_PATH) else TTF_PATH) as FontFile
 		if _cached_base_font != null:
 			_cached_base_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 			_cached_base_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
@@ -2542,7 +2544,7 @@ static func make_shell_style(is_dark: bool = false, _radius: int = 12, pad_h: in
 	# 24x24 blocks of 2x2 px = 48x48 px crisp pixel-art 9-slice
 	var bw := 24
 	var bh := 25 # +1 bottom shadow block row
-	var img := Image.create(bw * 2, bh * 2, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(bw * 2, bh * 2, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 
 	var bg := COL_DARK_SHELL if is_dark else COL_LIGHT_SHELL
@@ -2603,7 +2605,7 @@ static func make_lcd_style(is_dark: bool = false, _radius: int = 10, pad_h: int 
 	# 18x18 blocks of 2x2 px = 36x36 px (divisible by 3px LCD micro-grid in 24x24 center!)
 	var bw := 18
 	var bh := 18
-	var img := Image.create(bw * 2, bh * 2, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(bw * 2, bh * 2, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 
 	var bg := COL_DARK_LCD if is_dark else COL_LIGHT_LCD
@@ -2656,7 +2658,7 @@ static func make_pixel_tile_style(bg_col: Color, border_col: Color, top_hi_col: 
 
 	var bw := 12
 	var bh := 12
-	var img := Image.create(bw * 2, bh * 2, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(bw * 2, bh * 2, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	for by in range(bh):
 		for bx in range(bw):
@@ -2750,7 +2752,7 @@ static func get_character_face_icon(reg: RefCounted, char_id: String) -> Texture
 	var bw := max_x - min_x + 1
 	var bh := max_y - min_y + 1
 	var side := maxi(bw, bh) + 2
-	var head := Image.create(side, side, false, Image.FORMAT_RGBA8)
+	var head := Image.create_empty(side, side, false, Image.FORMAT_RGBA8)
 	head.fill(Color(0, 0, 0, 0))
 	var dst_x := int(floor(float(side - bw) * 0.5))
 	var dst_y := int(floor(float(side - bh) * 0.5))
@@ -2784,7 +2786,7 @@ static func _render_atlas_icon(name: String, col: Color = COL_LIGHT_TEXT, px_siz
 	if not (rows_v is Array):
 		return null
 	var rows: Array = rows_v as Array
-	var img := Image.create(out_sz, out_sz, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(out_sz, out_sz, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	for ry in range(mini(12, rows.size())):
 		var line_s := String(rows[ry])

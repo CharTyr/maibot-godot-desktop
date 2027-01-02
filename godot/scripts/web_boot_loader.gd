@@ -99,7 +99,6 @@ const ORDER: Array[String] = [
 	"res://scripts/isle/activities/isle_trees.gd",
 	"res://scripts/isle/activities/isle_farming.gd",
 	"res://scripts/isle/agents/isle_yard_actions.gd",
-	"res://scripts/isle/ui/isle_yard_draft_bar.gd",
 	"res://scripts/isle/ui/isle_ui_root.gd",
 	"res://scripts/valley_weather_system.gd",
 	"res://scripts/main_valley_v3.gd",

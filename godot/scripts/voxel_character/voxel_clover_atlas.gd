@@ -4,8 +4,8 @@ extends RefCounted
 const ATLAS_SIZE: int = 64
 const MAGIC_X: int = 63
 const MAGIC_Y: int = 63
-const MAGIC_COLOR := Color8(77, 86, 55, 255)
-const WARM_INK_FLOOR := Color8(35, 25, 24, 255)
+const MAGIC_COLOR := Color(77.0 / 255.0, 86.0 / 255.0, 55.0 / 255.0, 1.0)
+const WARM_INK_FLOOR := Color(35.0 / 255.0, 25.0 / 255.0, 24.0 / 255.0, 1.0)
 
 const LAYOUT: Dictionary = {
 	"head_base":   {"ox": 0,  "oy": 0,  "w": 8, "h": 8, "d": 8},
@@ -38,7 +38,7 @@ static func sanitize_non_black(c: Color) -> Color:
 
 
 static func create_blank_atlas() -> Image:
-	var img: Image = Image.create(ATLAS_SIZE, ATLAS_SIZE, false, Image.FORMAT_RGBA8)
+	var img: Image = Image.create_empty(ATLAS_SIZE, ATLAS_SIZE, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	img.set_pixel(MAGIC_X, MAGIC_Y, MAGIC_COLOR)
 	return img

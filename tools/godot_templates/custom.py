@@ -2,23 +2,25 @@
 # MaiValley · Trimmed Godot 4.7.2 Export Template Build Configuration (SCons)
 # =============================================================================
 # Usage (from a Godot 4.7.2-stable source checkout):
-#   scons platform=web target=template_release threads=no lto=thin \
-#         profile=/abs/path/to/tools/godot_templates/custom.py
+#   scons platform=web target=template_release threads=no lto=full \
+#         stack_size=1024 accesskit=no graphite=no \
+#         profile=/abs/path/to/tools/godot_templates/custom.py \
+#         build_profile=/abs/path/to/tools/godot_templates/web_build_profile.gdbuild
 #   scons platform=macos target=template_release arch=arm64 lto=full \
 #         profile=/abs/path/to/tools/godot_templates/custom.py
 #   scons platform=windows target=template_release arch=x86_64 use_mingw=yes \
 #         profile=/abs/path/to/tools/godot_templates/custom.py
 #
 # Full-repo runtime symbol & resource audit (godot/):
-#   - GDScript files audited : 283 runtime (*.gd)
+#   - GDScript files audited : 308 runtime (*.gd)
 #   - Imported resources     : 225 PNG (.ctex/WebP), 100 GLB/GLTF (pre-imported .scn),
-#                              41 WAV, 35 Ogg Vorbis, 15 raw SMF .mid, 15 Zstd .fstep, 1 TTF
+#                              41 WAV, 35 Ogg Vorbis, 15 raw SMF .mid, 15 Zstd .fstep, 1 OTF
 #   - Runtime engine classes : Crypto/CryptoKey (RSA-2048 harbor identity),
-#                              WebSocketPeer, HTTPRequest, TLSOptions, RegEx,
+#                              WebSocketPeer, HTTPRequest, TLSOptions,
 #                              AudioStreamOggVorbis, FontFile/FontVariation,
 #                              ImageTexture, Geometry2D (clipper2),
 #                              StaticBody3D/Area3D/CollisionShape3D.
-#   - Zero runtime refs (0)  : OpenXR/WebXR,
+#   - Zero runtime refs (0)  : OpenXR/WebXR, RegEx (pure GDScript parsers),
 #                              Navigation2D/3D (custom IsleTileNav), CSG,
 #                              GridMap, 2D physics, Jolt, ENet/Multiplayer/
 #                              WebRTC/UPNP, Theora/MP3/InteractiveMusic/Camera,
@@ -28,9 +30,10 @@
 #                              decoders (HDR/DDS/KTX/TGA/BMP/EXR/JPG/SVG/Basis/
 #                              BC/ETC/CVTT/ASTC).
 #
-# Note: `lto` is intentionally NOT hardcoded here and is passed per-platform in
-# `.github/workflows/build-custom-godot-templates.yml` (e.g. `lto=thin` on Web,
-# `lto=full` on macOS, `lto=none` on MinGW-w64 cross-compile) to avoid toolchain pitfalls.
+# Note: `lto`, `stack_size`, `accesskit`, and `graphite` are passed per-platform in
+# `.github/workflows/build-custom-godot-templates.yml` (e.g. `lto=full stack_size=1024
+# accesskit=no graphite=no` on Web, `lto=full` on macOS, `lto=none` on MinGW-w64) to
+# keep desktop platforms unaffected and avoid toolchain pitfalls.
 # Note: `module_glslang_enabled` is intentionally NOT disabled here because desktop
 # Forward+ templates (macOS/Windows) require glslang; Web builds automatically skip
 # glslang via `vulkan=no`.
@@ -40,8 +43,8 @@
 # General Size & Release Optimizations
 # -----------------------------------------------------------------------------
 optimize = "size"
-# Keep deprecated APIs (e.g. `Image.create()`) used across runtime GDScript files.
-deprecated = "yes"
+# All shipped runtime GDScript files migrated off deprecated APIs (`Image.create_empty`, `Color.from_rgba8`).
+deprecated = "no"
 minizip = "no"
 brotli = "no"
 debug_symbols = "no"
@@ -64,10 +67,11 @@ module_text_server_adv_enabled = "yes"
 module_text_server_fb_enabled = "no"
 
 # Harbor RSA-2048 auth (`Crypto` / `CryptoKey`), HTTPS/WSS (`TLSOptions`),
-# multiplayer & resident relay (`WebSocketPeer`), and pattern matching (`RegEx`).
+# and multiplayer / resident relay (`WebSocketPeer`). All pattern matching in
+# `godot/scripts/` uses pure GDScript helpers (0 `RegEx` runtime refs).
 module_mbedtls_enabled = "yes"
 module_websocket_enabled = "yes"
-module_regex_enabled = "yes"
+module_regex_enabled = "no"
 
 # Ambient soundscapes (35 seamless `.ogg` loops) and Godot 4 `.ctex` lossless
 # texture decoding (`webp` is required to decode lossless compressed textures!).

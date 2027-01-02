@@ -261,13 +261,13 @@ static func render_handheld_tool_image(prop_id: String, paint_ramp: String = "")
 		return render_fish_image("fish_bluegill", {"color": "#5EA6B6", "accent": "#9ED4DC"}, "normal", {}, 32)
 	if ToolAtlasScript.has_tool(pid):
 		return ToolAtlasScript.render_tool_32(pid, paint_ramp)
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	return img
 
 
 static func render_wearable_image(item_id: String, idef: Dictionary, variant_override: String = "") -> Image:
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
 	var col_s := String(idef.get("color", "#E5816E"))
 	var main_c := _safe_col(Color.html(col_s) if Color.html_is_valid(col_s) else Color("#E5816E"))

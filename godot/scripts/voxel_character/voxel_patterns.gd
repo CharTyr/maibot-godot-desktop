@@ -272,7 +272,7 @@ static func rect(layer: String, part: String, side: int = 0) -> Rect2i:
 
 static func blank(layer: String) -> Image:
 	var sz: Vector2i = SIZES[layer]
-	var img := Image.create(sz.x, sz.y, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(sz.x, sz.y, false, Image.FORMAT_RGBA8)
 	img.fill(Color.TRANSPARENT)
 	return img
 

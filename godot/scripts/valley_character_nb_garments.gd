@@ -253,7 +253,7 @@ static func stamp_outfit_core(image: Image, outfit: int, r: Dictionary, pose: in
 	var cols := _resolve_outfit_colors(entry, r, c)
 	if pose == 6:
 		# 坐姿 (sit): 采样 front_core 真实裙面色彩铺展圆润 A 字坐裙，连接背翼/单侧尾并彻底消除断翼与灰方块！
-		var src_front := Image.create(48, 46, false, Image.FORMAT_RGBA8)
+		var src_front := Image.create_empty(48, 46, false, Image.FORMAT_RGBA8)
 		_stamp_hex(src_front, entry["front_core"], cols, false, 0, 0, 0, 47)
 		for cy in range(28, 36):
 			for cx in range(48):

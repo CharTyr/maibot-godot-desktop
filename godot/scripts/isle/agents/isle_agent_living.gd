@@ -272,7 +272,7 @@ static func preview(k: Node, args: Dictionary, cid: String = HERO) -> Dictionary
 	var cl: Variant = k.call("get_resident_closet", key) if k.has_method("get_resident_closet") else (k.closet if key == HERO else null)
 	var recipe: Dictionary = k.CabinUi._try_on(k, id, 0, key)
 	var maker := Closet.Maker.new()
-	var image := Image.create(168, 60, false, Image.FORMAT_RGBA8)
+	var image := Image.create_empty(168, 60, false, Image.FORMAT_RGBA8)
 	image.fill(Color("#fff1d8"))
 	for i in 3:
 		var sprite := maker.render(recipe, [0, 2, 3][i])

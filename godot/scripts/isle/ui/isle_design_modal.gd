@@ -201,7 +201,7 @@ var _ground_rect: Rect2 = Rect2()
 var _flag_rect: Rect2 = Rect2()
 var _import_mc_rect: Rect2 = Rect2()
 var _save_rect: Rect2 = Rect2()
-var _file_dlg: FileDialog = null
+var _file_dlg: Node = null
 var _web_png_cb: Variant = null
 
 
@@ -605,7 +605,7 @@ func _rebuild_canvas_tex_if_needed() -> void:
 	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
 	var need_new := (_canvas_img == null or _canvas_img.get_width() != dim or _canvas_img.get_height() != dim)
 	if need_new:
-		_canvas_img = Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+		_canvas_img = Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	for y in range(dim):
 		for x in range(dim):
 			var ii := y * dim + x
@@ -624,7 +624,7 @@ func _get_slot_thumb_tex(sl: Dictionary) -> ImageTexture:
 	var s_dim := 32 if String(sl.get("kind", "s16")) == "p32" else 16
 	var s_px := IsleDesignsScript.hex_to_px_arr(String(sl.get("px", "")), s_dim)
 	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
-	var img := Image.create(s_dim, s_dim, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(s_dim, s_dim, false, Image.FORMAT_RGBA8)
 	for y in range(s_dim):
 		for x in range(s_dim):
 			var ci := clampi(int(s_px[y * s_dim + x]), 0, 15)
@@ -1675,14 +1675,18 @@ func _open_mc_import_dialog() -> void:
 			""" % McSkinImporter.MAX_SKIN_FILE_BYTES, true)
 		return
 	if _file_dlg == null:
-		_file_dlg = FileDialog.new()
-		_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
-		_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-		_file_dlg.use_native_dialog = true
-		_file_dlg.filters = PackedStringArray(["*.png ; Minecraft Skin PNG"])
-		_file_dlg.file_selected.connect(func(p: String) -> void: _on_window_files_dropped(PackedStringArray([p])))
+		if not ClassDB.class_exists(&"FileDialog"):
+			return
+		_file_dlg = ClassDB.instantiate(&"FileDialog") as Node
+		if _file_dlg == null:
+			return
+		_file_dlg.set(&"access", 2) # FileDialog.ACCESS_FILESYSTEM
+		_file_dlg.set(&"file_mode", 0) # FileDialog.FILE_MODE_OPEN_FILE
+		_file_dlg.set(&"use_native_dialog", true)
+		_file_dlg.set(&"filters", PackedStringArray(["*.png ; Minecraft Skin PNG"]))
+		_file_dlg.connect(&"file_selected", func(p: String) -> void: _on_window_files_dropped(PackedStringArray([p])))
 		add_child(_file_dlg)
-	_file_dlg.popup_centered_ratio(0.65)
+	_file_dlg.call(&"popup_centered_ratio", 0.65)
 
 
 func _on_web_mc_png_uploaded(args: Array) -> void:

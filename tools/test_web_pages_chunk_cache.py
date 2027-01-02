@@ -1609,6 +1609,122 @@ run().catch((err) => {{
         # Multiple Range chunks were requested for the 200 KB member (> 64 KB chunk cap)
         self.assertGreaterEqual(len(seen_ranges), 6)
 
+    def test_10_paged_pckfs_directmap_eviction_transfer_and_refill(self) -> None:
+        """Verifies DirectMap PagedPCKFS keeps zero-miss reads at boot, detaches via transfer(0) when quiet, and refills via HTTP 206 Range."""
+        loader = """
+function load(response, file, fileSize, tracker, raw = false) {
+    tracker[file] = {loaded: 0, done: false};
+    const tr = getTrackedResponse(response, tracker[file]);
+    return raw ? tr : tr.arrayBuffer();
+}
+const GodotFS = {copy_to_fs:function(path,buffer){FS.writeFile(path,new Uint8Array(buffer))}};
+function mount(pathOrBuffer, destPath, buf) {
+    const file = typeof pathOrBuffer === 'string'
+        ? {path: destPath || pathOrBuffer, buffer: buf}
+        : {path: destPath, buffer: pathOrBuffer};
+    const me = {rtenv: {copyToFS: GodotFS.copy_to_fs}};
+    me.rtenv['copyToFS'](file.path, file.buffer);
+}
+"""
+        patched = bwp._patch_boot_buffers(loader)
+        script = patched + """
+const assert = require('node:assert/strict');
+function getTrackedResponse(r) { return r; }
+// Deterministic 200 KiB fake PCK starting with GDPC magic
+const pckLen = 200 * 1024;
+const pckRef = new Uint8Array(pckLen);
+pckRef[0] = 0x47; pckRef[1] = 0x44; pckRef[2] = 0x50; pckRef[3] = 0x43;
+for (let i = 4; i < pckLen; i++) pckRef[i] = (i * 31 + 17) & 0xff;
+
+let fakeNow = 1000;
+global.performance = { now: () => fakeNow };
+let rangeReqCount = 0;
+let intervalCb = null;
+global.setTimeout = (fn) => { fn(); return 1; };
+global.setInterval = (fn) => { intervalCb = fn; return 2; };
+global.XMLHttpRequest = class {
+    open(method, url, asyncFlag) { this.url = url; this.asyncFlag = asyncFlag; this.headers = {}; }
+    setRequestHeader(k, v) { this.headers[k.toLowerCase()] = v; }
+    overrideMimeType() {}
+    send() {
+        rangeReqCount++;
+        const m = /^bytes=(\\d+)-(\\d+)$/.exec(this.headers['range'] || '');
+        const s = Number(m[1]), e = Number(m[2]);
+        this.status = 206;
+        let out = '';
+        for (let i = s; i <= e; i++) out += String.fromCharCode(pckRef[i]);
+        this.responseText = out;
+    }
+};
+global.window = {
+    _mvPckRangeUrl: '/chunks/index.pck.00.test.part',
+    _mvLoaderRemoved: true,
+    _mvNativeFetch: async (url, opts) => {
+        const hdr = (opts && opts.headers && opts.headers.Range) || '';
+        assert.equal(hdr, 'bytes=0-3');
+        return {
+            status: 206,
+            headers: { get: (k) => k.toLowerCase() === 'content-range' ? ('bytes 0-3/' + pckLen) : '' },
+            arrayBuffer: async () => pckRef.slice(0, 4).buffer,
+        };
+    },
+};
+const nodes = {};
+const FS = {
+    ErrnoError: class extends Error { constructor(c) { super('E' + c); this.errno = c; } },
+    writeFile(path, bytes) { nodes[path] = { usedBytes: bytes.byteLength, contents: bytes, stream_ops: {} }; },
+    lookupPath(path) { return { node: nodes[path] }; },
+};
+
+(async () => {
+    const bootAb = pckRef.slice().buffer;
+    mount('index.pck', 'index.pck', bootAb);
+    // Let async 4-byte Range probe resolve
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const st0 = window._mvPagedPckStats();
+    assert.equal(st0.rangeReady, true);
+    assert.equal(st0.bootAlive, true);
+    assert.equal(st0.missCount, 0);
+
+    // Boot-phase read comes directly from DirectMap with 0 XHR misses
+    const out1 = new Uint8Array(64);
+    const n1 = nodes['index.pck'].stream_ops.read(null, out1, 0, 64, 130000);
+    assert.equal(n1, 64);
+    assert.deepEqual([...out1], [...pckRef.subarray(130000, 130064)]);
+    assert.equal(rangeReqCount, 0);
+
+    // Advance quiet window past 2500ms -> bootBytes evicted AND detached via transfer(0)
+    fakeNow += 2600;
+    intervalCb();
+    const st1 = window._mvPagedPckStats();
+    assert.equal(st1.bootAlive, false);
+    if (typeof ArrayBuffer.prototype.transfer === 'function') {
+        assert.equal(bootAb.byteLength, 0);
+    }
+
+    // Header page (page 0) stays pinned in RAM -> 0 XHR miss
+    const hdrOut = new Uint8Array(16);
+    nodes['index.pck'].stream_ops.read(null, hdrOut, 0, 16, 0);
+    assert.deepEqual([...hdrOut], [...pckRef.subarray(0, 16)]);
+    assert.equal(rangeReqCount, 0);
+
+    // Non-header read after eviction refills via HTTP 206 Range and returns identical bytes
+    const out2 = new Uint8Array(128);
+    const n2 = nodes['index.pck'].stream_ops.read(null, out2, 0, 128, 130000);
+    assert.equal(n2, 128);
+    assert.deepEqual([...out2], [...pckRef.subarray(130000, 130128)]);
+    assert.equal(rangeReqCount, 1);
+    assert.equal(window._mvPagedPckStats().missCount, 1);
+
+    // Idle > 4000ms clears LRU pages too
+    fakeNow += 4200;
+    intervalCb();
+    assert.equal(window._mvPagedPckStats().lruPages, 0);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

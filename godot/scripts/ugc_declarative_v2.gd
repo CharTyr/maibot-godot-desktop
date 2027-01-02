@@ -2355,7 +2355,7 @@ static func rasterize_32x32_preview(
 	var px_per_m: float = float(tile_px) / cell_span_m
 
 	var pal_img: Image = _get_cached_palette_img(catalog)
-	var raw_img: Image = Image.create(tile_px, tile_px, false, Image.FORMAT_RGBA8)
+	var raw_img: Image = Image.create_empty(tile_px, tile_px, false, Image.FORMAT_RGBA8)
 	raw_img.fill(Color(0, 0, 0, 0))
 	var zbuf: PackedFloat32Array = PackedFloat32Array()
 	zbuf.resize(tile_px * tile_px)
@@ -2497,7 +2497,7 @@ const _PREVIEW_OUTLINE_INK: Color = Color("#422A2D")
 
 static func _finalize_32x32_icon(raw_tile: Image) -> Image:
 	const TILE_PX: int = 32
-	var out: Image = Image.create(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8)
+	var out: Image = Image.create_empty(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8)
 	var solid: PackedByteArray = PackedByteArray()
 	solid.resize(TILE_PX * TILE_PX)
 

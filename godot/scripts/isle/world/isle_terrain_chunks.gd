@@ -37,6 +37,7 @@ var current_tide_level: float = 0.0
 var current_moon_glow_mix: float = 0.0
 
 var _chunks: Dictionary = {} # Vector2i(ax, az) -> Dictionary {root, grass_mi, cliff_mi, water_mi, land_body, water_body, cliff_body}
+var _shared_box_shapes: Dictionary = {} # Vector3i(mm) -> BoxShape3D (immutable exact-size cache)
 var _horizon_skirt_root: Node3D = null
 var _horizon_water_mi: MeshInstance3D = null
 var _horizon_ground_mi: MeshInstance3D = null
@@ -2426,6 +2427,17 @@ func _publish_build(build: AcreBuild) -> void:
 	_pregen_complete_valid = false
 
 
+func _get_shared_box_shape(sz: Vector3) -> BoxShape3D:
+	var key := Vector3i(roundi(sz.x * 1000.0), roundi(sz.y * 1000.0), roundi(sz.z * 1000.0))
+	var cached: BoxShape3D = _shared_box_shapes.get(key, null) as BoxShape3D
+	if cached != null:
+		return cached
+	var bx := BoxShape3D.new()
+	bx.size = sz
+	_shared_box_shapes[key] = bx
+	return bx
+
+
 func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, x0_i: int, x1_i: int, cz: int) -> void:
 	var cs := IsleTileMapScript.TILE_SIZE_M
 	var zc := IsleTileMapScript.ORIGIN_Z + (float(cz) + 0.5) * cs
@@ -2438,11 +2450,9 @@ func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, 
 		if not ramp.is_empty():
 			# Individual sloped box for ramp: orient exact hypotenuse along the ramp's travel axis (no E/W axis swap!)
 			var sh := CollisionShape3D.new()
-			var bx := BoxShape3D.new()
 			var r_dir := String(ramp.get("dir", "north"))
 			var is_ew := (r_dir == "east" or r_dir == "west")
-			bx.size = Vector3(ramp_hyp, 0.30, cs) if is_ew else Vector3(cs, 0.30, ramp_hyp)
-			sh.shape = bx
+			sh.shape = _get_shared_box_shape(Vector3(ramp_hyp, 0.30, cs) if is_ew else Vector3(cs, 0.30, ramp_hyp))
 			var xc := IsleTileMapScript.ORIGIN_X + (float(cx) + 0.5) * cs
 			var mid_y := IsleTileMapScript.tier_y(lv) + IsleTileMapScript.LAYER_HEIGHT_M * 0.5 - 0.14
 			sh.position = Vector3(xc, mid_y, zc)
@@ -2470,9 +2480,7 @@ func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, 
 		var top_y := (IsleTileMapScript.tier_y(lv) - WATER_DROP) if is_w else IsleTileMapScript.tier_y(lv)
 		var thickness := 0.32
 		var sh2 := CollisionShape3D.new()
-		var bx2 := BoxShape3D.new()
-		bx2.size = Vector3(run_w, thickness, cs)
-		sh2.shape = bx2
+		sh2.shape = _get_shared_box_shape(Vector3(run_w, thickness, cs))
 		sh2.position = Vector3(run_xc, top_y - thickness * 0.5, zc)
 		if is_w:
 			wb.add_child(sh2)
@@ -2481,9 +2489,7 @@ func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, 
 			if lv >= 2:
 				var cliff_h := float(lv - 1) * IsleTileMapScript.LAYER_HEIGHT_M
 				var csh := CollisionShape3D.new()
-				var cbx := BoxShape3D.new()
-				cbx.size = Vector3(run_w, cliff_h, cs)
-				csh.shape = cbx
+				csh.shape = _get_shared_box_shape(Vector3(run_w, cliff_h, cs))
 				csh.position = Vector3(run_xc, top_y - cliff_h * 0.5 - 0.04, zc)
 				cb.add_child(csh)
 		cx = run_end

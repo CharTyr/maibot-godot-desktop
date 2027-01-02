@@ -1031,7 +1031,8 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 		old_k.queue_free()
 	_reset_host_state_for_isle_boot()
 	if _kernel_script == null:
-		var pins: Array = (load("res://scripts/isle/core/isle_boot_warmup.gd")).prewarm_leaf_first()
+		var warmup_sc = load("res://scripts/isle/core/isle_boot_warmup.gd")
+		var pins: Array = warmup_sc.prewarm_web_order() if OS.has_feature("web") else warmup_sc.prewarm_leaf_first()
 		_kernel_script = load("res://scripts/isle/core/isle_kernel.gd") as Script
 		pins.clear()
 	if _kernel_script == null or not _kernel_script.can_instantiate():

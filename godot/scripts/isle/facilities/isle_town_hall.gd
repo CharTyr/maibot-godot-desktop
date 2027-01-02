@@ -108,7 +108,7 @@ static func build_preset_flag(preset_idx: int) -> PackedInt32Array:
 
 
 func build_flag_image() -> Image:
-	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
 	for y in range(16):
 		for x in range(16):
 			var idx := clampi(flag_pixels[y * 16 + x] if y * 16 + x < flag_pixels.size() else 0, 0, FLAG_PALETTE_HEX.size() - 1)

@@ -2052,7 +2052,7 @@ static func _parse_hex_col(hex_s: String, fallback: Color) -> Color:
 static func build_song_cover_image(song_def: Dictionary) -> Image:
 	## Procedural 16x16 pastel geometric vinyl sleeve artwork (shared by 3D vinyl models & IsleConcertModal!).
 	## Strictly zero #000000 pixels!
-	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
 	var cov: Dictionary = song_def.get("cover", {}) as Dictionary
 	var bg := _parse_hex_col(String(cov.get("bg", "#EAF3F8")), Color("#EAF3F8"))
 	var ca := _parse_hex_col(String(cov.get("a", "#68AEA8")), Color("#68AEA8"))

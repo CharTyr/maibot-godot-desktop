@@ -857,7 +857,7 @@ static func _resolve_key(prop_id: String) -> String:
 
 static func render_tool_32(prop_id: String, paint_ramp: String = "") -> Image:
 	var key := _resolve_key(prop_id)
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	var rows_v: Variant = TOOLS_28.get(key, null)
 	if not (rows_v is Array):
@@ -893,7 +893,7 @@ static func render_tool_32(prop_id: String, paint_ramp: String = "") -> Image:
 	var bh := max_y - min_y + 1
 	var ox := int(floorf(float(SPRITE_PX - bw) * 0.5)) - min_x
 	var oy := int(floorf(float(SPRITE_PX - bh) * 0.5)) - min_y
-	var filled := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+	var filled := Image.create_empty(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	filled.fill(Color(0.2, 0.2, 0.2, 0.0))
 	for y in range(grid.size()):
 		var rs := String(grid[y])

@@ -898,7 +898,7 @@ static func crop_bottom_anchored(src: Image, pad_x: int = 1, pad_top: int = 1, p
 		out_w += 1
 	if out_h % 2 == 1:
 		out_h += 1
-	var out := Image.create(out_w, out_h, false, Image.FORMAT_RGBA8)
+	var out := Image.create_empty(out_w, out_h, false, Image.FORMAT_RGBA8)
 	out.fill(Color(0.0, 0.0, 0.0, 0.0))
 	var dst_x := (out_w - cw) / 2
 	var dst_y := out_h - ch - pad_bot
@@ -925,7 +925,7 @@ static func crop_pair_bottom_anchored(img0: Image, img1: Image, pad_x: int = 1, 
 	var dst_y := out_h - ch - pad_bot
 	var res: Array[Image] = []
 	for src in [img0, img1]:
-		var o := Image.create(out_w, out_h, false, Image.FORMAT_RGBA8)
+		var o := Image.create_empty(out_w, out_h, false, Image.FORMAT_RGBA8)
 		o.fill(Color(0.0, 0.0, 0.0, 0.0))
 		o.blit_rect(src as Image, used, Vector2i(dst_x, dst_y))
 		res.append(o)

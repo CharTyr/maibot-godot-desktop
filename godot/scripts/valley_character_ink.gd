@@ -38,7 +38,7 @@ class Layer:
 
 
 static func canvas() -> Image:
-	return Image.create(SIZE.x, SIZE.y, false, Image.FORMAT_RGBA8)
+	return Image.create_empty(SIZE.x, SIZE.y, false, Image.FORMAT_RGBA8)
 
 
 static func stamp(image: Image, pattern: Array, colors: Array, x0: int, y0: int, step: int = 1) -> void:

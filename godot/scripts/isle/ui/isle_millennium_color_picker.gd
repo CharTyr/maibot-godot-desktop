@@ -80,9 +80,9 @@ func _init() -> void:
 
 
 func _build_textures() -> void:
-	_sv_img = Image.create(SV_RES, SV_RES, false, Image.FORMAT_RGBA8)
+	_sv_img = Image.create_empty(SV_RES, SV_RES, false, Image.FORMAT_RGBA8)
 	_sv_tex = ImageTexture.create_from_image(_sv_img)
-	var him := Image.create(4, HUE_RES, false, Image.FORMAT_RGBA8)
+	var him := Image.create_empty(4, HUE_RES, false, Image.FORMAT_RGBA8)
 	for y in range(HUE_RES):
 		var hv := float(y) / float(maxi(1, HUE_RES - 1))
 		var col := Atlas.sanitize_non_black(Color.from_hsv(hv, 0.90, 0.96))
@@ -128,7 +128,7 @@ func _build_hex_input() -> void:
 func open_picker(p_slot_kind: String, p_title: String, p_color: Color, p_anchor_node: Control = null) -> void:
 	slot_kind = p_slot_kind
 	title_text = p_title
-	initial_color = Atlas.sanitize_non_black(Color8(p_color.r8, p_color.g8, p_color.b8))
+	initial_color = Atlas.sanitize_non_black(Color.from_rgba8(p_color.r8, p_color.g8, p_color.b8))
 	current_color = initial_color
 	_anchor_node = p_anchor_node
 	_h = initial_color.h
@@ -229,7 +229,7 @@ func _apply_hsv(h: float, s: float, v: float) -> void:
 	_v = clampf(v, 0.0, 1.0)
 	_rebuild_sv_texture()
 	var col := Atlas.sanitize_non_black(Color.from_hsv(_h, _s, _v))
-	col = Color8(col.r8, col.g8, col.b8)
+	col = Color.from_rgba8(col.r8, col.g8, col.b8)
 	if col.to_rgba32() != current_color.to_rgba32():
 		current_color = col
 		_sync_hex_input()
@@ -238,7 +238,7 @@ func _apply_hsv(h: float, s: float, v: float) -> void:
 
 
 func _apply_direct_color(col: Color) -> void:
-	var safe := Atlas.sanitize_non_black(Color8(col.r8, col.g8, col.b8))
+	var safe := Atlas.sanitize_non_black(Color.from_rgba8(col.r8, col.g8, col.b8))
 	current_color = safe
 	if safe.s > 0.01:
 		_h = safe.h
@@ -264,7 +264,7 @@ func _on_hex_text_changed(new_text: String) -> void:
 	var clean := new_text.strip_edges().trim_prefix("#")
 	if clean.length() == 6 and clean.is_valid_hex_number(false):
 		var c := Atlas.sanitize_non_black(Color(clean))
-		current_color = Color8(c.r8, c.g8, c.b8)
+		current_color = Color.from_rgba8(c.r8, c.g8, c.b8)
 		if current_color.s > 0.01:
 			_h = current_color.h
 		_s = current_color.s

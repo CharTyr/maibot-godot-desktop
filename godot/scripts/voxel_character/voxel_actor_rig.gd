@@ -2276,7 +2276,7 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: Str
 
 
 static func _compose_atlas_images(images: Dictionary, skin_open_img: Image, skin_closed_img: Image) -> Array:
-	var atlas_open := Image.create(ATLAS_SIZE.x, ATLAS_SIZE.y, false, Image.FORMAT_RGBA8)
+	var atlas_open := Image.create_empty(ATLAS_SIZE.x, ATLAS_SIZE.y, false, Image.FORMAT_RGBA8)
 	atlas_open.fill(Color(0.0, 0.0, 0.0, 0.0))
 	for layer_k: String in ATLAS_OFFSETS:
 		var dst_off: Vector2i = ATLAS_OFFSETS[layer_k]

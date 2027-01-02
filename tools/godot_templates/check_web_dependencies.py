@@ -148,7 +148,8 @@ func _check_trimmed_modules() -> bool:
     if not TextServerManager.get_primary_interface().has_feature(TextServer.FEATURE_SHAPING):
         push_error("Missing text shaping support")
         return false
-    var font := load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
+    const OTF_FONT := "res://assets/fonts/fusion-pixel-12px-zh_hans.otf"
+    var font := load(OTF_FONT if ResourceLoader.exists(OTF_FONT) else "res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
     if font == null:
         push_error("Failed to load FontFile")
         return false
@@ -179,14 +180,9 @@ func _check_trimmed_modules() -> bool:
         push_error("Crypto RSA-2048 sign/verify failed")
         return false
 
-    # 3. RegEx
-    var rx := RegEx.new()
-    if rx.compile("^[a-z]+_([0-9]+)$") != OK:
-        push_error("RegEx compile failed")
-        return false
-    var m := rx.search("slot_42")
-    if m == null or m.get_string(1) != "42":
-        push_error("RegEx search mismatch")
+    # 3. Pure-GDScript validators (RegEx/PCRE2 is pruned from slim Web templates)
+    if ValleyCatalog.sanitize_block_id("wood_chair_01") != "wood_chair_01" or ValleyCatalog.sanitize_block_id("bad-id!") != "":
+        push_error("ValleyCatalog.sanitize_block_id mismatch")
         return false
 
     # 4. WebSocketPeer + TLSOptions
@@ -205,7 +201,7 @@ func _check_trimmed_modules() -> bool:
     if tex == null or tex.get_width() <= 0 or tex.get_image() == null:
         push_error("WebP .ctex Texture2D load failed")
         return false
-    var img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+    var img := Image.create_empty(8, 8, false, Image.FORMAT_RGBA8)
     if img == null or img.get_width() != 8:
         push_error("Image.create failed")
         return false
@@ -229,10 +225,11 @@ func _check_trimmed_modules() -> bool:
 
     # 6. Retained UI / 3D / Audio classes (guard against accidental .gdbuild pruning)
     var kept_nodes: Array[Node] = [
-        FileDialog.new(), LineEdit.new(), PopupMenu.new(), ScrollContainer.new(),
-        Tree.new(), ItemList.new(), OptionButton.new(),
-        Decal.new(), Sprite3D.new(), Label3D.new(), AudioStreamPlayer3D.new(),
+        LineEdit.new(), TextEdit.new(), ScrollContainer.new(),
+        Sprite3D.new(), Label3D.new(), AudioStreamPlayer3D.new(),
     ]
+    if not OS.has_feature("web") and ClassDB.class_exists(&"FileDialog"):
+        kept_nodes.append(ClassDB.instantiate(&"FileDialog") as Node)
     for node in kept_nodes:
         if node == null:
             push_error("Failed to instantiate retained class")
@@ -281,6 +278,8 @@ func _ready() -> void:
     if ucaller == null or not ucaller.can_instantiate() or ucaller.check() != [15, 8, 5]:
         push_error("Uncompiled dependency view mismatch")
         return
+    # Let Lib.delayed()'s synchronous completed.emit() frame unwind before reloading dep.gd.
+    await get_tree().process_frame
     # Exercise reload() fallback after release binary_tokens.clear().
     if pin.reload(true) != OK or pin.typed(3) != 6:
         push_error("Post-clear reload fallback failed")

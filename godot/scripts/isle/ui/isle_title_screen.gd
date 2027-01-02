@@ -1177,9 +1177,6 @@ func _build_terminal_lines() -> Array[String]:
 	]
 
 
-static var _semver_rx: RegEx = null
-
-
 static func _resolve_release_version_label(raw_override: String = "__PROJECT__") -> String:
 	var raw := raw_override
 	if raw == "__PROJECT__":
@@ -1187,12 +1184,18 @@ static func _resolve_release_version_label(raw_override: String = "__PROJECT__")
 	raw = raw.strip_edges()
 	if raw.is_empty():
 		return ""
-	if _semver_rx == null:
-		_semver_rx = RegEx.new()
-		_semver_rx.compile("^v?\\d+\\.\\d+(?:\\.\\d+)?$")
-	if _semver_rx.search(raw) == null:
+	var body := raw.substr(1) if raw.begins_with("v") else raw
+	var parts := body.split(".")
+	if parts.size() != 2 and parts.size() != 3:
 		return ""
-	return "v" + raw.trim_prefix("v")
+	for seg in parts:
+		if seg.is_empty():
+			return ""
+		for i in range(seg.length()):
+			var ch := seg.unicode_at(i)
+			if ch < 48 or ch > 57:
+				return ""
+	return "v" + body
 
 
 func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:

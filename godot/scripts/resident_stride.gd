@@ -307,7 +307,7 @@ func frame_from_strip(strip_source: Texture2D, base_standing: Texture2D, frame_c
 	var fw: int = strip_img.get_width() / frame_count
 	if fw < 16:
 		return base_standing
-	var sub := Image.create(fw, 46, false, Image.FORMAT_RGBA8)
+	var sub := Image.create_empty(fw, 46, false, Image.FORMAT_RGBA8)
 	sub.blit_rect(strip_img, Rect2i(idx * fw, 0, fw, 46), Vector2i.ZERO)
 	var tex := ImageTexture.create_from_image(sub)
 	_strip_frames[key] = tex
@@ -412,7 +412,7 @@ static func _blit_split_head_torso(src: Image, out: Image, press: int, head_pres
 
 
 static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
-	var out := Image.create(src.get_width(), 46, false, Image.FORMAT_RGBA8)
+	var out := Image.create_empty(src.get_width(), 46, false, Image.FORMAT_RGBA8)
 	var press: int = PRESS[pose % 6]
 	var h_press: int = HEAD_PRESS[pose % 6]
 	_blit_split_head_torso(src, out, press, h_press)
@@ -455,7 +455,7 @@ static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 static func _compose_diag(src: Image, rig: Vector3i, pose: int, diag_sign: int) -> Image:
 	## 3/4 斜向步态回退切片：赋予 ±2px 斜向跨步位移（消除原先 side=0 原地踏步的僵硬感）。
 	var w: int = src.get_width()
-	var out := Image.create(w, 46, false, Image.FORMAT_RGBA8)
+	var out := Image.create_empty(w, 46, false, Image.FORMAT_RGBA8)
 	var press: int = PRESS[pose % 6]
 	var h_press: int = HEAD_PRESS[pose % 6]
 	_blit_split_head_torso(src, out, press, h_press)
@@ -496,7 +496,7 @@ static func _compose_diag(src: Image, rig: Vector3i, pose: int, diag_sign: int) 
 
 static func _compose_profile(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 	var w: int = src.get_width()
-	var out := Image.create(w, 46, false, Image.FORMAT_RGBA8)
+	var out := Image.create_empty(w, 46, false, Image.FORMAT_RGBA8)
 	var press: int = PRESS[pose % 6]
 	var h_press: int = HEAD_PRESS[pose % 6]
 	_blit_split_head_torso(src, out, press, h_press)

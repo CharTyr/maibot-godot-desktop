@@ -312,7 +312,7 @@ func apply_preset(idx: int) -> void:
 
 
 func recolor(skin: bool, c: Color) -> void:
-	c = Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
+	c = Atlas.sanitize_non_black(Color.from_rgba8(c.r8, c.g8, c.b8))
 	if c == (tone if skin else dye):
 		return
 	begin()
@@ -630,15 +630,15 @@ func export_layer(layer: String, draft := false) -> Image:
 	im.set_pixelv(p, Color(MARK))
 	var data := Color(0.0, 0.0, 0.0, 0.0)
 	if layer == "hair":
-		data = Color8(int(settings["bangs"]), int(settings["rear"]), int(settings["locks"]), int(settings["sides"]) + 1)
+		data = Color.from_rgba8(int(settings["bangs"]), int(settings["rear"]), int(settings["locks"]), int(settings["sides"]) + 1)
 		im.set_pixelv(p + Vector2i(2, 0), dye)
 	elif layer == "skin":
-		data = Color8(int(settings["ratio"]), 0, 0, 255)
+		data = Color.from_rgba8(int(settings["ratio"]), 0, 0, 255)
 		im.set_pixelv(p + Vector2i(2, 0), tone)
 	elif layer != "face":
-		data = Color8(int(settings[layer]), 0, 0, 255)
+		data = Color.from_rgba8(int(settings[layer]), 0, 0, 255)
 	im.set_pixelv(p + Vector2i.RIGHT, data)
-	im.set_pixelv(p + Vector2i(3, 0), Color8(VERSION, LAYERS.find(layer), 128 if strokes else 127))
+	im.set_pixelv(p + Vector2i(3, 0), Color.from_rgba8(VERSION, LAYERS.find(layer), 128 if strokes else 127))
 	return im
 
 
@@ -670,7 +670,7 @@ func masked(k: String, im: Image, compare: Image = null) -> Image:
 				continue
 			if compare != null and c.to_rgba32() == compare.get_pixel(x, y).to_rgba32():
 				continue
-			result.set_pixel(x, y, Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8)))
+			result.set_pixel(x, y, Atlas.sanitize_non_black(Color.from_rgba8(c.r8, c.g8, c.b8)))
 	return result
 
 

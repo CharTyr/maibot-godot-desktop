@@ -913,7 +913,7 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_
 static func _build_headless_harbor_fallback_image(w: int = 440, h: int = 276) -> Image:
 	## Deterministic warm-night pixel buffer (RGB >= (22, 18, 28), pure_black_px == 0) used strictly when
 	## automated headless tests set `allow_headless_capture_for_test = true` without a GPU framebuffer.
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color("#1C1A28"))
 	# Warm glowing horizon band & festive gold firework motes (strictly > pure black)
 	img.fill_rect(Rect2i(0, int(h * 0.56), w, h - int(h * 0.56)), Color("#2D2630"))

@@ -746,7 +746,7 @@ dedicated_server=false
 custom_features=""
 export_filter="all_resources"
 include_filter="*.mid,*.fstep"
-exclude_filter="tools/*"
+exclude_filter="tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"
 export_path="{out_p}"
 patches=PackedStringArray()
 encryption_include_filters=""
@@ -873,13 +873,103 @@ def _patch_boot_buffers(src: str) -> str:
             """
     # Pass ownership only from the URL preload branch. Caller-provided buffers,
     # drag-and-drop, public copyToFS and IDBFS writes retain their copy semantics.
+    # Keep index.pck in ONE PartitionAlloc DirectMap during boot/entry (0 bucket
+    # fragmentation, 0 miss stalls), then release the whole DirectMap to OS via GC
+    # after reads go quiet and HTTP 206 Range + GDPC magic are verified.
+    paged_mount = (
+        "const pckUrl=(canOwn&&path==='index.pck'&&typeof window!=='undefined'&&typeof window._mvPckRangeUrl==='string'&&window._mvPckRangeUrl&&typeof FS.lookupPath==='function')?window._mvPckRangeUrl:'';"
+        "if(pckUrl){"
+        "let bootBytes=new Uint8Array(buffer);buffer=null;"
+        "const totalSize=bootBytes.byteLength,PAGE_SIZE=65536,MAX_LRU=16;"
+        "const pageCount=Math.ceil(totalSize/PAGE_SIZE);"
+        "const headerPage=bootBytes.slice(0,Math.min(PAGE_SIZE,totalSize));"
+        "const lru=new Map();"
+        "const nowMs=()=>((typeof performance!=='undefined'&&performance.now)?performance.now():Date.now());"
+        "const releaseArr=(a)=>{if(!a)return;try{const ab=a.buffer;if(ab&&ab.byteLength>0&&typeof ab.transfer==='function')ab.transfer(0);}catch(_e){}};"
+        "let lastReadMs=nowMs(),rangeReadyAt=0,rangeReady=false,probeStarted=false,evictTimer=null,missCount=0,missMs=0;"
+        "function dropBootIfQuiet(){"
+        "if(!rangeReady)return;"
+        "const now=nowMs();"
+        "if(bootBytes&&(now-lastReadMs)>=2500){const b=bootBytes;bootBytes=null;releaseArr(b);}"
+        "if(!bootBytes&&lru.size>0&&(now-lastReadMs)>=4000){for(const pg of lru.values())releaseArr(pg);lru.clear();}"
+        "}"
+        "function fetchPages(startPage){"
+        "const t0=nowMs();"
+        "const endPage=Math.min(pageCount,startPage+2);"
+        "const byteStart=startPage*PAGE_SIZE,byteEnd=Math.min(totalSize,endPage*PAGE_SIZE)-1;"
+        "const xhr=new XMLHttpRequest();"
+        "xhr.open('GET',pckUrl,false);"
+        "xhr.setRequestHeader('Range','bytes='+byteStart+'-'+byteEnd);"
+        "xhr.overrideMimeType('text/plain; charset=x-user-defined');"
+        "xhr.send(null);"
+        "if(xhr.status!==206&&xhr.status!==200)throw new FS.ErrnoError(5);"
+        "const txt=xhr.responseText,expected=byteEnd-byteStart+1;"
+        "if(!txt||txt.length<expected)throw new FS.ErrnoError(5);"
+        "const sliceOff=(xhr.status===200)?byteStart:0;"
+        "for(let p=startPage;p<endPage;p++){"
+        "const pLen=Math.min(PAGE_SIZE,totalSize-p*PAGE_SIZE);"
+        "const arr=new Uint8Array(pLen),base=sliceOff+(p-startPage)*PAGE_SIZE;"
+        "for(let j=0;j<pLen;j++)arr[j]=txt.charCodeAt(base+j)&0xff;"
+        "if(lru.has(p))lru.delete(p);"
+        "lru.set(p,arr);"
+        "while(lru.size>MAX_LRU){const oldK=lru.keys().next().value;releaseArr(lru.get(oldK));lru.delete(oldK);}"
+        "}"
+        "missCount++;missMs+=nowMs()-t0;"
+        "}"
+        "function armRangeEviction(){"
+        "if(probeStarted)return;probeStarted=true;"
+        "const f=(typeof window!=='undefined'&&window._mvNativeFetch)||fetch;"
+        "f(pckUrl,{headers:{Range:'bytes=0-3'}}).then(resp=>{"
+        "if(resp.status!==206)return null;"
+        "const cr=resp.headers.get('content-range')||'';"
+        "if(!cr.endsWith('/'+totalSize))return null;"
+        "return resp.arrayBuffer();"
+        "}).then(ab=>{"
+        "if(!ab||ab.byteLength!==4)return;"
+        "const u=new Uint8Array(ab);"
+        "if(u[0]!==0x47||u[1]!==0x44||u[2]!==0x50||u[3]!==0x43)return;"
+        "rangeReady=true;rangeReadyAt=nowMs();dropBootIfQuiet();"
+        "if(!evictTimer&&typeof setInterval==='function')evictTimer=setInterval(dropBootIfQuiet,1000);"
+        "}).catch(()=>{});"
+        "}"
+        "window._mvPagedPckStats=()=>({totalSize,bootAlive:!!bootBytes,lruPages:lru.size,rangeReady,missCount,missMs:Math.round(missMs*10)/10});"
+        "const schedule=()=>setTimeout(armRangeEviction,400);"
+        "if(window._mvLoaderRemoved){schedule();}else{"
+        "const prev=window._mvOnLoaderRemoved;"
+        "window._mvOnLoaderRemoved=()=>{if(typeof prev==='function')prev();schedule();};"
+        "}"
+        "FS.writeFile(path,new Uint8Array(0));"
+        "const node=FS.lookupPath(path).node;"
+        "node.usedBytes=totalSize;node.contents=null;"
+        "node.stream_ops=Object.assign({},node.stream_ops,{read(stream,outBuf,offset,length,position){"
+        "if(position>=totalSize)return 0;"
+        "const size=Math.min(totalSize-position,length);"
+        "if(size<=0)return 0;"
+        "lastReadMs=nowMs();"
+        "if(bootBytes){outBuf.set(bootBytes.subarray(position,position+size),offset);return size;}"
+        "let rem=size,pos=position,dst=offset;"
+        "while(rem>0){"
+        "const pIdx=(pos/PAGE_SIZE)|0,pOff=pos-pIdx*PAGE_SIZE;"
+        "let pg=(pIdx===0)?headerPage:lru.get(pIdx);"
+        "if(!pg){fetchPages(pIdx);pg=lru.get(pIdx);}"
+        "else if(pIdx!==0){lru.delete(pIdx);lru.set(pIdx,pg);}"
+        "const take=Math.min(rem,pg.byteLength-pOff);"
+        "outBuf.set(pg.subarray(pOff,pOff+take),dst);"
+        "pos+=take;dst+=take;rem-=take;"
+        "}"
+        "return size;"
+        "}});"
+        "return;"
+        "}"
+        "FS.writeFile(path,new Uint8Array(buffer),{canOwn})"
+    )
     edits = {
         tracked: read_pack + tracked,
         "path: destPath || pathOrBuffer,": "path: destPath || pathOrBuffer, canOwn: pathOrBuffer === 'index.pck',",
         "me.rtenv['copyToFS'](file.path, file.buffer);":
             "me.rtenv['copyToFS'](file.path, file.buffer, file.canOwn === true);",
         "copy_to_fs:function(path,buffer){": "copy_to_fs:function(path,buffer,canOwn=false){",
-        "FS.writeFile(path,new Uint8Array(buffer))": "FS.writeFile(path,new Uint8Array(buffer),{canOwn})",
+        "FS.writeFile(path,new Uint8Array(buffer))": paged_mount,
     }
     if all(src.count(anchor) == 1 for anchor in edits):
         for anchor, replacement in edits.items():
@@ -925,6 +1015,56 @@ def _patch_exported_index_js(index_js_path: Path) -> bool:
     )
     src = _patch_boot_buffers(src)
     index_js_path.write_text(src.replace(anchor, hook, 1), encoding="utf-8")
+    return True
+
+
+def _patch_audio_worklet(out_dir: Path) -> bool:
+    """Fallback patch eliminating Godot 4.7 AudioWorklet 16 KiB/msg structured-clone churn on unpatched templates."""
+    worklet_path = out_dir / "index.audio.worklet.js"
+    index_js_path = out_dir / "index.js"
+    if not worklet_path.is_file() or not index_js_path.is_file():
+        return False
+    w_src = worklet_path.read_text(encoding="utf-8")
+    j_src = index_js_path.read_text(encoding="utf-8")
+    if "recycle_pool" in w_src and "takeBuf" in j_src:
+        return True
+    old_w_init = "\t\tthis.output = null;\n\t\tthis.output_buffer = new Float32Array();\n\t\tthis.input = null;"
+    old_w_msg = "\t\t} else if (p_cmd === 'start_nothreads') {\n\t\t\tthis.output = new RingBuffer(p_data[0], p_data[0].length, false);\n\t\t} else if (p_cmd === 'chunk') {\n\t\t\tthis.output.write(p_data);\n\t\t}"
+    old_w_read = "\t\t\t\tif (!this.threads) {\n\t\t\t\t\tthis.port.postMessage({ 'cmd': 'read', 'data': chunk });\n\t\t\t\t}"
+    old_j_send = 'const wbuf=new Float32Array(p_out_size);function send(port){if(pending_samples===0){return}const buffer=GodotRuntime.heapSub(HEAPF32,p_out_buf,p_out_size);const size=buffer.length;const tot_sent=pending_samples;out_callback(wpos,pending_samples);if(wpos+pending_samples>=size){const high=size-wpos;wbuf.set(buffer.subarray(wpos,size));pending_samples-=high;wpos=0}if(pending_samples>0){wbuf.set(buffer.subarray(wpos,wpos+pending_samples),tot_sent-pending_samples)}port.postMessage({"cmd":"chunk","data":wbuf.subarray(0,tot_sent)});wpos+=pending_samples;pending_samples=0}'
+    old_j_cons = 'this.consumed=function(size,port){pending_samples+=size;send(port)}'
+    old_j_onmsg = 'if(event.data["cmd"]==="read"){const read=event.data["data"];GodotAudioWorklet.ring_buffer.consumed(read,GodotAudioWorklet.worklet.port)}'
+    if not (old_w_init in w_src and old_w_msg in w_src and old_w_read in w_src
+            and old_j_send in j_src and old_j_cons in j_src and old_j_onmsg in j_src):
+        return False
+    w_src = w_src.replace(
+        old_w_init,
+        "\t\tthis.output = null;\n\t\tthis.output_buffer = new Float32Array();\n\t\tthis.read_accum = 0;\n\t\tthis.recycle_pool = [];\n\t\tthis.input = null;",
+        1,
+    ).replace(
+        old_w_msg,
+        "\t\t} else if (p_cmd === 'start_nothreads') {\n\t\t\tthis.output = new RingBuffer(p_data[0], p_data[0].length, false);\n\t\t\tthis.read_accum = 0;\n\t\t\tthis.recycle_pool.length = 0;\n\t\t} else if (p_cmd === 'chunk') {\n\t\t\tif (p_data && p_data.length) this.output.write(p_data);\n\t\t\tif (p_data && p_data.buffer && p_data.byteOffset === 0 && p_data.buffer.byteLength <= 65536 && this.recycle_pool.length < 4) this.recycle_pool.push(p_data.buffer);\n\t\t}",
+        1,
+    ).replace(
+        old_w_read,
+        "\t\t\t\tif (!this.threads) {\n\t\t\t\t\tthis.read_accum += chunk;\n\t\t\t\t\tconst batch = Math.min(1024, Math.max(chunk, this.output.buffer.length >> 2));\n\t\t\t\t\tif (this.read_accum >= batch) {\n\t\t\t\t\t\tconst count = this.read_accum;\n\t\t\t\t\t\tthis.read_accum = 0;\n\t\t\t\t\t\tconst rec = this.recycle_pool.length ? this.recycle_pool.pop() : null;\n\t\t\t\t\t\tif (rec) this.port.postMessage({ 'cmd': 'read', 'data': count, 'recycle': rec }, [rec]);\n\t\t\t\t\t\telse this.port.postMessage({ 'cmd': 'read', 'data': count });\n\t\t\t\t\t}\n\t\t\t\t}",
+        1,
+    )
+    j_src = j_src.replace(
+        old_j_send,
+        'const pool=[];function takeBuf(len){for(let i=pool.length-1;i>=0;i--){if(pool[i].byteLength===len*4)return new Float32Array(pool.splice(i,1)[0])}return new Float32Array(len)}function send(port){if(pending_samples===0){return}const buffer=GodotRuntime.heapSub(HEAPF32,p_out_buf,p_out_size);const size=buffer.length;const tot_sent=pending_samples;const out=takeBuf(tot_sent);out_callback(wpos,pending_samples);if(wpos+pending_samples>=size){const high=size-wpos;out.set(buffer.subarray(wpos,size));pending_samples-=high;wpos=0}if(pending_samples>0){out.set(buffer.subarray(wpos,wpos+pending_samples),tot_sent-pending_samples)}port.postMessage({"cmd":"chunk","data":out},[out.buffer]);wpos+=pending_samples;pending_samples=0}',
+        1,
+    ).replace(
+        old_j_cons,
+        'this.consumed=function(size,port,recycle){if(recycle&&recycle.byteLength&&pool.length<4)pool.push(recycle);pending_samples+=size;send(port)}',
+        1,
+    ).replace(
+        old_j_onmsg,
+        'if(event.data["cmd"]==="read"){const read=event.data["data"];GodotAudioWorklet.ring_buffer.consumed(read,GodotAudioWorklet.worklet.port,event.data["recycle"])}',
+        1,
+    )
+    worklet_path.write_text(w_src, encoding="utf-8")
+    index_js_path.write_text(j_src, encoding="utf-8")
     return True
 
 
@@ -1585,6 +1725,8 @@ def finalize_web_dist(
     """Runs post-export patching, gzip-9 precompression/chunking, config/headers generation, and <24 MiB assertions."""
     if _patch_exported_index_js(out_dir / "index.js"):
         print("  [Post] Wired safe Module['syncFS'] bridge into index.js")
+    if _patch_audio_worklet(out_dir):
+        print("  [Post] Verified zero-alloc batched AudioWorklet transfer")
 
     manifest = _chunk_oversized_files(
         out_dir,

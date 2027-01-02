@@ -932,7 +932,7 @@ func _get_design_thumb(sd: Dictionary) -> ImageTexture:
 	var dim := 32 if kind_s == "p32" else 16
 	var px_arr := IsleDesignsScript.hex_to_px_arr(px_hex, dim)
 	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
-	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
 	var ds := dim / 16
 	for y in range(16):
 		for x in range(16):

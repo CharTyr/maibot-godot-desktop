@@ -75,6 +75,7 @@ textures/vram_compression/import_etc2_astc=true
 renderer/rendering_method.web="gl_compatibility"
 driver/depth_prepass/enable.web=false
 gl_compatibility/item_buffer_size=4096
+gl_compatibility/item_buffer_size.web=512
 limits/global_shader_variables/buffer_size=256
 textures/canvas_textures/default_texture_filter=0
 anti_aliasing/quality/msaa_2d=0

@@ -6,7 +6,6 @@ var palette_tex: Texture2D
 var toon_shader: Shader
 var toon_opaque_shader: Shader
 var indoor_floor_shader: Shader
-static var _block_id_regex: RegEx = null
 var indoor_floor_mat: ShaderMaterial = null
 var _floor_zone_img: Image = null
 var _floor_zone_tex: ImageTexture = null
@@ -472,11 +471,11 @@ static func sanitize_block_id(raw_id: String) -> String:
 	var s: String = raw_id.strip_edges()
 	if s.is_empty() or s.length() > 64 or "/" in s or "\\" in s or ".." in s:
 		return ""
-	if _block_id_regex == null:
-		_block_id_regex = RegEx.new()
-		_block_id_regex.compile("^[a-z0-9_]+$")
-	if _block_id_regex.search(s) == null:
-		return ""
+	for i in range(s.length()):
+		var ch := s.unicode_at(i)
+		var ok := (ch >= 97 and ch <= 122) or (ch >= 48 and ch <= 57) or ch == 95
+		if not ok:
+			return ""
 	return s
 
 

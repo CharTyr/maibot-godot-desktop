@@ -216,7 +216,7 @@ func _rebuild_flag_tex_if_needed() -> void:
 		return
 	_flag_tex_dirty = false
 	if _flag_img == null:
-		_flag_img = Image.create(16, 16, false, Image.FORMAT_RGBA8)
+		_flag_img = Image.create_empty(16, 16, false, Image.FORMAT_RGBA8)
 	for y in range(16):
 		for x in range(16):
 			var cidx := clampi(_edit_flag[y * 16 + x] if y * 16 + x < _edit_flag.size() else 0, 0, 15)

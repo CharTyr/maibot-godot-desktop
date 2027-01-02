@@ -591,7 +591,7 @@ static func build_bubble_texture(emote_id: String, text_str: String, style_tone:
 	var col_bg: Color = st_cfg["bg"]
 	var col_bevel: Color = st_cfg["bevel"]
 
-	var img: Image = Image.create(box_w, total_h, false, Image.FORMAT_RGBA8)
+	var img: Image = Image.create_empty(box_w, total_h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1.0, 1.0, 1.0, 0.0))
 
 	if is_wish:

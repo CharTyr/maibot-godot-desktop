@@ -1773,7 +1773,7 @@ static func get_garment_thumb(slot: String, gid: String, dye: int = 0) -> ImageT
 # =============================================================================
 static func derive_eye_pair(base_col: Color) -> Array[Color]:
 	## Derives a crisp jewel anime iris pair [upper_deep, lower_glow] from any custom color (strictly non-black).
-	var safe := Atlas.sanitize_non_black(Color8(base_col.r8, base_col.g8, base_col.b8))
+	var safe := Atlas.sanitize_non_black(Color.from_rgba8(base_col.r8, base_col.g8, base_col.b8))
 	var h := safe.h
 	var s := safe.s
 	var v := safe.v
@@ -1839,7 +1839,7 @@ static func apply_custom_blush_color(book: PaintBook, col: Color, clear: bool = 
 	var f_im: Image = book.images.get("face") as Image
 	if f_im == null:
 		return false
-	var use_col := Color.TRANSPARENT if clear else Atlas.sanitize_non_black(Color8(col.r8, col.g8, col.b8))
+	var use_col := Color.TRANSPARENT if clear else Atlas.sanitize_non_black(Color.from_rgba8(col.r8, col.g8, col.b8))
 	if record_undo:
 		book.begin()
 	for bx in [0, 14, 16, 30]:

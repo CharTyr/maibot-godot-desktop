@@ -616,7 +616,7 @@ static func _thumbnail_texture(field: String, image: Image) -> Texture2D:
 		zoom = 3
 	elif field == "locks" and bounds.size.x > 40:
 		# 双侧发束缩略图省略中间的空白，保留两边的像素边缘。
-		var pair := Image.create(40, bounds.size.y, false, Image.FORMAT_RGBA8)
+		var pair := Image.create_empty(40, bounds.size.y, false, Image.FORMAT_RGBA8)
 		pair.blit_rect(icon, Rect2i(0,0,20,bounds.size.y), Vector2i.ZERO)
 		pair.blit_rect(icon, Rect2i(bounds.size.x-20,0,20,bounds.size.y), Vector2i(20,0))
 		icon = pair

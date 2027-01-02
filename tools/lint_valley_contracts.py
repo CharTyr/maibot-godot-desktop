@@ -967,16 +967,16 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path, cache: Optional
         ):
             errors.append("main_valley_v3.gd: camera snap must derive texel size from ortho and viewport heights")
 
-    # Verify .ttf & .ttf.import binary pixel-font contract
-    ttf_files = sorted(godot_dir.rglob("*.ttf"))
-    ttf_imports = sorted(godot_dir.rglob("*.ttf.import"))
-    if not ttf_files:
-        errors.append("No .ttf pixel font found under godot/")
-    for ttf in ttf_files:
-        imp_p = Path(str(ttf) + ".import")
+    # Verify .ttf/.otf & .import binary pixel-font contract
+    font_files = sorted(list(godot_dir.rglob("*.ttf")) + list(godot_dir.rglob("*.otf")))
+    font_imports = sorted(list(godot_dir.rglob("*.ttf.import")) + list(godot_dir.rglob("*.otf.import")))
+    if not font_files:
+        errors.append("No .ttf/.otf pixel font found under godot/")
+    for ff in font_files:
+        imp_p = Path(str(ff) + ".import")
         if not imp_p.is_file():
-            errors.append(f"Missing .ttf.import sidecar for {ttf.relative_to(valley_root)}")
-    for imp in ttf_imports:
+            errors.append(f"Missing .import sidecar for {ff.relative_to(valley_root)}")
+    for imp in font_imports:
         cfg = parse_godot_ini(imp).get("params", {})
         rel_imp = str(imp.relative_to(valley_root))
         for k_req, v_req in (
@@ -1005,7 +1005,7 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path, cache: Optional
         has_font_tok = (
             "FONT_" in clean_txt or "SUBPIXEL_" in clean_txt or "HINTING_" in clean_txt
         )
-        has_font_load = ".ttf" in clean_txt or "FontFile.new(" in clean_txt
+        has_font_load = ".ttf" in clean_txt or ".otf" in clean_txt or "FontFile.new(" in clean_txt
         if not has_font_tok and not has_font_load:
             continue
         rel_gd = str(gd.relative_to(valley_root))

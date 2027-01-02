@@ -1,3 +1,98 @@
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
+index 3b57052..92ef7ee 100644
+--- a/drivers/gles3/rasterizer_canvas_gles3.cpp
++++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
+@@ -129,9 +129,27 @@ void RasterizerCanvasGLES3::canvas_render_items(RID p_to_render_target, Item *p_
+ 				glDeleteSync(state.canvas_instance_data_buffers[state.current_data_buffer_index].fence);
+ 				state.canvas_instance_data_buffers[state.current_data_buffer_index].fence = GLsync();
+ 			} else {
++#ifdef WEB_ENABLED
++				// Cap persistent 2D ring buffers on WebGL2 so multi-SubViewport bursts do not
++				// permanently grow dozens of STREAM buffers; orphan the backing store instead.
++				if (state.canvas_instance_data_buffers.size() >= 4) {
++					DataBuffer &db = state.canvas_instance_data_buffers[state.current_data_buffer_index];
++					db.last_frame_used = RSG::rasterizer->get_frame_number();
++					glDeleteSync(db.fence);
++					db.fence = GLsync();
++					for (GLuint ibuf : db.instance_buffers) {
++						glBindBuffer(GL_ARRAY_BUFFER, ibuf);
++						glBufferData(GL_ARRAY_BUFFER, data.max_instance_buffer_size, nullptr, GL_STREAM_DRAW);
++					}
++					glBindBuffer(GL_ARRAY_BUFFER, 0);
++				} else {
++					_allocate_instance_data_buffer();
++				}
++#else
+ 				// Used in last frame or frame before that. OpenGL can get up to two frames behind, so these buffers may still be in use
+ 				// Allocate a new buffer and use that.
+ 				_allocate_instance_data_buffer();
++#endif
+ 			}
+ 		} else {
+ 			// Already finished all rendering commands, we can use it.
+@@ -2231,7 +2249,7 @@ void RasterizerCanvasGLES3::canvas_begin(RID p_to_render_target, bool p_to_backb
+ 		const Color &col = render_target->clear_color;
+ 		glClearColor(col.r, col.g, col.b, render_target->is_transparent ? col.a : 1.0f);
+ 
+-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
++		glClear(GL_COLOR_BUFFER_BIT | (render_target->depth != 0 ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : 0));
+ 		render_target->clear_requested = false;
+ 	}
+ 
+diff --git a/drivers/gles3/rasterizer_canvas_gles3.h b/drivers/gles3/rasterizer_canvas_gles3.h
+index 6874d5d..92d2da1 100644
+--- a/drivers/gles3/rasterizer_canvas_gles3.h
++++ b/drivers/gles3/rasterizer_canvas_gles3.h
+@@ -85,7 +85,11 @@ class RasterizerCanvasGLES3 : public RendererCanvasRender {
+ 	};
+ 
+ 	enum {
++#ifdef WEB_ENABLED
++		MAX_RENDER_ITEMS = 16 * 1024,
++#else
+ 		MAX_RENDER_ITEMS = 256 * 1024,
++#endif
+ 		MAX_LIGHT_TEXTURES = 1024,
+ 		MAX_LIGHTS_PER_ITEM = 16,
+ 		DEFAULT_MAX_LIGHTS_PER_RENDER = 256,
+diff --git a/drivers/gles3/rasterizer_scene_gles3.cpp b/drivers/gles3/rasterizer_scene_gles3.cpp
+index bf41012..4ed46e1 100644
+--- a/drivers/gles3/rasterizer_scene_gles3.cpp
++++ b/drivers/gles3/rasterizer_scene_gles3.cpp
+@@ -3028,6 +3028,9 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 	if (view_count == 1) {
+ 		// Resolve if needed.
+ 		if (fbo_msaa_3d != 0 && msaa3d_needs_resolve) {
++			if (fbo_int == 0) {
++				texture_storage->render_target_ensure_depth(render_target);
++			}
+ 			// We can use blit to copy things over
+ 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_msaa_3d);
+ 
+@@ -3070,6 +3073,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 					srgb_white, 0, false, bcs_spec_constants, p_render_data->render_buffers->scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
+ 
+ 			// Copy depth buffer
++			texture_storage->render_target_ensure_depth(render_target);
+ 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_int);
+ 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo_rt);
+ 			glBlitFramebuffer(0, 0, internal_size.x, internal_size.y, 0, 0, target_size.x, target_size.y, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+@@ -3093,6 +3097,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 				write_depth = rb->get_internal_depth();
+ 			} else {
+ 				write_color = texture_storage->render_target_get_color(render_target);
++				texture_storage->render_target_ensure_depth(render_target);
+ 				write_depth = texture_storage->render_target_get_depth(render_target);
+ 			}
+ 
+@@ -3145,6 +3150,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
+ 			}
+ 
+ 			// Copy depth
++			texture_storage->render_target_ensure_depth(render_target);
+ 			GLuint write_depth = texture_storage->render_target_get_depth(render_target);
+ 
+ 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
 diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
 index 4fe333e..ab212a1 100644
 --- a/drivers/gles3/shader_gles3.cpp
@@ -47,8 +142,301 @@ index 4fe333e..ab212a1 100644
  	}
  	if (use_cache) {
  		_save_to_cache(p_version);
+diff --git a/drivers/gles3/storage/render_scene_buffers_gles3.cpp b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
+index 296206a..397eefe 100644
+--- a/drivers/gles3/storage/render_scene_buffers_gles3.cpp
++++ b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
+@@ -461,6 +461,10 @@ void RenderSceneBuffersGLES3::_clear_intermediate_buffers() {
+ }
+ 
+ void RenderSceneBuffersGLES3::check_backbuffer(bool p_need_color, bool p_need_depth) {
++	if ((!p_need_color && !p_need_depth) || (backbuffer3d.fbo != 0 && (!p_need_color || backbuffer3d.color != 0) && (!p_need_depth || backbuffer3d.depth != 0))) {
++		return;
++	}
++
+ 	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
+ 
+ 	// Setup our back buffer
+@@ -643,6 +647,7 @@ GLuint RenderSceneBuffersGLES3::get_render_fbo() {
+ 	_check_render_buffers();
+ 
+ 	if (msaa3d.check_fbo_cache) {
++		texture_storage->render_target_ensure_depth(render_target);
+ 		GLuint color = texture_storage->render_target_get_color(render_target);
+ 		GLuint depth = texture_storage->render_target_get_depth(render_target);
+ 
+@@ -658,6 +663,7 @@ GLuint RenderSceneBuffersGLES3::get_render_fbo() {
+ 		// We have an internal buffer, render to our internal buffer!
+ 		return internal3d.fbo;
+ 	} else {
++		texture_storage->render_target_ensure_depth(render_target);
+ 		rt_fbo = texture_storage->render_target_get_fbo(render_target);
+ 	}
+ 
+diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
+index 83f8e89..c98b21a 100644
+--- a/drivers/gles3/storage/texture_storage.cpp
++++ b/drivers/gles3/storage/texture_storage.cpp
+@@ -2621,40 +2621,50 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
+ 		}
+ 
+ 		// depth
+-		if (rt->overridden.depth.is_valid()) {
+-			texture = get_texture(rt->overridden.depth);
+-			ERR_FAIL_NULL(texture);
+-
+-			rt->depth = texture->tex_id;
+-			rt->depth_has_stencil = rt->overridden.depth_has_stencil;
+-		} else {
+-			glGenTextures(1, &rt->depth);
+-			glBindTexture(texture_target, rt->depth);
++		bool attach_depth_now = true;
++#ifdef WEB_ENABLED
++		if (!rt->overridden.is_overridden && rt->overridden.depth.is_null()) {
++			rt->depth = 0;
++			rt->depth_has_stencil = false;
++			attach_depth_now = false;
++		}
++#endif
++		if (attach_depth_now) {
++			if (rt->overridden.depth.is_valid()) {
++				texture = get_texture(rt->overridden.depth);
++				ERR_FAIL_NULL(texture);
+ 
+-			if (use_multiview) {
+-				glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				rt->depth = texture->tex_id;
++				rt->depth_has_stencil = rt->overridden.depth_has_stencil;
+ 			} else {
+-				glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
+-			}
++				glGenTextures(1, &rt->depth);
++				glBindTexture(texture_target, rt->depth);
++
++				if (use_multiview) {
++					glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				} else {
++					glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				}
+ 
+-			glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+-			glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+-			glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-			glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++				glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++				glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++				glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++				glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+ 
+-			rt->depth_has_stencil = true;
++				rt->depth_has_stencil = true;
+ 
+-			GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
+-		}
++				GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
++			}
+ 
+ #ifndef IOS_ENABLED
+-		if (use_multiview) {
+-			glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
+-		} else {
++			if (use_multiview) {
++				glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
++			} else {
+ #else
+-		{
++			{
+ #endif
+-			glFramebufferTexture2D(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, texture_target, rt->depth, 0);
++				glFramebufferTexture2D(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, texture_target, rt->depth, 0);
++			}
+ 		}
+ 
+ 		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+@@ -2663,7 +2673,7 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
+ 			if (rt->overridden.color.is_null()) {
+ 				GLES3::Utilities::get_singleton()->texture_free_data(rt->color);
+ 			}
+-			if (rt->overridden.depth.is_null()) {
++			if (rt->overridden.depth.is_null() && rt->depth != 0) {
+ 				GLES3::Utilities::get_singleton()->texture_free_data(rt->depth);
+ 			}
+ 			rt->fbo = 0;
+@@ -3331,6 +3341,54 @@ GLuint TextureStorage::render_target_get_color(RID p_render_target) const {
+ 	}
+ }
+ 
++void TextureStorage::render_target_ensure_depth(RID p_render_target) {
++	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
++	ERR_FAIL_NULL(rt);
++	if (rt->direct_to_screen || rt->depth != 0 || rt->fbo == 0 || rt->size.x <= 0 || rt->size.y <= 0 || rt->overridden.depth.is_valid()) {
++		return;
++	}
++
++	Config *config = Config::get_singleton();
++	bool use_multiview = rt->view_count > 1 && config->multiview_supported;
++	GLenum texture_target = use_multiview ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
++
++	glActiveTexture(GL_TEXTURE0);
++	glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
++	glGenTextures(1, &rt->depth);
++	glBindTexture(texture_target, rt->depth);
++	if (use_multiview) {
++		glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++	} else {
++		glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++	}
++	glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++	glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++	glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++	glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++	rt->depth_has_stencil = true;
++	GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
++
++#ifndef IOS_ENABLED
++	if (use_multiview) {
++		glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
++	} else {
++#else
++	{
++#endif
++		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, texture_target, rt->depth, 0);
++	}
++
++	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++	if (status != GL_FRAMEBUFFER_COMPLETE) {
++		GLES3::Utilities::get_singleton()->texture_free_data(rt->depth);
++		rt->depth = 0;
++		rt->depth_has_stencil = false;
++		WARN_PRINT("Could not attach render target depth texture, status: " + get_framebuffer_error(status));
++	}
++	glBindTexture(texture_target, 0);
++	glBindFramebuffer(GL_FRAMEBUFFER, system_fbo);
++}
++
+ GLuint TextureStorage::render_target_get_depth(RID p_render_target) const {
+ 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+ 	ERR_FAIL_NULL_V(rt, 0);
+diff --git a/drivers/gles3/storage/texture_storage.h b/drivers/gles3/storage/texture_storage.h
+index 2f98843..7ff6210 100644
+--- a/drivers/gles3/storage/texture_storage.h
++++ b/drivers/gles3/storage/texture_storage.h
+@@ -711,6 +711,7 @@ public:
+ 
+ 	GLuint render_target_get_fbo(RID p_render_target) const;
+ 	GLuint render_target_get_color(RID p_render_target) const;
++	void render_target_ensure_depth(RID p_render_target);
+ 	GLuint render_target_get_depth(RID p_render_target) const;
+ 	bool render_target_get_depth_has_stencil(RID p_render_target) const;
+ 	void render_target_set_reattach_textures(RID p_render_target, bool p_reattach_textures) const;
+diff --git a/drivers/unix/os_unix.cpp b/drivers/unix/os_unix.cpp
+index 21e0abf..f14a47e 100644
+--- a/drivers/unix/os_unix.cpp
++++ b/drivers/unix/os_unix.cpp
+@@ -641,6 +641,9 @@ void OS_Unix::_load_iconv() {
+ #endif
+ 
+ String OS_Unix::multibyte_to_string(const String &p_encoding, const PackedByteArray &p_array) const {
++#ifdef WEB_ENABLED
++	return String::utf8((const char *)p_array.ptr(), p_array.size());
++#else
+ 	ERR_FAIL_COND_V_MSG(!_iconv_ok, String(), "Conversion failed: Unable to load libiconv");
+ 
+ 	LocalVector<char> chars;
+@@ -673,9 +676,13 @@ String OS_Unix::multibyte_to_string(const String &p_encoding, const PackedByteAr
+ 	gd_iconv_close(ctx);
+ 
+ 	return String::utf8((const char *)chars.ptr(), chars.size());
++#endif
+ }
+ 
+ PackedByteArray OS_Unix::string_to_multibyte(const String &p_encoding, const String &p_string) const {
++#ifdef WEB_ENABLED
++	return p_string.to_utf8_buffer();
++#else
+ 	ERR_FAIL_COND_V_MSG(!_iconv_ok, PackedByteArray(), "Conversion failed: Unable to load libiconv");
+ 
+ 	CharString charstr = p_string.utf8();
+@@ -710,6 +717,7 @@ PackedByteArray OS_Unix::string_to_multibyte(const String &p_encoding, const Str
+ 	gd_iconv_close(ctx);
+ 
+ 	return ret;
++#endif
+ }
+ 
+ Dictionary OS_Unix::execute_with_pipe(const String &p_path, const List<String> &p_arguments, bool p_blocking) {
+diff --git a/drivers/unix/os_unix.h b/drivers/unix/os_unix.h
+index 3a4b4fc..69d1940 100644
+--- a/drivers/unix/os_unix.h
++++ b/drivers/unix/os_unix.h
+@@ -34,7 +34,9 @@
+ 
+ #include "core/os/os.h"
+ 
+-#if defined(__GLIBC__) || defined(WEB_ENABLED)
++#if defined(WEB_ENABLED)
++// Web runtime uses UTF-8 directly; avoid linking musl's ~141 KiB legacy iconv charset tables.
++#elif defined(__GLIBC__)
+ #include <iconv.h>
+ #include <langinfo.h>
+ #define gd_iconv_t iconv_t
+diff --git a/main/main.cpp b/main/main.cpp
+index 2fc62fd..441883e 100644
+--- a/main/main.cpp
++++ b/main/main.cpp
+@@ -3466,11 +3466,13 @@ Error Main::setup2(bool p_show_boot_logo) {
+ 		OS::get_singleton()->benchmark_end_measure("Servers", "Display");
+ 	}
+ 
++#ifdef RD_ENABLED
+ 	// Max FPS needs to be set after the DisplayServer is created.
+ 	RenderingDevice *rd = RenderingDevice::get_singleton();
+ 	if (rd) {
+ 		rd->_set_max_fps(engine->get_max_fps());
+ 	}
++#endif
+ 
+ #ifdef TOOLS_ENABLED
+ 	// If the editor is running in windowed mode, ensure the window rect fits
+diff --git a/modules/freetype/SCsub b/modules/freetype/SCsub
+index 1346d81..9cfa14f 100644
+--- a/modules/freetype/SCsub
++++ b/modules/freetype/SCsub
+@@ -57,6 +57,32 @@ if env["builtin_freetype"]:
+         "src/type42/type42.c",
+         "src/winfonts/winfnt.c",
+     ]
++    if env["platform"] == "web":
++        web_drop_ft = {
++            "src/base/ftbdf.c",
++            "src/base/ftcid.c",
++            "src/base/ftgxval.c",
++            "src/base/ftotval.c",
++            "src/base/ftpfr.c",
++            "src/base/fttype1.c",
++            "src/base/ftwinfnt.c",
++            "src/bdf/bdf.c",
++            "src/bzip2/ftbzip2.c",
++            "src/cache/ftcache.c",
++            "src/cid/type1cid.c",
++            "src/gxvalid/gxvalid.c",
++            "src/lzw/ftlzw.c",
++            "src/otvalid/otvalid.c",
++            "src/pcf/pcf.c",
++            "src/pfr/pfr.c",
++            "src/sdf/sdf.c",
++            "src/svg/svg.c",
++            "src/type1/type1.c",
++            "src/type42/type42.c",
++            "src/winfonts/winfnt.c",
++        }
++        thirdparty_sources = [s for s in thirdparty_sources if s not in web_drop_ft]
++        env_freetype.Append(CPPDEFINES=["FT_WEB_SLIM_MODULES"])
+     thirdparty_sources = [thirdparty_dir + file for file in thirdparty_sources]
+ 
+     if env["brotli"]:
 diff --git a/modules/gdscript/gdscript.cpp b/modules/gdscript/gdscript.cpp
-index f9f9567..de52e3b 100644
+index f9f9567..75b73b5 100644
 --- a/modules/gdscript/gdscript.cpp
 +++ b/modules/gdscript/gdscript.cpp
 @@ -788,7 +788,9 @@ Error GDScript::reload(bool p_keep_state) {
@@ -62,7 +450,7 @@ index f9f9567..de52e3b 100644
  					} else {
  						source_hash = source.hash();
  					}
-@@ -809,75 +811,98 @@ Error GDScript::reload(bool p_keep_state) {
+@@ -809,75 +811,155 @@ Error GDScript::reload(bool p_keep_state) {
  #endif
  
  	valid = false;
@@ -80,8 +468,30 @@ index f9f9567..de52e3b 100644
 +	{
 +		// Scope parser, depended parsers, analyzer and compiler so all AST memory
 +		// is freed before _static_init() runs.
-+		GDScriptParser parser;
 +#ifndef TOOLS_ENABLED
++		// Publish the active reload parser into GDScriptCache::parser_map for the
++		// duration of analysis/compilation so self-references and cyclic dependencies
++		// (e.g. class_name IsleKernel) reuse this AST instead of re-parsing the .gdc.
++		struct ReloadParserGuard {
++			String key;
++			Ref<GDScriptParserRef> ref;
++			~ReloadParserGuard() {
++				if (ref.is_valid()) {
++					if (!key.is_empty() && GDScriptCache::singleton != nullptr) {
++						MutexLock lock(GDScriptCache::singleton->mutex);
++						if (GDScriptCache::singleton->parser_map.has(key) && GDScriptCache::singleton->parser_map[key] == ref.ptr()) {
++							GDScriptCache::singleton->parser_map.erase(key);
++						}
++						GDScriptCache::singleton->parser_inverse_dependencies.erase(key);
++					}
++					ref->abandoned = true;
++					ref->clear();
++				}
++			}
++		} reload_guard;
++		reload_guard.ref.instantiate();
++		reload_guard.ref->path = path;
++		GDScriptParser &parser = *reload_guard.ref->get_parser();
 +		Vector<uint8_t> reload_tokens;
 +		if (binary_tokens.is_empty() && source.is_empty() && binary_tokens_hash != 0 && !path.is_empty()) {
 +			String remapped_path = ResourceLoader::path_remap(path);
@@ -90,18 +500,26 @@ index f9f9567..de52e3b 100644
 +			}
 +		}
 +		const Vector<uint8_t> &active_tokens = !binary_tokens.is_empty() ? binary_tokens : reload_tokens;
-+#else
-+		const Vector<uint8_t> &active_tokens = binary_tokens;
-+#endif
 +		if (!active_tokens.is_empty()) {
-+#ifndef TOOLS_ENABLED
++			reload_guard.ref->source_hash = binary_tokens_hash ? binary_tokens_hash : hash_djb2_buffer(active_tokens.ptr(), active_tokens.size());
 +			err = parser.parse_binary(active_tokens, path, false, true);
++			// Token buffer has been decoded into parser; release raw .gdc bytes before
++			// analysis and compilation to cut peak linear memory.
++			binary_tokens.clear();
++			reload_tokens.clear();
++		} else {
++			reload_guard.ref->source_hash = source.hash();
++			err = parser.parse(source, path, false);
++		}
 +#else
++		GDScriptParser parser;
++		const Vector<uint8_t> &active_tokens = binary_tokens;
++		if (!active_tokens.is_empty()) {
 +			err = parser.parse_binary(active_tokens, path);
-+#endif
 +		} else {
 +			err = parser.parse(source, path, false);
 +		}
++#endif
 +		if (err) {
 +			if (EngineDebugger::is_active()) {
 +				GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
@@ -116,16 +534,34 @@ index f9f9567..de52e3b 100644
 -		reloading = false;
 -		return ERR_PARSE_ERROR;
 -	}
- 
+-
 -	GDScriptAnalyzer analyzer(&parser);
 -	err = analyzer.analyze();
-+		GDScriptAnalyzer analyzer(&parser);
-+		err = analyzer.analyze();
  
 -	if (err) {
 -		if (EngineDebugger::is_active()) {
 -			GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
--		}
++#ifndef TOOLS_ENABLED
++		// Register inner-class placeholders from the single parse before analysis
++		// so cyclic dependencies never need a redundant shallow parse.
++		GDScriptCompiler::make_scripts(this, parser.get_tree(), true);
++		reload_guard.ref->status = GDScriptParserRef::PARSED;
++		if (!path.is_empty() && GDScriptCache::singleton != nullptr) {
++			GDScriptCache::remove_parser(path);
++			MutexLock lock(GDScriptCache::singleton->mutex);
++			GDScriptCache::singleton->parser_map[path] = reload_guard.ref.ptr();
++			reload_guard.key = path;
+ 		}
++		GDScriptAnalyzer &analyzer = *reload_guard.ref->get_analyzer();
++		err = reload_guard.ref->raise_status(GDScriptParserRef::FULLY_SOLVED);
++		if (err == OK) {
++			err = analyzer.resolve_dependencies();
++		}
++#else
++		GDScriptAnalyzer analyzer(&parser);
++		err = analyzer.analyze();
++#endif
++
 +		if (err) {
 +			if (EngineDebugger::is_active()) {
 +				GDScriptLanguage::get_singleton()->debug_break_parse(_get_debug_path(), parser.get_errors().front()->get().start_line, "Parser Error: " + parser.get_errors().front()->get().message);
@@ -153,7 +589,7 @@ index f9f9567..de52e3b 100644
 -	GDScriptCompiler compiler;
 -	err = compiler.compile(&parser, this, p_keep_state);
 +		GDScriptCompiler compiler;
-+		err = compiler.compile(&parser, this, p_keep_state, &parser, &analyzer);
++		err = compiler.compile(&parser, this, p_keep_state, &parser, &analyzer, false);
  
 -	if (err) {
 -		// TODO: Provide the script function as the first argument.
@@ -210,10 +646,19 @@ index f9f9567..de52e3b 100644
 -	}
  #endif
 +	}
++
++	// Finish compiling dependent scripts after parser, depended_parsers, analyzer
++	// and compiler have been completely destroyed so AST arenas never nest.
++	err = GDScriptCache::finish_compiling(path);
++	if (err) {
++		_err_print_error("GDScript::reload", path.is_empty() ? "built-in" : (const char *)path.utf8().get_data(), -1, "Compile Error: Failed to compile depended scripts.", false, ERR_HANDLER_SCRIPT);
++		reloading = false;
++		return err;
++	}
  
  	if (can_run) {
  		err = _static_init();
-@@ -1164,6 +1189,7 @@ Error GDScript::load_source_code(const String &p_path) {
+@@ -1164,6 +1246,7 @@ Error GDScript::load_source_code(const String &p_path) {
  
  void GDScript::set_binary_tokens_source(const Vector<uint8_t> &p_binary_tokens) {
  	binary_tokens = p_binary_tokens;
@@ -221,8 +666,19 @@ index f9f9567..de52e3b 100644
  }
  
  const Vector<uint8_t> &GDScript::get_binary_tokens_source() const {
+@@ -2247,8 +2330,8 @@ void GDScriptLanguage::finish() {
+ 		if (scr.is_valid()) {
+ 			for (KeyValue<StringName, GDScriptFunction *> &E : scr->member_functions) {
+ 				GDScriptFunction *func = E.value;
+-				for (int i = 0; i < func->argument_types.size(); i++) {
+-					func->argument_types.write[i].script_type_ref = Ref<Script>();
++				for (uint32_t i = 0; i < func->argument_types.size(); i++) {
++					func->argument_types[i].script_type_ref = Ref<Script>();
+ 				}
+ 				func->return_type.script_type_ref = Ref<Script>();
+ 			}
 diff --git a/modules/gdscript/gdscript.h b/modules/gdscript/gdscript.h
-index b88596b..d3b362e 100644
+index b88596b..7de2fa6 100644
 --- a/modules/gdscript/gdscript.h
 +++ b/modules/gdscript/gdscript.h
 @@ -178,6 +178,7 @@ private:
@@ -233,11 +689,12 @@ index b88596b..d3b362e 100644
  	String path;
  	bool path_valid = false; // False if using default path.
  	StringName local_name; // Inner class identifier or `class_name`.
-@@ -306,6 +307,7 @@ public:
+@@ -306,6 +307,8 @@ public:
  
  	void set_binary_tokens_source(const Vector<uint8_t> &p_binary_tokens);
  	const Vector<uint8_t> &get_binary_tokens_source() const;
 +	uint32_t get_binary_tokens_hash() const { return binary_tokens_hash; }
++	const HashMap<StringName, Variant> &get_compiled_constants() const { return constants; }
  	Vector<uint8_t> get_as_binary_tokens() const;
  
  	bool get_property_default_value(const StringName &p_property, Variant &r_value) const override;
@@ -307,12 +764,28 @@ index dee19ff..74df593 100644
  	Variant make_variable_default_value(GDScriptParser::VariableNode *p_variable);
  
 diff --git a/modules/gdscript/gdscript_byte_codegen.cpp b/modules/gdscript/gdscript_byte_codegen.cpp
-index 1b5da0e..58630a7 100644
+index 1b5da0e..fbad807 100644
 --- a/modules/gdscript/gdscript_byte_codegen.cpp
 +++ b/modules/gdscript/gdscript_byte_codegen.cpp
-@@ -200,9 +200,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+@@ -162,7 +162,9 @@ void GDScriptByteCodeGenerator::write_start(GDScript *p_script, const StringName
+ 
+ 	function->name = p_function_name;
+ 	function->_script = p_script;
++#if !defined(WEB_ENABLED) || defined(DEBUG_ENABLED)
+ 	function->source = p_script->get_script_path();
++#endif
+ 
+ #ifdef DEBUG_ENABLED
+ 	function->func_cname = (String(function->source) + " - " + String(p_function_name)).utf8();
+@@ -196,13 +198,15 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	if (constant_map.size()) {
+ 		function->_constant_count = constant_map.size();
+ 		function->constants.resize(constant_map.size());
+-		function->_constants_ptr = function->constants.ptrw();
++		function->_constants_ptr = function->constants.ptr();
  		for (const KeyValue<Variant, int> &K : constant_map) {
- 			function->constants.write[K.value] = K.key;
+-			function->constants.write[K.value] = K.key;
++			function->constants[K.value] = K.key;
  		}
 +#ifdef DEBUG_ENABLED
  		for (const KeyValue<StringName, int> &K : local_constants) {
@@ -322,7 +795,19 @@ index 1b5da0e..58630a7 100644
  	} else {
  		function->_constants_ptr = nullptr;
  		function->_constant_count = 0;
-@@ -222,9 +224,14 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+@@ -210,9 +214,9 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 
+ 	if (name_map.size()) {
+ 		function->global_names.resize(name_map.size());
+-		function->_global_names_ptr = &function->global_names[0];
++		function->_global_names_ptr = function->global_names.ptr();
+ 		for (const KeyValue<StringName, int> &E : name_map) {
+-			function->global_names.write[E.value] = E.key;
++			function->global_names[E.value] = E.key;
+ 		}
+ 		function->_global_names_count = function->global_names.size();
+ 
+@@ -222,9 +226,15 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
  	}
  
  	if (opcodes.size()) {
@@ -333,13 +818,205 @@ index 1b5da0e..58630a7 100644
 +		if (!function->_pack_code(opcodes))
 +#endif
 +		{
-+			function->code = opcodes;
-+			function->_code_ptr = &function->code.write[0];
++			function->code.resize_uninitialized(opcodes.size());
++			memcpy(function->code.ptr(), opcodes.ptr(), opcodes.size() * sizeof(int));
++			function->_code_ptr = function->code.ptr();
 +		}
  
  	} else {
  		function->_code_ptr = nullptr;
-@@ -395,9 +402,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+@@ -233,18 +243,18 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 
+ 	if (function->default_arguments.size()) {
+ 		function->_default_arg_count = function->default_arguments.size() - 1;
+-		function->_default_arg_ptr = &function->default_arguments[0];
++		function->_default_arg_ptr = function->default_arguments.ptr();
+ 	} else {
+ 		function->_default_arg_count = 0;
+ 		function->_default_arg_ptr = nullptr;
+ 	}
+ 
+ 	if (operator_func_map.size()) {
+-		function->operator_funcs.resize(operator_func_map.size());
++		function->operator_funcs.resize_uninitialized(operator_func_map.size());
+ 		function->_operator_funcs_count = function->operator_funcs.size();
+ 		function->_operator_funcs_ptr = function->operator_funcs.ptr();
+ 		for (const KeyValue<Variant::ValidatedOperatorEvaluator, int> &E : operator_func_map) {
+-			function->operator_funcs.write[E.value] = E.key;
++			function->operator_funcs[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_operator_funcs_count = 0;
+@@ -252,11 +262,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (setters_map.size()) {
+-		function->setters.resize(setters_map.size());
++		function->setters.resize_uninitialized(setters_map.size());
+ 		function->_setters_count = function->setters.size();
+ 		function->_setters_ptr = function->setters.ptr();
+ 		for (const KeyValue<Variant::ValidatedSetter, int> &E : setters_map) {
+-			function->setters.write[E.value] = E.key;
++			function->setters[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_setters_count = 0;
+@@ -264,11 +274,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (getters_map.size()) {
+-		function->getters.resize(getters_map.size());
++		function->getters.resize_uninitialized(getters_map.size());
+ 		function->_getters_count = function->getters.size();
+ 		function->_getters_ptr = function->getters.ptr();
+ 		for (const KeyValue<Variant::ValidatedGetter, int> &E : getters_map) {
+-			function->getters.write[E.value] = E.key;
++			function->getters[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_getters_count = 0;
+@@ -276,11 +286,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (keyed_setters_map.size()) {
+-		function->keyed_setters.resize(keyed_setters_map.size());
++		function->keyed_setters.resize_uninitialized(keyed_setters_map.size());
+ 		function->_keyed_setters_count = function->keyed_setters.size();
+ 		function->_keyed_setters_ptr = function->keyed_setters.ptr();
+ 		for (const KeyValue<Variant::ValidatedKeyedSetter, int> &E : keyed_setters_map) {
+-			function->keyed_setters.write[E.value] = E.key;
++			function->keyed_setters[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_keyed_setters_count = 0;
+@@ -288,11 +298,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (keyed_getters_map.size()) {
+-		function->keyed_getters.resize(keyed_getters_map.size());
++		function->keyed_getters.resize_uninitialized(keyed_getters_map.size());
+ 		function->_keyed_getters_count = function->keyed_getters.size();
+ 		function->_keyed_getters_ptr = function->keyed_getters.ptr();
+ 		for (const KeyValue<Variant::ValidatedKeyedGetter, int> &E : keyed_getters_map) {
+-			function->keyed_getters.write[E.value] = E.key;
++			function->keyed_getters[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_keyed_getters_count = 0;
+@@ -300,11 +310,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (indexed_setters_map.size()) {
+-		function->indexed_setters.resize(indexed_setters_map.size());
++		function->indexed_setters.resize_uninitialized(indexed_setters_map.size());
+ 		function->_indexed_setters_count = function->indexed_setters.size();
+ 		function->_indexed_setters_ptr = function->indexed_setters.ptr();
+ 		for (const KeyValue<Variant::ValidatedIndexedSetter, int> &E : indexed_setters_map) {
+-			function->indexed_setters.write[E.value] = E.key;
++			function->indexed_setters[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_indexed_setters_count = 0;
+@@ -312,11 +322,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (indexed_getters_map.size()) {
+-		function->indexed_getters.resize(indexed_getters_map.size());
++		function->indexed_getters.resize_uninitialized(indexed_getters_map.size());
+ 		function->_indexed_getters_count = function->indexed_getters.size();
+ 		function->_indexed_getters_ptr = function->indexed_getters.ptr();
+ 		for (const KeyValue<Variant::ValidatedIndexedGetter, int> &E : indexed_getters_map) {
+-			function->indexed_getters.write[E.value] = E.key;
++			function->indexed_getters[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_indexed_getters_count = 0;
+@@ -324,11 +334,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (builtin_method_map.size()) {
+-		function->builtin_methods.resize(builtin_method_map.size());
++		function->builtin_methods.resize_uninitialized(builtin_method_map.size());
+ 		function->_builtin_methods_ptr = function->builtin_methods.ptr();
+ 		function->_builtin_methods_count = builtin_method_map.size();
+ 		for (const KeyValue<Variant::ValidatedBuiltInMethod, int> &E : builtin_method_map) {
+-			function->builtin_methods.write[E.value] = E.key;
++			function->builtin_methods[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_builtin_methods_ptr = nullptr;
+@@ -336,11 +346,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (constructors_map.size()) {
+-		function->constructors.resize(constructors_map.size());
++		function->constructors.resize_uninitialized(constructors_map.size());
+ 		function->_constructors_ptr = function->constructors.ptr();
+ 		function->_constructors_count = constructors_map.size();
+ 		for (const KeyValue<Variant::ValidatedConstructor, int> &E : constructors_map) {
+-			function->constructors.write[E.value] = E.key;
++			function->constructors[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_constructors_ptr = nullptr;
+@@ -348,11 +358,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (utilities_map.size()) {
+-		function->utilities.resize(utilities_map.size());
++		function->utilities.resize_uninitialized(utilities_map.size());
+ 		function->_utilities_ptr = function->utilities.ptr();
+ 		function->_utilities_count = utilities_map.size();
+ 		for (const KeyValue<Variant::ValidatedUtilityFunction, int> &E : utilities_map) {
+-			function->utilities.write[E.value] = E.key;
++			function->utilities[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_utilities_ptr = nullptr;
+@@ -360,11 +370,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (gds_utilities_map.size()) {
+-		function->gds_utilities.resize(gds_utilities_map.size());
++		function->gds_utilities.resize_uninitialized(gds_utilities_map.size());
+ 		function->_gds_utilities_ptr = function->gds_utilities.ptr();
+ 		function->_gds_utilities_count = gds_utilities_map.size();
+ 		for (const KeyValue<GDScriptUtilityFunctions::FunctionPtr, int> &E : gds_utilities_map) {
+-			function->gds_utilities.write[E.value] = E.key;
++			function->gds_utilities[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_gds_utilities_ptr = nullptr;
+@@ -372,11 +382,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (method_bind_map.size()) {
+-		function->methods.resize(method_bind_map.size());
+-		function->_methods_ptr = function->methods.ptrw();
++		function->methods.resize_uninitialized(method_bind_map.size());
++		function->_methods_ptr = function->methods.ptr();
+ 		function->_methods_count = method_bind_map.size();
+ 		for (const KeyValue<MethodBind *, int> &E : method_bind_map) {
+-			function->methods.write[E.value] = E.key;
++			function->methods[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_methods_ptr = nullptr;
+@@ -384,20 +394,22 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (lambdas_map.size()) {
+-		function->lambdas.resize(lambdas_map.size());
+-		function->_lambdas_ptr = function->lambdas.ptrw();
++		function->lambdas.resize_uninitialized(lambdas_map.size());
++		function->_lambdas_ptr = function->lambdas.ptr();
+ 		function->_lambdas_count = lambdas_map.size();
+ 		for (const KeyValue<GDScriptFunction *, int> &E : lambdas_map) {
+-			function->lambdas.write[E.value] = E.key;
++			function->lambdas[E.value] = E.key;
+ 		}
+ 	} else {
+ 		function->_lambdas_ptr = nullptr;
  		function->_lambdas_count = 0;
  	}
  
@@ -352,10 +1029,10 @@ index 1b5da0e..58630a7 100644
  	function->_instruction_args_size = instr_args_max;
  
 diff --git a/modules/gdscript/gdscript_cache.cpp b/modules/gdscript/gdscript_cache.cpp
-index efa4ff3..c7c5843 100644
+index efa4ff3..d44707f 100644
 --- a/modules/gdscript/gdscript_cache.cpp
 +++ b/modules/gdscript/gdscript_cache.cpp
-@@ -82,9 +82,24 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
+@@ -82,9 +82,25 @@ Error GDScriptParserRef::raise_status(Status p_new_status) {
  				status = PARSED;
  				String remapped_path = ResourceLoader::path_remap(path);
  				if (remapped_path.has_extension("gdc")) {
@@ -377,11 +1054,12 @@ index efa4ff3..c7c5843 100644
 +					const Ref<GDScript> cached = GDScriptCache::get_cached_script(path);
 +					const bool skip_dep_bodies = cached.is_valid() && cached->is_valid() && cached->get_binary_tokens_source() == tokens;
 +#endif
-+					result = get_parser()->parse_binary(tokens, path, skip_dep_bodies);
++					const GDScript *compiled_script = (cached.is_valid() && cached->is_valid()) ? cached.ptr() : nullptr;
++					result = get_parser()->parse_binary(tokens, path, skip_dep_bodies, false, compiled_script);
  				} else {
  					String source = GDScriptCache::get_source_code(remapped_path);
  					source_hash = source.hash();
-@@ -333,13 +348,13 @@ Ref<GDScript> GDScriptCache::get_shallow_script(const String &p_path, Error &r_e
+@@ -333,13 +349,13 @@ Ref<GDScript> GDScriptCache::get_shallow_script(const String &p_path, Error &r_e
  		return Ref<GDScript>(); // Returns null and does not cache when the script fails to load.
  	}
  
@@ -397,11 +1075,138 @@ index efa4ff3..c7c5843 100644
  	return script;
  }
  
+@@ -359,16 +375,34 @@ Ref<GDScript> GDScriptCache::get_full_script(const String &p_path, Error &r_erro
+ 		}
+ 	}
+ 
++	const String remapped_path = ResourceLoader::path_remap(p_path);
++
+ 	if (script.is_null()) {
+-		script = get_shallow_script(p_path, r_error);
+-		// Only exit early if script failed to load, otherwise let reload report errors.
+-		if (script.is_null()) {
+-			return script;
++#ifndef TOOLS_ENABLED
++		if (!singleton->shallow_gdscript_cache.has(p_path) && remapped_path.has_extension("gdc")) {
++			// Avoid parsing binary .gdc twice (once in get_shallow_script and again in reload).
++			script.instantiate();
++			script->set_path_cache(p_path);
++			if (!p_update_from_disk) {
++				Vector<uint8_t> buffer = get_binary_tokens(remapped_path);
++				if (buffer.is_empty()) {
++					r_error = ERR_FILE_CANT_READ;
++					return Ref<GDScript>();
++				}
++				script->set_binary_tokens_source(buffer);
++			}
++			singleton->shallow_gdscript_cache[p_path] = script;
++		} else
++#endif
++		{
++			script = get_shallow_script(p_path, r_error);
++			// Only exit early if script failed to load, otherwise let reload report errors.
++			if (script.is_null()) {
++				return script;
++			}
+ 		}
+ 	}
+ 
+-	const String remapped_path = ResourceLoader::path_remap(p_path);
+-
+ 	if (p_update_from_disk) {
+ 		if (remapped_path.has_extension("gdc")) {
+ 			Vector<uint8_t> buffer = get_binary_tokens(remapped_path);
 diff --git a/modules/gdscript/gdscript_compiler.cpp b/modules/gdscript/gdscript_compiler.cpp
-index 563d1ac..7ae7a7b 100644
+index 563d1ac..73f525b 100644
 --- a/modules/gdscript/gdscript_compiler.cpp
 +++ b/modules/gdscript/gdscript_compiler.cpp
-@@ -3011,9 +3011,30 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
+@@ -2319,16 +2319,28 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
+ 		}
+ 	}
+ 
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++	uint32_t method_flags = METHOD_FLAGS_DEFAULT;
++#else
+ 	MethodInfo method_info;
++	method_info.name = func_name;
++#endif
+ 
+ 	codegen.function_name = func_name;
+-	method_info.name = func_name;
+ 	codegen.is_static = is_static;
+ 	if (is_abstract) {
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++		method_flags |= METHOD_FLAG_VIRTUAL_REQUIRED;
++#else
+ 		method_info.flags |= METHOD_FLAG_VIRTUAL_REQUIRED;
++#endif
+ 	}
+ 	if (is_static) {
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++		method_flags |= METHOD_FLAG_STATIC;
++#else
+ 		method_info.flags |= METHOD_FLAG_STATIC;
++#endif
+ 	}
+ 	codegen.generator->write_start(p_script, func_name, is_static, rpc_config, return_type);
+ 
+@@ -2342,7 +2354,9 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
+ 			uint32_t par_addr = codegen.generator->add_parameter(parameter->identifier->name, parameter->initializer != nullptr, par_type);
+ 			codegen.parameters[parameter->identifier->name] = GDScriptCodeGenerator::Address(GDScriptCodeGenerator::Address::FUNCTION_PARAMETER, par_addr, par_type);
+ 
++#if !defined(WEB_ENABLED) || defined(DEBUG_ENABLED)
+ 			method_info.arguments.push_back(parameter->get_datatype().to_property_info(parameter->identifier->name));
++#endif
+ 
+ 			if (parameter->initializer != nullptr) {
+ 				optional_parameters++;
+@@ -2351,10 +2365,16 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
+ 
+ 		if (p_func->is_vararg()) {
+ 			vararg_addr = codegen.add_local(p_func->rest_parameter->identifier->name, _gdtype_from_datatype(p_func->rest_parameter->get_datatype(), codegen.script));
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++			method_flags |= METHOD_FLAG_VARARG;
++#else
+ 			method_info.flags |= METHOD_FLAG_VARARG;
++#endif
+ 		}
+ 
++#if !defined(WEB_ENABLED) || defined(DEBUG_ENABLED)
+ 		method_info.default_arguments.append_array(p_func->default_arg_values);
++#endif
+ 	}
+ 
+ 	// Parse initializer if applies.
+@@ -2511,14 +2531,28 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
+ 
+ 	if (p_func) {
+ 		gd_function->return_type = _gdtype_from_datatype(p_func->get_datatype(), p_script);
++#if !defined(WEB_ENABLED) || defined(DEBUG_ENABLED)
+ 		method_info.return_val = p_func->get_datatype().to_property_info(String());
++#endif
+ 
+ 		if (p_func->is_vararg()) {
+ 			gd_function->_vararg_index = vararg_addr.address;
+ 		}
+ 	}
+ 
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++	gd_function->_method_flags = method_flags;
++	if (p_func && !p_func->default_arg_values.is_empty()) {
++		if (!p_func->default_arg_values.is_empty()) {
++			gd_function->_default_arg_values.resize(p_func->default_arg_values.size());
++			for (int i = 0; i < p_func->default_arg_values.size(); i++) {
++				gd_function->_default_arg_values[i] = p_func->default_arg_values[i];
++			}
++		}
++	}
++#else
+ 	gd_function->method_info = method_info;
++#endif
+ 
+ 	if (!is_implicit_initializer && !is_implicit_ready && !p_for_lambda) {
+ 		p_script->member_functions[func_name] = gd_function;
+@@ -3011,9 +3045,30 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
  	for (int i = 0; i < p_class->members.size(); i++) {
  		const GDScriptParser::ClassNode::Member &member = p_class->members[i];
  		if (member.type == member.FUNCTION) {
@@ -433,12 +1238,21 @@ index 563d1ac..7ae7a7b 100644
  			if (err) {
  				return err;
  			}
-@@ -3279,11 +3300,13 @@ void GDScriptCompiler::_get_function_ptr_replacements(HashMap<GDScriptFunction *
+@@ -3184,7 +3239,7 @@ GDScriptCompiler::FunctionLambdaInfo GDScriptCompiler::_get_function_replacement
+ Vector<GDScriptCompiler::FunctionLambdaInfo> GDScriptCompiler::_get_function_lambda_replacement_info(GDScriptFunction *p_func, int p_depth, GDScriptFunction *p_parent_func) {
+ 	Vector<FunctionLambdaInfo> result;
+ 	// Only scrape the lambdas inside p_func.
+-	for (int i = 0; i < p_func->lambdas.size(); ++i) {
++	for (uint32_t i = 0; i < p_func->lambdas.size(); ++i) {
+ 		result.push_back(_get_function_replacement_info(p_func->lambdas[i], i, p_depth + 1, p_func));
+ 	}
+ 	return result;
+@@ -3279,11 +3334,13 @@ void GDScriptCompiler::_get_function_ptr_replacements(HashMap<GDScriptFunction *
  	}
  }
  
 -Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state) {
-+Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state, GDScriptParser *p_mutable_parser, GDScriptAnalyzer *p_analyzer) {
++Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state, GDScriptParser *p_mutable_parser, GDScriptAnalyzer *p_analyzer, bool p_finish_compiling) {
  	err_line = -1;
  	err_column = -1;
  	error = "";
@@ -448,7 +1262,7 @@ index 563d1ac..7ae7a7b 100644
  	main_script = p_script;
  	const GDScriptParser::ClassNode *root = parser->get_tree();
  
-@@ -3302,9 +3325,19 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
+@@ -3302,9 +3359,19 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
  	}
  
  	err = _compile_class(main_script, root, p_keep_state);
@@ -468,8 +1282,23 @@ index 563d1ac..7ae7a7b 100644
  
  	ScriptLambdaInfo new_lambda_info = _get_script_lambda_replacement_info(p_script);
  
+@@ -3316,9 +3383,11 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
+ 		GDScriptCache::add_static_script(p_script);
+ 	}
+ 
+-	err = GDScriptCache::finish_compiling(main_script->path);
+-	if (err) {
+-		_set_error(R"(Failed to compile depended scripts.)", nullptr);
++	if (p_finish_compiling) {
++		err = GDScriptCache::finish_compiling(main_script->path);
++		if (err) {
++			_set_error(R"(Failed to compile depended scripts.)", nullptr);
++		}
+ 	}
+ 	return err;
+ }
 diff --git a/modules/gdscript/gdscript_compiler.h b/modules/gdscript/gdscript_compiler.h
-index ce832f2..4a94a49 100644
+index ce832f2..2dd6998 100644
 --- a/modules/gdscript/gdscript_compiler.h
 +++ b/modules/gdscript/gdscript_compiler.h
 @@ -37,8 +37,12 @@
@@ -490,7 +1319,7 @@ index ce832f2..4a94a49 100644
  	static void convert_to_initializer_type(Variant &p_variant, const GDScriptParser::VariableNode *p_node);
  	static void make_scripts(GDScript *p_script, const GDScriptParser::ClassNode *p_class, bool p_keep_state);
 -	Error compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state = false);
-+	Error compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state = false, GDScriptParser *p_mutable_parser = nullptr, GDScriptAnalyzer *p_analyzer = nullptr);
++	Error compile(const GDScriptParser *p_parser, GDScript *p_script, bool p_keep_state = false, GDScriptParser *p_mutable_parser = nullptr, GDScriptAnalyzer *p_analyzer = nullptr, bool p_finish_compiling = true);
  
  	String get_error() const;
  	int get_error_line() const;
@@ -515,10 +1344,10 @@ index b29b1ce..5e79b4f 100644
  
  void GDScriptLanguage::debug_get_stack_level_members(int p_level, List<String> *p_members, List<Variant> *p_values, int p_max_subitems, int p_max_depth) {
 diff --git a/modules/gdscript/gdscript_function.cpp b/modules/gdscript/gdscript_function.cpp
-index 2925e2d..8872ee3 100644
+index 2925e2d..521f8d1 100644
 --- a/modules/gdscript/gdscript_function.cpp
 +++ b/modules/gdscript/gdscript_function.cpp
-@@ -34,6 +34,44 @@
+@@ -34,6 +34,92 @@
  
  #include "core/object/class_db.h"
  
@@ -531,14 +1360,15 @@ index 2925e2d..8872ee3 100644
 +bool GDScriptFunction::_pack_code(const Vector<int> &p_words) {
 +	const int count = p_words.size();
 +	const int *src = p_words.ptr();
-+	if (count < 32 || compact_code.resize_uninitialized(count) != OK) {
++	if (count < 8) {
 +		return false;
 +	}
-+	uint16_t *dst = compact_code.ptrw();
++	compact_code.resize_uninitialized(count);
++	uint16_t *dst = compact_code.ptr();
 +	for (int i = 0; i < count; i++) {
 +		const uint32_t word = src[i];
 +		if (unlikely(word & ~(COMPACT_MASK | (3u << ADDR_BITS)))) {
-+			compact_code.clear();
++			compact_code.reset();
 +			return false;
 +		}
 +		dst[i] = (word & COMPACT_MASK) | ((word >> ADDR_BITS) << COMPACT_BITS);
@@ -547,23 +1377,70 @@ index 2925e2d..8872ee3 100644
 +}
 +
 +bool GDScriptFunction::_expand_code() {
-+	ERR_FAIL_COND_V(code.resize_uninitialized(_code_size) != OK, false);
-+	int *dst = code.ptrw();
++	code.resize_uninitialized(_code_size);
++	int *dst = code.ptr();
 +	const uint16_t *src = compact_code.ptr();
 +	for (int i = 0; i < _code_size; i++) {
 +		const uint32_t word = src[i];
 +		dst[i] = (word & COMPACT_MASK) | ((word >> COMPACT_BITS) << ADDR_BITS);
 +	}
-+	compact_code.clear();
++	compact_code.reset();
 +	_code_ptr = dst;
 +	return true;
++}
++#endif
++
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++static PropertyInfo _gdtype_to_property_info(const GDScriptDataType &p_type) {
++	PropertyInfo pi;
++	switch (p_type.kind) {
++		case GDScriptDataType::BUILTIN:
++			pi.type = p_type.builtin_type;
++			break;
++		case GDScriptDataType::NATIVE:
++			pi.type = Variant::OBJECT;
++			pi.class_name = p_type.native_type;
++			break;
++		case GDScriptDataType::SCRIPT:
++		case GDScriptDataType::GDSCRIPT:
++			pi.type = Variant::OBJECT;
++			pi.class_name = p_type.native_type;
++			break;
++		case GDScriptDataType::VARIANT:
++		default:
++			pi.type = Variant::NIL;
++			pi.usage |= PROPERTY_USAGE_NIL_IS_VARIANT;
++			break;
++	}
++	return pi;
++}
++
++StringName GDScriptFunction::get_source() const {
++	return _script ? StringName(_script->get_script_path()) : StringName();
++}
++
++MethodInfo GDScriptFunction::get_method_info() const {
++	MethodInfo mi;
++	mi.name = name;
++	mi.flags = _method_flags;
++	mi.return_val = _gdtype_to_property_info(return_type);
++	for (int i = 0; i < _argument_count; i++) {
++		mi.arguments.push_back(i < (int)argument_types.size() ? _gdtype_to_property_info(argument_types[i]) : PropertyInfo());
++	}
++	if (!_default_arg_values.is_empty()) {
++		mi.default_arguments.resize(_default_arg_values.size());
++		for (uint32_t i = 0; i < _default_arg_values.size(); i++) {
++			mi.default_arguments.write[i] = _default_arg_values[i];
++		}
++	}
++	return mi;
 +}
 +#endif
 +
  bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_conversion) const {
  	switch (kind) {
  		case VARIANT: {
-@@ -177,6 +215,9 @@ struct _GDFKCS {
+@@ -177,6 +263,9 @@ struct _GDFKCS {
  };
  
  void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<StringName, int>> *r_stackvars) const {
@@ -573,7 +1450,7 @@ index 2925e2d..8872ee3 100644
  	int oc = 0;
  	HashMap<StringName, _GDFKC> sdmap;
  	for (const StackDebug &sd : stack_debug) {
-@@ -221,6 +262,7 @@ void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<String
+@@ -221,6 +310,7 @@ void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<String
  		p.second = E.pos;
  		r_stackvars->push_back(p);
  	}
@@ -581,11 +1458,42 @@ index 2925e2d..8872ee3 100644
  }
  
  GDScriptFunction::GDScriptFunction() {
+@@ -240,8 +330,8 @@ GDScriptFunction::~GDScriptFunction() {
+ 		memdelete(lambdas[i]);
+ 	}
+ 
+-	for (int i = 0; i < argument_types.size(); i++) {
+-		argument_types.write[i].script_type_ref = Ref<Script>();
++	for (uint32_t i = 0; i < argument_types.size(); i++) {
++		argument_types[i].script_type_ref = Ref<Script>();
+ 	}
+ 	return_type.script_type_ref = Ref<Script>();
+ 
 diff --git a/modules/gdscript/gdscript_function.h b/modules/gdscript/gdscript_function.h
-index 8171a0f..f2555ea 100644
+index 8171a0f..e974a44 100644
 --- a/modules/gdscript/gdscript_function.h
 +++ b/modules/gdscript/gdscript_function.h
-@@ -361,12 +361,22 @@ private:
+@@ -344,11 +344,18 @@ private:
+ 	friend class GDScriptLanguage;
+ 
+ 	StringName name;
++#if !defined(WEB_ENABLED) || defined(DEBUG_ENABLED)
+ 	StringName source;
++#endif
+ 	bool _static = false;
+-	Vector<GDScriptDataType> argument_types;
++	TightLocalVector<GDScriptDataType> argument_types;
+ 	GDScriptDataType return_type;
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++	uint32_t _method_flags = METHOD_FLAGS_DEFAULT;
++	TightLocalVector<Variant> _default_arg_values;
++#else
+ 	MethodInfo method_info;
++#endif
+ 	Variant rpc_config;
+ 
+ 	GDScript *_script = nullptr;
+@@ -361,26 +368,36 @@ private:
  	SelfList<GDScriptFunction> function_list{ this };
  	mutable Variant nil;
  	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
@@ -593,23 +1501,74 @@ index 8171a0f..f2555ea 100644
  	List<StackDebug> stack_debug;
 +#endif
  
+-	Vector<int> code;
+-	Vector<int> default_arguments;
+-	Vector<Variant> constants;
 +#if defined(WEB_ENABLED) && !defined(THREADS_ENABLED) && !defined(DEBUG_ENABLED)
 +	// Only single-threaded Web exports can materialize code without synchronization.
-+	Vector<uint16_t> compact_code;
++	TightLocalVector<uint16_t> compact_code;
 +	bool _pack_code(const Vector<int> &p_words);
 +	bool _expand_code();
 +#endif
- 	Vector<int> code;
- 	Vector<int> default_arguments;
- 	Vector<Variant> constants;
++	TightLocalVector<int> code;
++	TightLocalVector<int> default_arguments;
++	TightLocalVector<Variant> constants;
 +#ifdef DEBUG_ENABLED
  	HashMap<StringName, Variant> constant_map;
+-	Vector<StringName> global_names;
+-	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
+-	Vector<Variant::ValidatedSetter> setters;
+-	Vector<Variant::ValidatedGetter> getters;
+-	Vector<Variant::ValidatedKeyedSetter> keyed_setters;
+-	Vector<Variant::ValidatedKeyedGetter> keyed_getters;
+-	Vector<Variant::ValidatedIndexedSetter> indexed_setters;
+-	Vector<Variant::ValidatedIndexedGetter> indexed_getters;
+-	Vector<Variant::ValidatedBuiltInMethod> builtin_methods;
+-	Vector<Variant::ValidatedConstructor> constructors;
+-	Vector<Variant::ValidatedUtilityFunction> utilities;
+-	Vector<GDScriptUtilityFunctions::FunctionPtr> gds_utilities;
+-	Vector<MethodBind *> methods;
+-	Vector<GDScriptFunction *> lambdas;
 +#endif
- 	Vector<StringName> global_names;
- 	Vector<Variant::ValidatedOperatorEvaluator> operator_funcs;
- 	Vector<Variant::ValidatedSetter> setters;
++	TightLocalVector<StringName> global_names;
++	TightLocalVector<Variant::ValidatedOperatorEvaluator> operator_funcs;
++	TightLocalVector<Variant::ValidatedSetter> setters;
++	TightLocalVector<Variant::ValidatedGetter> getters;
++	TightLocalVector<Variant::ValidatedKeyedSetter> keyed_setters;
++	TightLocalVector<Variant::ValidatedKeyedGetter> keyed_getters;
++	TightLocalVector<Variant::ValidatedIndexedSetter> indexed_setters;
++	TightLocalVector<Variant::ValidatedIndexedGetter> indexed_getters;
++	TightLocalVector<Variant::ValidatedBuiltInMethod> builtin_methods;
++	TightLocalVector<Variant::ValidatedConstructor> constructors;
++	TightLocalVector<Variant::ValidatedUtilityFunction> utilities;
++	TightLocalVector<GDScriptUtilityFunctions::FunctionPtr> gds_utilities;
++	TightLocalVector<MethodBind *> methods;
++	TightLocalVector<GDScriptFunction *> lambdas;
+ 
+ 	int _code_size = 0;
+ 	int _default_arg_count = 0;
+@@ -475,11 +492,19 @@ public:
+ 	};
+ 
+ 	_FORCE_INLINE_ StringName get_name() const { return name; }
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++	StringName get_source() const;
++#else
+ 	_FORCE_INLINE_ StringName get_source() const { return source; }
++#endif
+ 	_FORCE_INLINE_ GDScript *get_script() const { return _script; }
+ 	_FORCE_INLINE_ bool is_static() const { return _static; }
+ 	_FORCE_INLINE_ bool is_vararg() const { return _vararg_index >= 0; }
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++	MethodInfo get_method_info() const;
++#else
+ 	_FORCE_INLINE_ MethodInfo get_method_info() const { return method_info; }
++#endif
+ 	_FORCE_INLINE_ int get_argument_count() const { return _argument_count; }
+ 	_FORCE_INLINE_ Variant get_rpc_config() const { return rpc_config; }
+ 	_FORCE_INLINE_ int get_max_stack_size() const { return _stack_size; }
 diff --git a/modules/gdscript/gdscript_parser.cpp b/modules/gdscript/gdscript_parser.cpp
-index 9037df6..fdd204c 100644
+index 9037df6..d228545 100644
 --- a/modules/gdscript/gdscript_parser.cpp
 +++ b/modules/gdscript/gdscript_parser.cpp
 @@ -214,15 +214,60 @@ GDScriptParser::GDScriptParser() {
@@ -657,10 +1616,10 @@ index 9037df6..fdd204c 100644
  		list = list->next;
 -		memdelete(element);
 +		element->~Node();
-+	}
+ 	}
 +	for (int i = 0; i < node_arenas.size(); i++) {
 +		memfree(node_arenas[i]);
- 	}
++	}
 +	node_arenas.clear();
 +	arena_cur = nullptr;
 +	arena_end = nullptr;
@@ -680,28 +1639,30 @@ index 9037df6..fdd204c 100644
  }
  
 -Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path) {
-+Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency, bool p_defer_bodies) {
++Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency, bool p_defer_bodies, const GDScript *p_compiled_script) {
 +	finish_deferred_bodies();
  	GDScriptTokenizerBuffer *buffer_tokenizer = memnew(GDScriptTokenizerBuffer);
  	Error err = buffer_tokenizer->set_code_buffer(p_binary);
  
-@@ -537,6 +583,9 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
+@@ -537,6 +583,10 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
  	}
  
  	tokenizer = buffer_tokenizer;
 +	compiled_dependency = p_compiled_dependency;
++	compiled_dependency_script = p_compiled_dependency ? p_compiled_script : nullptr;
 +	defer_function_bodies = p_defer_bodies && !p_compiled_dependency;
 +	has_deferred_bodies = false;
  
  	script_path = p_script_path.simplify_path();
  
-@@ -558,16 +607,80 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
+@@ -558,16 +608,81 @@ Error GDScriptParser::parse_binary(const Vector<uint8_t> &p_binary, const String
  	parse_program();
  	pop_multiline();
  
 -	memdelete(buffer_tokenizer);
  	tokenizer = nullptr;
 +	compiled_dependency = false;
++	compiled_dependency_script = nullptr;
 +	defer_function_bodies = false;
  
  	if (errors.is_empty()) {
@@ -777,7 +1738,70 @@ index 9037df6..fdd204c 100644
  GDScriptTokenizer::Token GDScriptParser::advance() {
  	lambda_ended = false; // Empty marker since we're past the end in any case.
  
-@@ -1822,6 +1935,27 @@ GDScriptParser::FunctionNode *GDScriptParser::parse_function(bool p_is_static) {
+@@ -1276,12 +1391,19 @@ GDScriptParser::VariableNode *GDScriptParser::parse_variable(bool p_is_static, b
+ 	}
+ 
+ 	if (match(GDScriptTokenizer::Token::EQUAL)) {
+-		// Initializer.
+-		variable->initializer = parse_expression(false);
+-		if (variable->initializer == nullptr) {
+-			push_error(R"(Expected expression for variable initial value after "=".)");
++		// Initializer. Dependency views only need the explicit member type, not giant literal initializers.
++		if (compiled_dependency && current_class == head && variable->datatype_specifier != nullptr && !variable->infer_datatype &&
++				(check(GDScriptTokenizer::Token::BRACE_OPEN) || check(GDScriptTokenizer::Token::BRACKET_OPEN)) &&
++				static_cast<GDScriptTokenizerBuffer *>(tokenizer)->skip_compiled_initializer(p_allow_property)) {
++			advance();
++			variable->assignments++;
++		} else {
++			variable->initializer = parse_expression(false);
++			if (variable->initializer == nullptr) {
++				push_error(R"(Expected expression for variable initial value after "=".)");
++			}
++			variable->assignments++;
+ 		}
+-		variable->assignments++;
+ 	}
+ 
+ 	if (p_allow_property && match(GDScriptTokenizer::Token::COLON)) {
+@@ -1493,13 +1615,30 @@ GDScriptParser::ConstantNode *GDScriptParser::parse_constant(bool p_is_static) {
+ 	}
+ 
+ 	if (consume(GDScriptTokenizer::Token::EQUAL, R"(Expected initializer after constant name.)")) {
+-		// Initializer.
+-		constant->initializer = parse_expression(false);
+-
+-		if (constant->initializer == nullptr) {
+-			push_error(R"(Expected initializer expression for constant.)");
+-			complete_extents(constant);
+-			return nullptr;
++		// Initializer. For already-compiled dependency scripts, reuse the evaluated COW container
++		// Variant instead of building thousands of AST literal nodes across depended parsers.
++		bool skipped_const = false;
++		if (compiled_dependency && compiled_dependency_script != nullptr && current_class == head &&
++				constant->identifier != nullptr &&
++				(check(GDScriptTokenizer::Token::BRACE_OPEN) || check(GDScriptTokenizer::Token::BRACKET_OPEN))) {
++			const Variant *cv = compiled_dependency_script->get_compiled_constants().getptr(constant->identifier->name);
++			if (cv != nullptr && (cv->get_type() == Variant::DICTIONARY || cv->get_type() == Variant::ARRAY) &&
++					static_cast<GDScriptTokenizerBuffer *>(tokenizer)->skip_compiled_initializer(false)) {
++				LiteralNode *lit = alloc_node<LiteralNode>();
++				lit->value = *cv;
++				complete_extents(lit);
++				constant->initializer = lit;
++				advance();
++				skipped_const = true;
++			}
++		}
++		if (!skipped_const) {
++			constant->initializer = parse_expression(false);
++			if (constant->initializer == nullptr) {
++				push_error(R"(Expected initializer expression for constant.)");
++				complete_extents(constant);
++				return nullptr;
++			}
+ 		}
+ 	} else {
+ 		complete_extents(constant);
+@@ -1822,6 +1961,27 @@ GDScriptParser::FunctionNode *GDScriptParser::parse_function(bool p_is_static) {
  		reset_extents(body, current);
  		complete_extents(body);
  		function->body = body;
@@ -806,7 +1830,7 @@ index 9037df6..fdd204c 100644
  		function->body = parse_suite("function declaration", body);
  	}
 diff --git a/modules/gdscript/gdscript_parser.h b/modules/gdscript/gdscript_parser.h
-index f93c77f..d2be947 100644
+index f93c77f..7f8efb8 100644
 --- a/modules/gdscript/gdscript_parser.h
 +++ b/modules/gdscript/gdscript_parser.h
 @@ -33,6 +33,8 @@
@@ -1027,18 +2051,19 @@ index f93c77f..d2be947 100644
  	List<ParserError> errors;
  
  #ifdef DEBUG_ENABLED
-@@ -1393,6 +1502,10 @@ private:
+@@ -1393,6 +1502,11 @@ private:
  #endif // DEBUG_ENABLED
  
  	GDScriptTokenizer *tokenizer = nullptr;
 +	GDScriptTokenizerBuffer *deferred_tokenizer = nullptr;
++	const GDScript *compiled_dependency_script = nullptr;
 +	bool compiled_dependency = false;
 +	bool defer_function_bodies = false;
 +	bool has_deferred_bodies = false;
  	GDScriptTokenizer::Token previous;
  	GDScriptTokenizer::Token current;
  
-@@ -1470,10 +1583,11 @@ private:
+@@ -1470,10 +1584,11 @@ private:
  
  	template <typename T>
  	T *alloc_node() {
@@ -1053,7 +2078,7 @@ index f93c77f..d2be947 100644
  
  		reset_extents(node, previous);
  		nodes_in_progress.push_back(node);
-@@ -1485,9 +1599,10 @@ private:
+@@ -1485,9 +1600,10 @@ private:
  	// Such nodes don't track their extents as they don't relate to actual tokens.
  	template <typename T>
  	T *alloc_recovery_node() {
@@ -1067,12 +2092,12 @@ index f93c77f..d2be947 100644
  
  		return node;
  	}
-@@ -1630,7 +1745,11 @@ private:
+@@ -1630,7 +1746,11 @@ private:
  
  public:
  	Error parse(const String &p_source_code, const String &p_script_path, bool p_for_completion, bool p_parse_body = true);
 -	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path);
-+	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false, bool p_defer_bodies = false);
++	Error parse_binary(const Vector<uint8_t> &p_binary, const String &p_script_path, bool p_compiled_dependency = false, bool p_defer_bodies = false, const GDScript *p_compiled_script = nullptr);
 +	bool has_deferred_function_bodies() const { return has_deferred_bodies; }
 +	Error parse_deferred_function_body(FunctionNode *p_function);
 +	void release_deferred_function_body(FunctionNode *p_function);
@@ -1081,15 +2106,16 @@ index f93c77f..d2be947 100644
  	bool is_tool() const { return _is_tool; }
  	Ref<GDScriptParserRef> get_depended_parser_for(const String &p_path);
 diff --git a/modules/gdscript/gdscript_tokenizer_buffer.cpp b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-index 01ea731..8ff6113 100644
+index 01ea731..3b07793 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.cpp
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-@@ -85,25 +85,13 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
+@@ -85,25 +85,14 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
  	return token_len;
  }
  
 -GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t *p_buffer) {
-+GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const BinaryToken &p_token) {
++GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(uint32_t p_index) {
++	const BinaryToken &p_token = tokens[p_index];
  	Token token;
 -	const uint8_t *b = p_buffer;
 -
@@ -1103,7 +2129,7 @@ index 01ea731..8ff6113 100644
 -	token.start_line = decode_uint32(b);
 +	const uint32_t token_type = p_token.encoded;
 +	token.type = p_token.type();
-+	token.start_line = p_token.line;
++	token.start_line = _token_line(p_index);
  	token.end_line = token.start_line;
  
 -	token.literal = token.get_name();
@@ -1114,7 +2140,7 @@ index 01ea731..8ff6113 100644
  	switch (token.type) {
  		case GDScriptTokenizer::Token::ANNOTATION:
  		case GDScriptTokenizer::Token::IDENTIFIER: {
-@@ -129,8 +117,17 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t
+@@ -129,8 +118,17 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t
  			}
  			token.literal = constants[constant_pos];
  		} break;
@@ -1134,7 +2160,64 @@ index 01ea731..8ff6113 100644
  	}
  
  	return token;
-@@ -199,6 +196,14 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+@@ -165,27 +163,35 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+ 	total_len -= 16;
+ 
+ 	identifiers.resize(identifier_count);
++	Vector<char32_t> cs;
+ 	for (uint32_t i = 0; i < identifier_count; i++) {
+ 		uint32_t len = decode_uint32(b);
+ 		total_len -= 4;
+ 		ERR_FAIL_COND_V((len * 4u) > (uint32_t)total_len, ERR_INVALID_DATA);
+ 		b += 4;
+-		Vector<uint32_t> cs;
+ 		cs.resize(len);
++		char32_t *cs_w = cs.ptrw();
+ 		for (uint32_t j = 0; j < len; j++) {
+ 			uint8_t tmp[4];
+ 			for (uint32_t k = 0; k < 4; k++) {
+ 				tmp[k] = b[j * 4 + k] ^ 0xb6;
+ 			}
+-			cs.write[j] = decode_uint32(tmp);
++			cs_w[j] = decode_uint32(tmp);
+ 		}
+ 
+-		String s = String::utf32(Span(reinterpret_cast<const char32_t *>(cs.ptr()), len));
++		String s = String::utf32(Span(cs.ptr(), len));
+ 		b += len * 4;
+ 		total_len -= len * 4;
+ 		identifiers.write[i] = s;
+ 	}
+-
++	cs.clear();
++
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++	// Fixed-size direct-mapped COW string intern table deduplicates short UTF-32
++	// literals shared across .gdc files without unbounded growth.
++	static constexpr uint32_t INTERN_SLOTS = 8192;
++	static String intern_cache[INTERN_SLOTS];
++#endif
+ 	constants.resize(constant_count);
+ 	for (uint32_t i = 0; i < constant_count; i++) {
+ 		Variant v;
+@@ -196,9 +202,31 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+ 		}
+ 		b += len;
+ 		total_len -= len;
++#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
++		if (v.get_type() == Variant::STRING) {
++			const String s = v;
++			const int slen = s.length();
++			if (slen > 0 && slen <= 64) {
++				String &slot = intern_cache[s.hash() & (INTERN_SLOTS - 1)];
++				if (slot == s) {
++					v = slot;
++				} else {
++					slot = s;
++				}
++			}
++		}
++#endif
  		constants.write[i] = v;
  	}
  
@@ -1149,13 +2232,20 @@ index 01ea731..8ff6113 100644
  	for (uint32_t i = 0; i < token_line_count; i++) {
  		ERR_FAIL_COND_V(total_len < 8, ERR_INVALID_DATA);
  		uint32_t token_index = decode_uint32(b);
-@@ -217,21 +222,39 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+@@ -217,21 +245,55 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
  		total_len -= 8;
  		token_columns[token_index] = column;
  	}
+-
+-	tokens.resize(token_count);
 +#endif
- 
- 	tokens.resize(token_count);
++
++#ifdef WEB_ENABLED
++	wide_lines.clear();
++	wide_columns.clear();
++#endif
++	ERR_FAIL_COND_V(tokens.resize_uninitialized(token_count) != OK, ERR_OUT_OF_MEMORY);
++	BinaryToken *tok_w = tokens.ptrw();
  	for (uint32_t i = 0; i < token_count; i++) {
 -		int token_len = 5;
 -		if ((*b) & TOKEN_BYTE_MASK) {
@@ -1165,38 +2255,49 @@ index 01ea731..8ff6113 100644
 +		const int token_len = (*b & TOKEN_BYTE_MASK) ? 8 : 5;
  		ERR_FAIL_COND_V(total_len < token_len, ERR_INVALID_DATA);
 -		Token token = _binary_to_token(b);
--		b += token_len;
++		const uint32_t enc = token_len == 8 ? decode_uint32(b) : *b;
++		const uint32_t raw_line = decode_uint32(b + token_len - 4);
++		ERR_FAIL_INDEX_V(Token::Type(enc & TOKEN_MASK), Token::TK_MAX, ERR_INVALID_DATA);
++#ifdef WEB_ENABLED
++		uint32_t packed_line = raw_line;
++		if (unlikely(raw_line >= BinaryToken::LINE_MASK)) {
++			packed_line = BinaryToken::LINE_MASK;
++			wide_lines[i] = raw_line;
++		}
++		tok_w[i] = { enc, packed_line };
++#else
++		tok_w[i] = { enc, raw_line };
++#endif
+ 		b += token_len;
 -		ERR_FAIL_INDEX_V(token.type, Token::TK_MAX, ERR_INVALID_DATA);
-+		const BinaryToken token = { token_len == 8 ? decode_uint32(b) : *b, decode_uint32(b + token_len - 4) };
-+		ERR_FAIL_INDEX_V(token.type(), Token::TK_MAX, ERR_INVALID_DATA);
- 		tokens.write[i] = token;
-+		b += token_len;
+-		tokens.write[i] = token;
  		total_len -= token_len;
  	}
  
 +#ifdef WEB_ENABLED
-+	// Each line start has one column, regardless of the two tables' ordering.
-+	start_columns.clear();
-+	ERR_FAIL_COND_V(start_columns.resize_initialized(token_count) != OK, ERR_OUT_OF_MEMORY);
-+	uint32_t *columns = start_columns.ptrw();
++	// Pack start columns into BinaryToken::line high 12 bits (COL_OVERFLOW marks seen then overflow).
 +	for (uint32_t i = 0; i < token_line_count; i++, layout += 8) {
 +		const uint32_t index = decode_uint32(layout);
 +		ERR_FAIL_UNSIGNED_INDEX_V(index, token_count, ERR_INVALID_DATA);
-+		ERR_FAIL_COND_V(columns[index] || tokens[index].line != decode_uint32(layout + 4), ERR_INVALID_DATA);
-+		columns[index] = UINT32_MAX;
++		ERR_FAIL_COND_V((tok_w[index].line >> BinaryToken::COL_SHIFT) != 0 || _token_line(index) != decode_uint32(layout + 4), ERR_INVALID_DATA);
++		tok_w[index].line |= (BinaryToken::COL_OVERFLOW << BinaryToken::COL_SHIFT);
 +	}
 +	for (uint32_t i = 0; i < token_line_count; i++, layout += 8) {
 +		const uint32_t index = decode_uint32(layout);
 +		const uint32_t column = decode_uint32(layout + 4);
 +		ERR_FAIL_UNSIGNED_INDEX_V(index, token_count, ERR_INVALID_DATA);
-+		ERR_FAIL_COND_V(columns[index] != UINT32_MAX || column == 0 || column == UINT32_MAX, ERR_INVALID_DATA);
-+		columns[index] = column;
++		ERR_FAIL_COND_V((tok_w[index].line >> BinaryToken::COL_SHIFT) != BinaryToken::COL_OVERFLOW || column == 0 || column == UINT32_MAX, ERR_INVALID_DATA);
++		if (likely(column < BinaryToken::COL_OVERFLOW)) {
++			tok_w[index].line = (tok_w[index].line & BinaryToken::LINE_MASK) | (column << BinaryToken::COL_SHIFT);
++		} else {
++			wide_columns[index] = column;
++		}
 +	}
 +#endif
  	ERR_FAIL_COND_V(total_len > 0, ERR_INVALID_DATA);
  
  	return OK;
-@@ -411,6 +434,83 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
+@@ -411,6 +473,121 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
  	indent_stack_stack.pop_back();
  }
  
@@ -1211,12 +2312,7 @@ index 01ea731..8ff6113 100644
 +	int depth = 0;
 +	int end = current;
 +	for (; end < tokens.size(); end++) {
-+#ifdef WEB_ENABLED
-+		if (depth == 0 && start_columns[end] == 1) {
-+#else
-+		const int *column = token_columns.getptr(end);
-+		if (depth == 0 && column && *column == 1) {
-+#endif
++		if (depth == 0 && _token_start_column((uint32_t)end) == 1) {
 +			break;
 +		}
 +		switch (tokens[end].type()) {
@@ -1244,9 +2340,52 @@ index 01ea731..8ff6113 100644
 +	}
 +
 +	current = end;
-+	current_line = tokens[end - 1].line;
++	current_line = _token_line((uint32_t)(end - 1));
 +	pending_indents = 0;
 +	indent_stack.clear();
++	return true;
++}
++
++// Called when GDScriptParser::current is the opening '{' or '[' of a top-level
++// constant or explicitly typed variable initializer in a dependency parser.
++bool GDScriptTokenizerBuffer::skip_compiled_initializer(bool p_allow_colon) {
++	if (last_token_was_newline || pending_indents != 0 || multiline_mode || !indent_stack.is_empty()) {
++		return false;
++	}
++	int depth = 1;
++	int end = current;
++	for (; end < tokens.size(); end++) {
++		switch (tokens[end].type()) {
++			case Token::PARENTHESIS_OPEN:
++			case Token::BRACKET_OPEN:
++			case Token::BRACE_OPEN:
++				depth++;
++				break;
++			case Token::PARENTHESIS_CLOSE:
++			case Token::BRACKET_CLOSE:
++			case Token::BRACE_CLOSE:
++				if (--depth == 0) {
++					goto found_close;
++				}
++				break;
++			default:
++				break;
++		}
++	}
++	return false;
++
++found_close:
++	const int next = end + 1;
++	if (next < tokens.size()) {
++		const bool next_is_newline = _token_start_column((uint32_t)next) != 0;
++		const Token::Type next_type = tokens[next].type();
++		if (!next_is_newline && next_type != Token::SEMICOLON && !(p_allow_colon && next_type == Token::COLON)) {
++			return false;
++		}
++	}
++	current = next;
++	current_line = _token_line((uint32_t)end);
++	last_token_was_newline = false;
 +	return true;
 +}
 +
@@ -1280,76 +2419,97 @@ index 01ea731..8ff6113 100644
  GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  	// Add final newline.
  	if (current >= tokens.size() && !last_token_was_newline) {
-@@ -452,9 +552,15 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
+@@ -452,9 +629,9 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  		return eof;
  	};
  
-+#ifdef WEB_ENABLED
-+	if (!last_token_was_newline && start_columns[current]) {
-+		current_line = tokens[current].line;
-+		const uint32_t current_column = start_columns[current];
-+#else
- 	if (!last_token_was_newline && token_lines.has(current)) {
- 		current_line = token_lines[current];
- 		uint32_t current_column = token_columns[current];
-+#endif
+-	if (!last_token_was_newline && token_lines.has(current)) {
+-		current_line = token_lines[current];
+-		uint32_t current_column = token_columns[current];
++	const uint32_t current_column = !last_token_was_newline ? _token_start_column((uint32_t)current) : 0u;
++	if (current_column) {
++		current_line = _token_line((uint32_t)current);
  
  		// Check if there's a need to indent/dedent.
  		if (!multiline_mode) {
-@@ -488,6 +594,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
+@@ -488,6 +665,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  
  	last_token_was_newline = false;
  
 -	Token token = tokens[current++];
 -	return token;
-+	return _binary_to_token(tokens[current++]);
++	return _binary_to_token((uint32_t)(current++));
  }
 diff --git a/modules/gdscript/gdscript_tokenizer_buffer.h b/modules/gdscript/gdscript_tokenizer_buffer.h
-index 4c2a9f3..1704406 100644
+index 4c2a9f3..d5e8a52 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.h
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.h
-@@ -47,9 +47,23 @@ public:
+@@ -47,9 +47,46 @@ public:
  	Vector<StringName> identifiers;
  	Vector<Variant> constants;
  	Vector<int> continuation_lines;
 +#ifdef WEB_ENABLED
-+	// Line numbers are already part of BinaryToken. Zero marks a continuation.
-+	Vector<uint32_t> start_columns;
++	// Sparse overflow tables for rare files >= 1M lines or columns >= 4095.
++	HashMap<uint32_t, uint32_t> wide_lines;
++	HashMap<uint32_t, uint32_t> wide_columns;
 +	String token_names[Token::TK_MAX];
 +#else
  	HashMap<int, int> token_lines;
  	HashMap<int, int> token_columns;
 -	Vector<Token> tokens;
 +#endif
-+	// Materialize the Variant only when scan() consumes this token. The
-+	// dependency parser can skip a compiled body using just kind and line.
++	// Materialize the Variant only when scan() consumes this token. On Web,
++	// pack 20-bit line + 12-bit start column (0=continuation, 4095=overflow)
++	// into one uint32_t to eliminate the separate start_columns vector.
 +	struct BinaryToken {
 +		uint32_t encoded;
 +		uint32_t line;
 +
++		static constexpr uint32_t LINE_MASK = 0x000FFFFFu;
++		static constexpr uint32_t COL_SHIFT = 20;
++		static constexpr uint32_t COL_OVERFLOW = 0xFFFu;
++
 +		Token::Type type() const { return Token::Type(encoded & TOKEN_MASK); }
 +	};
++	_FORCE_INLINE_ uint32_t _token_line(uint32_t p_index) const {
++#ifdef WEB_ENABLED
++		const uint32_t raw = tokens[p_index].line & BinaryToken::LINE_MASK;
++		return likely(raw != BinaryToken::LINE_MASK) ? raw : wide_lines[p_index];
++#else
++		return tokens[p_index].line;
++#endif
++	}
++	_FORCE_INLINE_ uint32_t _token_start_column(uint32_t p_index) const {
++#ifdef WEB_ENABLED
++		const uint32_t raw = tokens[p_index].line >> BinaryToken::COL_SHIFT;
++		return likely(raw != BinaryToken::COL_OVERFLOW) ? raw : wide_columns[p_index];
++#else
++		const int *col = token_columns.getptr((int)p_index);
++		return col ? (uint32_t)*col : 0u;
++#endif
++	}
 +	Vector<BinaryToken> tokens;
  	int current = 0;
  	uint32_t current_line = 1;
  
-@@ -64,10 +78,13 @@ public:
+@@ -64,10 +101,14 @@ public:
  #endif // TOOLS_ENABLED
  
  	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
 -	Token _binary_to_token(const uint8_t *p_buffer);
-+	Token _binary_to_token(const BinaryToken &p_token);
++	Token _binary_to_token(uint32_t p_index);
  
  public:
  	Error set_code_buffer(const Vector<uint8_t> &p_buffer);
 +	bool skip_compiled_body();
++	bool skip_compiled_initializer(bool p_allow_colon = false);
 +	bool capture_and_skip_compiled_body(int &r_start_token, int &r_start_line, int &r_start_indent);
 +	void restore_compiled_body(int p_start_token, int p_start_line, int p_start_indent);
  	static Vector<uint8_t> parse_code_string(const String &p_code, CompressMode p_compress_mode);
  
  	virtual int get_cursor_line() const override;
 diff --git a/modules/gdscript/gdscript_vm.cpp b/modules/gdscript/gdscript_vm.cpp
-index 6019897..fc8c6fe 100644
+index 6019897..d69923e 100644
 --- a/modules/gdscript/gdscript_vm.cpp
 +++ b/modules/gdscript/gdscript_vm.cpp
 @@ -501,8 +501,14 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
@@ -1368,11 +2528,189 @@ index 6019897..fc8c6fe 100644
  	}
  
  	r_err.error = Callable::CallError::CALL_OK;
+@@ -3931,7 +3937,7 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
+ 						}
+ 					}
+ 
+-					if (EngineDebugger::get_script_debugger()->is_breakpoint(line, source)) {
++					if (EngineDebugger::get_script_debugger()->is_breakpoint(line, get_source())) {
+ 						do_break = true;
+ 					}
+ 
+diff --git a/modules/godot_physics_3d/register_types.cpp b/modules/godot_physics_3d/register_types.cpp
+index 19292f9..09a71a9 100644
+--- a/modules/godot_physics_3d/register_types.cpp
++++ b/modules/godot_physics_3d/register_types.cpp
+@@ -45,8 +45,11 @@ static PhysicsServer3D *_createGodotPhysics3DCallback() {
+ #endif
+ 
+ 	PhysicsServer3D *physics_server_3d = memnew(GodotPhysicsServer3D(using_threads));
+-
++#if defined(WEB_ENABLED) && !defined(THREADS_ENABLED)
++	return physics_server_3d;
++#else
+ 	return memnew(PhysicsServer3DWrapMT(physics_server_3d, using_threads));
++#endif
+ }
+ 
+ void initialize_godot_physics_3d_module(ModuleInitializationLevel p_level) {
+diff --git a/modules/text_server_adv/SCsub b/modules/text_server_adv/SCsub
+index 13f20df..0c5c8f7 100644
+--- a/modules/text_server_adv/SCsub
++++ b/modules/text_server_adv/SCsub
+@@ -140,6 +140,51 @@ if env["builtin_harfbuzz"]:
+ 
+     env_harfbuzz.Prepend(CPPPATH=["#thirdparty/harfbuzz/src"])
+ 
++    if env["platform"] == "web":
++        web_drop_hb = {
++            "src/hb-aat-map.cc",
++            "src/hb-buffer-serialize.cc",
++            "src/hb-buffer-verify.cc",
++            "src/hb-ot-math.cc",
++            "src/hb-ot-meta.cc",
++            "src/hb-style.cc",
++            "src/hb-subset.cc",
++            "src/hb-vector-draw.cc",
++            "src/hb-vector-paint-svg.cc",
++            "src/hb-vector-paint.cc",
++            "src/hb-vector-path.cc",
++            "src/hb-vector.cc",
++            "src/OT/Var/VARC/VARC.cc",
++        }
++        thirdparty_sources = [s for s in thirdparty_sources if not any(s.endswith(d) for d in web_drop_hb)]
++        env_harfbuzz.Append(
++            CPPDEFINES=[
++                "HB_OPTIMIZE_SIZE",
++                "HB_OPTIMIZE_SIZE_MORE",
++                "HB_MINIMIZE_MEMORY_USAGE",
++                "HB_NO_MT",
++                "HB_NO_AAT",
++                "HB_NO_LEGACY",
++                "HB_NO_MATH",
++                "HB_NO_META",
++                "HB_NO_STYLE",
++                "HB_NO_BUFFER_SERIALIZE",
++                "HB_NO_BUFFER_VERIFY",
++                "HB_NO_BUFFER_MESSAGE",
++                "HB_NO_OT_FONT_GLYPH_NAMES",
++                "HB_NO_VAR_COMPOSITES",
++                "HB_NO_UCD_UNASSIGNED",
++                "HB_NO_LAYOUT_RARELY_USED",
++                "HB_NO_LAYOUT_UNUSED",
++                "HB_NO_BITMAP",
++                "HB_NO_MMAP",
++                "HB_NO_OPEN",
++                "HB_NO_GETENV",
++                "HB_NO_SETLOCALE",
++                "HB_NO_ERRNO",
++                "HB_NO_ATEXIT",
++            ]
++        )
+     env_harfbuzz.Append(CPPDEFINES=["HAVE_ICU", "HAVE_ZLIB", "HAVE_PNG"])
+     if env["builtin_icu4c"]:
+         env_harfbuzz.Prepend(CPPPATH=["#thirdparty/icu4c/common/", "#thirdparty/icu4c/i18n/"])
+@@ -466,6 +511,9 @@ if env["builtin_icu4c"]:
+         "i18n/uspoof.cpp",
+         "i18n/uspoof_impl.cpp",
+     ]
++    if env["platform"] == "web":
++        web_drop_icu = {"i18n/scriptset.cpp", "i18n/ucln_in.cpp", "i18n/uspoof.cpp", "i18n/uspoof_impl.cpp"}
++        thirdparty_sources = [s for s in thirdparty_sources if s not in web_drop_icu]
+     thirdparty_sources = [thirdparty_dir + file for file in thirdparty_sources]
+ 
+     if env.editor_build:
+diff --git a/modules/text_server_adv/text_server_adv.cpp b/modules/text_server_adv/text_server_adv.cpp
+index ed59f58..50bcd6c 100644
+--- a/modules/text_server_adv/text_server_adv.cpp
++++ b/modules/text_server_adv/text_server_adv.cpp
+@@ -7856,6 +7856,9 @@ double TextServerAdvanced::_shaped_text_get_underline_thickness(const RID &p_sha
+ }
+ 
+ int64_t TextServerAdvanced::_is_confusable(const String &p_string, const PackedStringArray &p_dict) const {
++#ifdef WEB_ENABLED
++	return -1;
++#else
+ #ifndef ICU_STATIC_DATA
+ 	if (!icu_data_loaded) {
+ 		return -1;
+@@ -7899,9 +7902,13 @@ int64_t TextServerAdvanced::_is_confusable(const String &p_string, const PackedS
+ 	ERR_FAIL_COND_V_MSG(U_FAILURE(status), -1, u_errorName(status));
+ 
+ 	return match_index;
++#endif
+ }
+ 
+ bool TextServerAdvanced::_spoof_check(const String &p_string) const {
++#ifdef WEB_ENABLED
++	return false;
++#else
+ #ifndef ICU_STATIC_DATA
+ 	if (!icu_data_loaded) {
+ 		return false;
+@@ -7925,6 +7932,7 @@ bool TextServerAdvanced::_spoof_check(const String &p_string) const {
+ 	ERR_FAIL_COND_V_MSG(U_FAILURE(status), false, u_errorName(status));
+ 
+ 	return (bitmask != 0);
++#endif
+ }
+ 
+ String TextServerAdvanced::_strip_diacritics(const String &p_string) const {
+@@ -8436,6 +8444,7 @@ TextServerAdvanced::~TextServerAdvanced() {
+ 		FT_Done_FreeType(ft_library);
+ 	}
+ #endif
++#ifndef WEB_ENABLED
+ 	if (sc_spoof != nullptr) {
+ 		uspoof_close(sc_spoof);
+ 		sc_spoof = nullptr;
+@@ -8448,6 +8457,7 @@ TextServerAdvanced::~TextServerAdvanced() {
+ 		uset_close(allowed);
+ 		allowed = nullptr;
+ 	}
++#endif
+ 	for (const KeyValue<String, UBreakIterator *> &bi : line_break_iterators_per_language) {
+ 		ubrk_close(bi.value);
+ 	}
+diff --git a/modules/text_server_adv/text_server_adv.h b/modules/text_server_adv/text_server_adv.h
+index 28637a6..1b2023d 100644
+--- a/modules/text_server_adv/text_server_adv.h
++++ b/modules/text_server_adv/text_server_adv.h
+@@ -62,7 +62,9 @@ GODOT_CLANG_WARNING_PUSH_AND_IGNORE("-Wunnecessary-virtual-specifier")
+ #include <unicode/uloc.h>
+ #include <unicode/unorm2.h>
+ #include <unicode/uscript.h>
++#ifndef WEB_ENABLED
+ #include <unicode/uspoof.h>
++#endif
+ #include <unicode/ustring.h>
+ #include <unicode/utypes.h>
+ 
+@@ -128,9 +130,11 @@ class TextServerAdvanced : public TextServerExtension {
+ 
+ 	static bool icu_data_loaded;
+ 	static PackedByteArray icu_data;
++#ifndef WEB_ENABLED
+ 	mutable USet *allowed = nullptr;
+ 	mutable USpoofChecker *sc_spoof = nullptr;
+ 	mutable USpoofChecker *sc_conf = nullptr;
++#endif
+ 
+ 	mutable HashMap<String, UBreakIterator *> line_break_iterators_per_language;
+ 
 diff --git a/platform/web/detect.py b/platform/web/detect.py
-index 57b79b2..5d2762b 100644
+index 57b79b2..9ce53ae 100644
 --- a/platform/web/detect.py
 +++ b/platform/web/detect.py
-@@ -260,7 +260,8 @@ def configure(env: "SConsEnvironment"):
+@@ -80,6 +80,7 @@ def get_flags():
+         "arch": "wasm32",
+         "target": "template_debug",
+         "builtin_pcre2_with_jit": False,
++        "builtin_certs": False,
+         "vulkan": False,
+         # Embree is heavy and requires too much memory (GH-70621).
+         "module_raycast_enabled": False,
+@@ -260,7 +261,8 @@ def configure(env: "SConsEnvironment"):
          # This setting just makes WebGL 2 APIs available, it does NOT disable WebGL 1.
          env.Append(LINKFLAGS=["-sMAX_WEBGL_VERSION=2"])
          # Allow use to take control of swapping WebGL buffers.
@@ -1382,12 +2720,12 @@ index 57b79b2..5d2762b 100644
          # Disables the use of *glGetProcAddress() which is inefficient.
          # See https://emscripten.org/docs/tools_reference/settings_reference.html#gl-enable-get-proc-address
          env.Append(LINKFLAGS=["-sGL_ENABLE_GET_PROC_ADDRESS=0"])
-@@ -329,7 +330,7 @@ def configure(env: "SConsEnvironment"):
+@@ -329,7 +331,7 @@ def configure(env: "SConsEnvironment"):
      # Allow increasing memory buffer size during runtime. This is efficient
      # when using WebAssembly (in comparison to asm.js) and works well for
      # us since we don't know requirements at compile-time.
 -    env.Append(LINKFLAGS=["-sALLOW_MEMORY_GROWTH=1"])
-+    env.Append(LINKFLAGS=["-sALLOW_MEMORY_GROWTH=1", "-sMEMORY_GROWTH_LINEAR_STEP=4194304"])
++    env.Append(LINKFLAGS=["-sALLOW_MEMORY_GROWTH=1", "-sMEMORY_GROWTH_LINEAR_STEP=1048576"])
  
      # Do not call main immediately when the support code is ready.
      env.Append(LINKFLAGS=["-sINVOKE_RUN=0"])
@@ -1427,241 +2765,264 @@ index 496bf89..a5e27ac 100644
  	}
  #endif
  }
-diff --git a/drivers/gles3/storage/render_scene_buffers_gles3.cpp b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
-index 296206ae..397eefe9 100644
---- a/drivers/gles3/storage/render_scene_buffers_gles3.cpp
-+++ b/drivers/gles3/storage/render_scene_buffers_gles3.cpp
-@@ -461,6 +461,10 @@ void RenderSceneBuffersGLES3::_clear_intermediate_buffers() {
- }
- 
- void RenderSceneBuffersGLES3::check_backbuffer(bool p_need_color, bool p_need_depth) {
-+	if ((!p_need_color && !p_need_depth) || (backbuffer3d.fbo != 0 && (!p_need_color || backbuffer3d.color != 0) && (!p_need_depth || backbuffer3d.depth != 0))) {
-+		return;
-+	}
-+
- 	GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
- 
- 	// Setup our back buffer
-@@ -643,6 +647,7 @@ GLuint RenderSceneBuffersGLES3::get_render_fbo() {
- 	_check_render_buffers();
- 
- 	if (msaa3d.check_fbo_cache) {
-+		texture_storage->render_target_ensure_depth(render_target);
- 		GLuint color = texture_storage->render_target_get_color(render_target);
- 		GLuint depth = texture_storage->render_target_get_depth(render_target);
- 
-@@ -658,6 +663,7 @@ GLuint RenderSceneBuffersGLES3::get_render_fbo() {
- 		// We have an internal buffer, render to our internal buffer!
- 		return internal3d.fbo;
- 	} else {
-+		texture_storage->render_target_ensure_depth(render_target);
- 		rt_fbo = texture_storage->render_target_get_fbo(render_target);
- 	}
- 
-diff --git a/drivers/gles3/rasterizer_canvas_gles3.cpp b/drivers/gles3/rasterizer_canvas_gles3.cpp
-index 3b570522..83884717 100644
---- a/drivers/gles3/rasterizer_canvas_gles3.cpp
-+++ b/drivers/gles3/rasterizer_canvas_gles3.cpp
-@@ -2231,7 +2231,7 @@ void RasterizerCanvasGLES3::canvas_begin(RID p_to_render_target, bool p_to_backb
- 		const Color &col = render_target->clear_color;
- 		glClearColor(col.r, col.g, col.b, render_target->is_transparent ? col.a : 1.0f);
- 
--		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-+		glClear(GL_COLOR_BUFFER_BIT | (render_target->depth != 0 ? (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) : 0));
- 		render_target->clear_requested = false;
- 	}
- 
-diff --git a/drivers/gles3/rasterizer_scene_gles3.cpp b/drivers/gles3/rasterizer_scene_gles3.cpp
-index bf410127..4ed46e14 100644
---- a/drivers/gles3/rasterizer_scene_gles3.cpp
-+++ b/drivers/gles3/rasterizer_scene_gles3.cpp
-@@ -3028,6 +3028,9 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
- 	if (view_count == 1) {
- 		// Resolve if needed.
- 		if (fbo_msaa_3d != 0 && msaa3d_needs_resolve) {
-+			if (fbo_int == 0) {
-+				texture_storage->render_target_ensure_depth(render_target);
+diff --git a/platform/web/js/libs/audio.worklet.js b/platform/web/js/libs/audio.worklet.js
+index 3b94cab..421e340 100644
+--- a/platform/web/js/libs/audio.worklet.js
++++ b/platform/web/js/libs/audio.worklet.js
+@@ -102,6 +102,8 @@ class GodotProcessor extends AudioWorkletProcessor {
+ 		this.notifier = null;
+ 		this.output = null;
+ 		this.output_buffer = new Float32Array();
++		this.read_accum = 0;
++		this.recycle_pool = [];
+ 		this.input = null;
+ 		this.input_buffer = new Float32Array();
+ 		this.port.onmessage = (event) => {
+@@ -135,10 +137,19 @@ class GodotProcessor extends AudioWorkletProcessor {
+ 			this.input = null;
+ 			this.lock = null;
+ 			this.notifier = null;
++			this.read_accum = 0;
++			this.recycle_pool.length = 0;
+ 		} else if (p_cmd === 'start_nothreads') {
+ 			this.output = new RingBuffer(p_data[0], p_data[0].length, false);
++			this.read_accum = 0;
++			this.recycle_pool.length = 0;
+ 		} else if (p_cmd === 'chunk') {
+-			this.output.write(p_data);
++			if (p_data && p_data.length) {
++				this.output.write(p_data);
 +			}
- 			// We can use blit to copy things over
- 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_msaa_3d);
- 
-@@ -3070,6 +3073,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
- 					srgb_white, 0, false, bcs_spec_constants, p_render_data->render_buffers->scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
- 
- 			// Copy depth buffer
-+			texture_storage->render_target_ensure_depth(render_target);
- 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_int);
- 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo_rt);
- 			glBlitFramebuffer(0, 0, internal_size.x, internal_size.y, 0, 0, target_size.x, target_size.y, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
-@@ -3093,6 +3097,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
- 				write_depth = rb->get_internal_depth();
- 			} else {
- 				write_color = texture_storage->render_target_get_color(render_target);
-+				texture_storage->render_target_ensure_depth(render_target);
- 				write_depth = texture_storage->render_target_get_depth(render_target);
- 			}
- 
-@@ -3145,6 +3150,7 @@ void RasterizerSceneGLES3::_render_post_processing(const RenderDataGLES3 *p_rend
- 			}
- 
- 			// Copy depth
-+			texture_storage->render_target_ensure_depth(render_target);
- 			GLuint write_depth = texture_storage->render_target_get_depth(render_target);
- 
- 			glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[0]);
-diff --git a/drivers/gles3/storage/texture_storage.cpp b/drivers/gles3/storage/texture_storage.cpp
-index 83f8e898..c98b21a2 100644
---- a/drivers/gles3/storage/texture_storage.cpp
-+++ b/drivers/gles3/storage/texture_storage.cpp
-@@ -2621,40 +2621,50 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
++			if (p_data && p_data.buffer && p_data.byteOffset === 0 && p_data.buffer.byteLength <= 65536 && this.recycle_pool.length < 4) {
++				this.recycle_pool.push(p_data.buffer);
++			}
  		}
+ 	}
  
- 		// depth
--		if (rt->overridden.depth.is_valid()) {
--			texture = get_texture(rt->overridden.depth);
--			ERR_FAIL_NULL(texture);
--
--			rt->depth = texture->tex_id;
--			rt->depth_has_stencil = rt->overridden.depth_has_stencil;
--		} else {
--			glGenTextures(1, &rt->depth);
--			glBindTexture(texture_target, rt->depth);
-+		bool attach_depth_now = true;
-+#ifdef WEB_ENABLED
-+		if (!rt->overridden.is_overridden && rt->overridden.depth.is_null()) {
-+			rt->depth = 0;
-+			rt->depth_has_stencil = false;
-+			attach_depth_now = false;
-+		}
-+#endif
-+		if (attach_depth_now) {
-+			if (rt->overridden.depth.is_valid()) {
-+				texture = get_texture(rt->overridden.depth);
-+				ERR_FAIL_NULL(texture);
- 
--			if (use_multiview) {
--				glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-+				rt->depth = texture->tex_id;
-+				rt->depth_has_stencil = rt->overridden.depth_has_stencil;
+@@ -181,7 +192,18 @@ class GodotProcessor extends AudioWorkletProcessor {
+ 				this.output.read(this.output_buffer);
+ 				GodotProcessor.write_output(output, this.output_buffer);
+ 				if (!this.threads) {
+-					this.port.postMessage({ 'cmd': 'read', 'data': chunk });
++					this.read_accum += chunk;
++					const batch = Math.min(1024, Math.max(chunk, this.output.buffer.length >> 2));
++					if (this.read_accum >= batch) {
++						const count = this.read_accum;
++						this.read_accum = 0;
++						const rec = this.recycle_pool.length ? this.recycle_pool.pop() : null;
++						if (rec) {
++							this.port.postMessage({ 'cmd': 'read', 'data': count, 'recycle': rec }, [rec]);
++						} else {
++							this.port.postMessage({ 'cmd': 'read', 'data': count });
++						}
++					}
+ 				}
  			} else {
--				glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
--			}
-+				glGenTextures(1, &rt->depth);
-+				glBindTexture(texture_target, rt->depth);
+ 				// this.port.postMessage('Output buffer has not enough frames! Skipping output frame.'); // Uncomment this line to debug output buffer.
+diff --git a/platform/web/js/libs/library_godot_audio.js b/platform/web/js/libs/library_godot_audio.js
+index d1c996e..a8277ed 100644
+--- a/platform/web/js/libs/library_godot_audio.js
++++ b/platform/web/js/libs/library_godot_audio.js
+@@ -1996,7 +1996,16 @@ const GodotAudioWorklet = {
+ 				let wpos = 0;
+ 				let rpos = 0;
+ 				let pending_samples = 0;
+-				const wbuf = new Float32Array(p_out_size);
++				const pool = [];
 +
-+				if (use_multiview) {
-+					glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-+				} else {
-+					glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
++				function takeBuf(len) {
++					for (let i = pool.length - 1; i >= 0; i--) {
++						if (pool[i].byteLength === len * 4) {
++							return new Float32Array(pool.splice(i, 1)[0]);
++						}
++					}
++					return new Float32Array(len);
 +				}
  
--			glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
--			glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
--			glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
--			glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-+				glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-+				glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-+				glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-+				glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+ 				function send(port) {
+ 					if (pending_samples === 0) {
+@@ -2005,20 +2014,21 @@ const GodotAudioWorklet = {
+ 					const buffer = GodotRuntime.heapSub(HEAPF32, p_out_buf, p_out_size);
+ 					const size = buffer.length;
+ 					const tot_sent = pending_samples;
++					const out = takeBuf(tot_sent);
+ 					out_callback(wpos, pending_samples);
+ 					if (wpos + pending_samples >= size) {
+ 						const high = size - wpos;
+-						wbuf.set(buffer.subarray(wpos, size));
++						out.set(buffer.subarray(wpos, size));
+ 						pending_samples -= high;
+ 						wpos = 0;
+ 					}
+ 					if (pending_samples > 0) {
+-						wbuf.set(
++						out.set(
+ 							buffer.subarray(wpos, wpos + pending_samples),
+ 							tot_sent - pending_samples
+ 						);
+ 					}
+-					port.postMessage({ 'cmd': 'chunk', 'data': wbuf.subarray(0, tot_sent) });
++					port.postMessage({ 'cmd': 'chunk', 'data': out }, [out.buffer]);
+ 					wpos += pending_samples;
+ 					pending_samples = 0;
+ 				}
+@@ -2039,7 +2049,10 @@ const GodotAudioWorklet = {
+ 					in_callback(from, recv_buf.length);
+ 					rpos += to_write;
+ 				};
+-				this.consumed = function (size, port) {
++				this.consumed = function (size, port, recycle) {
++					if (recycle && recycle.byteLength && pool.length < 4) {
++						pool.push(recycle);
++					}
+ 					pending_samples += size;
+ 					send(port);
+ 				};
+@@ -2061,7 +2074,8 @@ const GodotAudioWorklet = {
+ 						const read = event.data['data'];
+ 						GodotAudioWorklet.ring_buffer.consumed(
+ 							read,
+-							GodotAudioWorklet.worklet.port
++							GodotAudioWorklet.worklet.port,
++							event.data['recycle']
+ 						);
+ 					} else if (event.data['cmd'] === 'input') {
+ 						const buf = event.data['data'];
+diff --git a/scene/register_scene_types.cpp b/scene/register_scene_types.cpp
+index ffd748c..22bb61d 100644
+--- a/scene/register_scene_types.cpp
++++ b/scene/register_scene_types.cpp
+@@ -874,8 +874,10 @@ void register_scene_types() {
  
--			rt->depth_has_stencil = true;
-+				rt->depth_has_stencil = true;
+ 	GDREGISTER_ABSTRACT_CLASS(Shader);
+ 	GDREGISTER_CLASS(ParticleProcessMaterial);
+-	SceneTree::add_idle_callback(ParticleProcessMaterial::flush_changes);
+-	ParticleProcessMaterial::init_shaders();
++	if constexpr (GD_IS_CLASS_ENABLED(ParticleProcessMaterial)) {
++		SceneTree::add_idle_callback(ParticleProcessMaterial::flush_changes);
++		ParticleProcessMaterial::init_shaders();
++	}
  
--			GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
--		}
-+				GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
-+			}
+ 	GDREGISTER_VIRTUAL_CLASS(Mesh);
+ 	GDREGISTER_CLASS(MeshConvexDecompositionSettings);
+@@ -1368,7 +1370,9 @@ void unregister_scene_types() {
+ 	FogMaterial::cleanup_shader();
+ #endif // _3D_DISABLED
  
- #ifndef IOS_ENABLED
--		if (use_multiview) {
--			glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
--		} else {
-+			if (use_multiview) {
-+				glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
-+			} else {
- #else
--		{
-+			{
- #endif
--			glFramebufferTexture2D(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, texture_target, rt->depth, 0);
-+				glFramebufferTexture2D(GL_FRAMEBUFFER, rt->depth_has_stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, texture_target, rt->depth, 0);
-+			}
- 		}
- 
- 		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-@@ -2663,7 +2673,7 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
- 			if (rt->overridden.color.is_null()) {
- 				GLES3::Utilities::get_singleton()->texture_free_data(rt->color);
- 			}
--			if (rt->overridden.depth.is_null()) {
-+			if (rt->overridden.depth.is_null() && rt->depth != 0) {
- 				GLES3::Utilities::get_singleton()->texture_free_data(rt->depth);
- 			}
- 			rt->fbo = 0;
-@@ -3331,6 +3341,54 @@ GLuint TextureStorage::render_target_get_color(RID p_render_target) const {
- 	}
+-	ParticleProcessMaterial::finish_shaders();
++	if constexpr (GD_IS_CLASS_ENABLED(ParticleProcessMaterial)) {
++		ParticleProcessMaterial::finish_shaders();
++	}
+ 	CanvasItemMaterial::finish_shaders();
+ 	ColorPickerShape::finish_shaders();
+ 	BlitMaterial::cleanup_shader();
+diff --git a/servers/rendering/rendering_server.cpp b/servers/rendering/rendering_server.cpp
+index d2b235f..d982444 100644
+--- a/servers/rendering/rendering_server.cpp
++++ b/servers/rendering/rendering_server.cpp
+@@ -1882,16 +1882,24 @@ int RenderingServer::global_shader_uniform_type_get_shader_datatype(RSE::GlobalS
  }
  
-+void TextureStorage::render_target_ensure_depth(RID p_render_target) {
-+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
-+	ERR_FAIL_NULL(rt);
-+	if (rt->direct_to_screen || rt->depth != 0 || rt->fbo == 0 || rt->size.x <= 0 || rt->size.y <= 0 || rt->overridden.depth.is_valid()) {
-+		return;
-+	}
-+
-+	Config *config = Config::get_singleton();
-+	bool use_multiview = rt->view_count > 1 && config->multiview_supported;
-+	GLenum texture_target = use_multiview ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
-+
-+	glActiveTexture(GL_TEXTURE0);
-+	glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
-+	glGenTextures(1, &rt->depth);
-+	glBindTexture(texture_target, rt->depth);
-+	if (use_multiview) {
-+		glTexImage3D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, rt->view_count, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-+	} else {
-+		glTexImage2D(texture_target, 0, GL_DEPTH24_STENCIL8, rt->size.x, rt->size.y, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
-+	}
-+	glTexParameteri(texture_target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-+	glTexParameteri(texture_target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-+	glTexParameteri(texture_target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-+	glTexParameteri(texture_target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-+	rt->depth_has_stencil = true;
-+	GLES3::Utilities::get_singleton()->texture_allocated_data(rt->depth, rt->size.x * rt->size.y * rt->view_count * 4, "Render target depth texture");
-+
-+#ifndef IOS_ENABLED
-+	if (use_multiview) {
-+		glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, rt->depth, 0, 0, rt->view_count);
-+	} else {
+ RenderingDevice *RenderingServer::get_rendering_device() const {
++#ifdef RD_ENABLED
+ 	// Return the rendering device we're using globally.
+ 	return RenderingDevice::get_singleton();
 +#else
-+	{
++	return nullptr;
 +#endif
-+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, texture_target, rt->depth, 0);
-+	}
-+
-+	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-+	if (status != GL_FRAMEBUFFER_COMPLETE) {
-+		GLES3::Utilities::get_singleton()->texture_free_data(rt->depth);
-+		rt->depth = 0;
-+		rt->depth_has_stencil = false;
-+		WARN_PRINT("Could not attach render target depth texture, status: " + get_framebuffer_error(status));
-+	}
-+	glBindTexture(texture_target, 0);
-+	glBindFramebuffer(GL_FRAMEBUFFER, system_fbo);
-+}
-+
- GLuint TextureStorage::render_target_get_depth(RID p_render_target) const {
- 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
- 	ERR_FAIL_NULL_V(rt, 0);
-diff --git a/drivers/gles3/storage/texture_storage.h b/drivers/gles3/storage/texture_storage.h
-index 2f98843a..7ff6210a 100644
---- a/drivers/gles3/storage/texture_storage.h
-+++ b/drivers/gles3/storage/texture_storage.h
-@@ -711,6 +711,7 @@ public:
+ }
  
- 	GLuint render_target_get_fbo(RID p_render_target) const;
- 	GLuint render_target_get_color(RID p_render_target) const;
-+	void render_target_ensure_depth(RID p_render_target);
- 	GLuint render_target_get_depth(RID p_render_target) const;
- 	bool render_target_get_depth_has_stencil(RID p_render_target) const;
- 	void render_target_set_reattach_textures(RID p_render_target, bool p_reattach_textures) const;
+ RenderingDevice *RenderingServer::create_local_rendering_device() const {
++#ifdef RD_ENABLED
+ 	RenderingDevice *device = RenderingDevice::get_singleton();
+ 	if (!device) {
+ 		return nullptr;
+ 	}
+ 	return device->create_local_device();
++#else
++	return nullptr;
++#endif
+ }
+ 
+ static Vector<Ref<Image>> _get_imgvec(const TypedArray<Image> &p_layers) {
+diff --git a/servers/rendering/rendering_server_default.cpp b/servers/rendering/rendering_server_default.cpp
+index 49b80b1..d3cf20d 100644
+--- a/servers/rendering/rendering_server_default.cpp
++++ b/servers/rendering/rendering_server_default.cpp
+@@ -401,11 +401,13 @@ void RenderingServerDefault::_assign_mt_ids(WorkerThreadPool::TaskID p_pump_task
+ 	server_thread = Thread::get_caller_id();
+ 	server_task_id = p_pump_task_id;
+ 
++#ifdef RD_ENABLED
+ 	RenderingDevice *rd = RenderingDevice::get_singleton();
+ 	if (rd) {
+ 		// This is needed because the main RD is created on the main thread.
+ 		rd->make_current();
+ 	}
++#endif
+ }
+ 
+ void RenderingServerDefault::_thread_exit() {
+diff --git a/servers/text/text_server_extension.cpp b/servers/text/text_server_extension.cpp
+index bfd88ba..8def881 100644
+--- a/servers/text/text_server_extension.cpp
++++ b/servers/text/text_server_extension.cpp
+@@ -32,7 +32,17 @@
+ 
+ #include "core/object/class_db.h" // IWYU pragma: keep. `GDVIRTUAL_BIND` macro.
+ 
++#if defined(WEB_ENABLED) && !defined(WEB_DLINK_ENABLED)
++#undef GDVIRTUAL_CALL
++#define GDVIRTUAL_CALL(...) (false)
++#undef GDVIRTUAL_CALL_PTR
++#define GDVIRTUAL_CALL_PTR(...) (false)
++#undef GDVIRTUAL_IS_OVERRIDDEN
++#define GDVIRTUAL_IS_OVERRIDDEN(...) (false)
++#endif
++
+ void TextServerExtension::_bind_methods() {
++#if !defined(WEB_ENABLED) || defined(WEB_DLINK_ENABLED)
+ 	GDVIRTUAL_BIND(_has_feature, "feature");
+ 	GDVIRTUAL_BIND(_get_name);
+ 	GDVIRTUAL_BIND(_get_features);
+@@ -400,6 +410,7 @@ void TextServerExtension::_bind_methods() {
+ 	GDVIRTUAL_BIND(_parse_structured_text, "parser_type", "args", "text");
+ 
+ 	GDVIRTUAL_BIND(_cleanup);
++#endif
+ }
+ 
+ bool TextServerExtension::has_feature(Feature p_feature) const {
+diff --git a/thirdparty/freetype/include/freetype/config/ftmodule.h b/thirdparty/freetype/include/freetype/config/ftmodule.h
+index b315bab..44773ec 100644
+--- a/thirdparty/freetype/include/freetype/config/ftmodule.h
++++ b/thirdparty/freetype/include/freetype/config/ftmodule.h
+@@ -12,22 +12,28 @@
+ 
+ FT_USE_MODULE( FT_Module_Class, autofit_module_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, tt_driver_class )
++#ifndef FT_WEB_SLIM_MODULES
+ FT_USE_MODULE( FT_Driver_ClassRec, t1_driver_class )
++#endif
+ FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )
++#ifndef FT_WEB_SLIM_MODULES
+ FT_USE_MODULE( FT_Driver_ClassRec, t1cid_driver_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, pfr_driver_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, t42_driver_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, winfnt_driver_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, pcf_driver_class )
+ FT_USE_MODULE( FT_Driver_ClassRec, bdf_driver_class )
++#endif
+ FT_USE_MODULE( FT_Module_Class, psaux_module_class )
+ FT_USE_MODULE( FT_Module_Class, psnames_module_class )
+ FT_USE_MODULE( FT_Module_Class, pshinter_module_class )
+ FT_USE_MODULE( FT_Module_Class, sfnt_module_class )
+ FT_USE_MODULE( FT_Renderer_Class, ft_smooth_renderer_class )
+ FT_USE_MODULE( FT_Renderer_Class, ft_raster1_renderer_class )
++#ifndef FT_WEB_SLIM_MODULES
+ FT_USE_MODULE( FT_Renderer_Class, ft_sdf_renderer_class )
+ FT_USE_MODULE( FT_Renderer_Class, ft_bitmap_sdf_renderer_class )
+ FT_USE_MODULE( FT_Renderer_Class, ft_svg_renderer_class )
++#endif
+ 
+ /* EOF */

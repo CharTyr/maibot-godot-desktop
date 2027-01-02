@@ -944,7 +944,7 @@ static func _tree_base_image(spots: Array[Vector4]) -> Image:
 				bucket.append(spot)
 				max_count = maxi(max_count, bucket.size())
 	# 首列存数量，后续列保留世界坐标、高度、树型和缩放的原始浮点值。
-	var image := Image.create(max_count + 1, TREE_BLOCK_COLS * TREE_BLOCK_ROWS, false, Image.FORMAT_RGBAF)
+	var image := Image.create_empty(max_count + 1, TREE_BLOCK_COLS * TREE_BLOCK_ROWS, false, Image.FORMAT_RGBAF)
 	image.fill(Color(0, 0, 0, 0))
 	for row: int in buckets:
 		var bucket: Array = buckets[row]
@@ -7280,7 +7280,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var b_bot := _make_box_mesh(Vector3(2.80, 0.10, 0.22), Color("#D8B056"), true)
 		b_bot.position = Vector3(0.0, -0.58, 0.02); board_holder.add_child(b_bot)
 		if _harbor_clock_led_img == null:
-			_harbor_clock_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+			_harbor_clock_led_img = Image.create_empty(96, 32, false, Image.FORMAT_RGBA8)
 		_harbor_clock_led_tex = ImageTexture.create_from_image(_harbor_clock_led_img)
 		var b_screen := MeshInstance3D.new()
 		b_screen.name = "HarborClockCountdownScreen"
@@ -9573,7 +9573,7 @@ func sync_harbor_clock_tower(dt_utc8: Dictionary, nye_active: bool, countdown_te
 			_harbor_clock_led_last_txt = clean_txt
 			_harbor_clock_led_last_celeb = is_celebration
 			if _harbor_clock_led_img == null:
-				_harbor_clock_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+				_harbor_clock_led_img = Image.create_empty(96, 32, false, Image.FORMAT_RGBA8)
 			_paint_led_countdown_texture(_harbor_clock_led_tex, clean_txt, is_celebration, _harbor_clock_led_img)
 
 
@@ -9680,7 +9680,7 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 	if booth == "countdown_board" and _m8_led_tex != null and cd_txt != _m8_led_last_txt:
 		_m8_led_last_txt = cd_txt
 		if _m8_led_img == null:
-			_m8_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+			_m8_led_img = Image.create_empty(96, 32, false, Image.FORMAT_RGBA8)
 		_paint_led_countdown_texture(_m8_led_tex, cd_txt, is_celeb, _m8_led_img)
 
 	# Sakura pink canopy & autumn gold tint reusing native catalog variants (strictly hemisphere-aware via IsleClock.get_season_id()!)
@@ -10239,7 +10239,7 @@ func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> vo
 			var top_trim := _make_box_mesh(Vector3(3.38, 0.18, 0.32), Color("#F8D466"), true)
 			top_trim.position = Vector3(0.0, 0.86, 0.0); board_piv.add_child(top_trim)
 			if _m8_led_img == null:
-				_m8_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+				_m8_led_img = Image.create_empty(96, 32, false, Image.FORMAT_RGBA8)
 			_m8_led_tex = ImageTexture.create_from_image(_m8_led_img)
 			var screen := MeshInstance3D.new()
 			var qm := QuadMesh.new()
@@ -10316,7 +10316,7 @@ func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> vo
 
 static func _paint_led_countdown_texture(tex: ImageTexture, txt: String, is_celeb: bool, img_buf: Image = null) -> void:
 	## Renders crisp 96x32 pixel-matrix LED digits onto Countdown Board (reuses persistent img_buf, zero pure black #2B2623!).
-	var img := img_buf if img_buf != null else Image.create(96, 32, false, Image.FORMAT_RGBA8)
+	var img := img_buf if img_buf != null else Image.create_empty(96, 32, false, Image.FORMAT_RGBA8)
 	var bg := Color("#2B2623")
 	var border := Color("#F8D466") if is_celeb else Color("#6C9D78")
 	var fg := Color("#F8D466") if is_celeb else Color("#8FD6A0")

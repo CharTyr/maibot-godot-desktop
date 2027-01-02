@@ -2391,7 +2391,7 @@ func build_plaque_texture(design_id: String) -> ImageTexture:
 	var kind_s := String(sd.get("kind", "s16"))
 	var dim := 32 if kind_s == "p32" else 16
 	var px_hex := String(sd.get("px", ""))
-	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var img := Image.create_empty(dim, dim, false, Image.FORMAT_RGBA8)
 	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
 	if not px_hex.is_empty():
 		var px_arr := IsleDesignsScript.hex_to_px_arr(px_hex, dim)

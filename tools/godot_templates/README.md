@@ -1,25 +1,38 @@
 # MaiValley 自定义精简 Godot 4.7.2 导出模板
 
-Web 单线程模板在 Godot `4.7.2-stable` 上通过 `profile=` 应用 [`custom.py`](./custom.py) 模块裁剪，通过 `build_profile=` 应用 [`web_build_profile.gdbuild`](./web_build_profile.gdbuild) Web 类级裁剪（剔除 335 个运行期零引用的 2D 游戏节点、骨骼/IK/动画状态机、3D 刚体/载具/GI/粒子、闲置高级控件及 WebGL2 端未使用的 `RenderingDevice` / `RD*` 绑定），并叠加 [依赖解析与内存优化补丁](./web-compiled-dependencies.patch)。在非编辑器构建中，`GDScriptCache::get_parser()` 仅提供浅层类声明与依赖视图并零拷贝复用已缓存的 `binary_tokens`，跳过 `.gdc` 依赖视图中有显式返回类型的顶层多行函数体（允许内部匿名函数，遇到 `await`、`class`、推断返回类型、嵌套类、单行函数或边界不明时走完整解析）；`GDScript::reload()` 对同类顶层函数体启用**逐函数流式编译**——首遍仅建类头与签名 AST，编译期在可复用 64 KiB Scratch Arena 中逐个恢复词法位置、解析、分析（含嵌套捕获 lambda 队列）并生成字节码后立即重置回收，随后在 `_static_init()` 前作用域释放全部解析器与常驻 `binary_tokens` 缓冲（保留哈希及按需回读）；同时将 `GDScriptParser::DataType::enum_values` 改为 4 字节懒分配写时拷贝包装、紧缩 `Node`/`ExpressionNode` 对齐布局、为 AST 节点启用渐进式（4→8→16→32→64 KiB）Bump Arena 块池、将仅调试器读取的 `GDScriptFunction::constant_map` / `stack_debug` 收进 `DEBUG_ENABLED`，并在 Web 链接阶段将 Emscripten 堆扩容设为固定 4 MiB 线性步长（`-sMEMORY_GROWTH_LINEAR_STEP=4194304`）以消除大堆 `+20%` 几何过量预留；渲染侧针对 `WEB_ENABLED` 在 `ShaderGLES3::_initialize_version()` 启用变体按需懒编译（跳过未绘制的默认变体预编译，消除 90+ 闲置 WebGL2 着色器与 ANGLE Metal 管线），修复 `RenderSceneBuffersGLES3::check_backbuffer()` 在 FBO 与附件已就绪后仍每帧触发同步 GPU 往返 `glCheckFramebufferStatus()` 的缺陷，并在单线程 Web 构建下关闭 `explicitSwapControl` 与 `-sOFFSCREEN_FRAMEBUFFER=1`（配合 `godot/project.godot` 的 `window/per_pixel_transparency/allowed.web=false` 与 `rendering/driver/depth_prepass/enable.web=false`），同时在 `WEB_ENABLED` 下对非覆写 `RenderTarget` 启用延迟深度/模板纹理分配（`TextureStorage::render_target_ensure_depth()` 仅在 3D 实际渲染或拷贝深度到该目标时再创建并挂载 `GL_DEPTH24_STENCIL8`，且 2D 清屏跳过无深度目标的深度/模板清除），消除纯 2D 视口（主 2D 画布与 UI `SubViewport`）约 `~5.2–6.2 MiB` 闲置深度显存、额外离屏 FBO、`preserveDrawingBuffer`、冗余不透明深度预通道与每帧全屏拷贝。
+Web 单线程模板基于 Godot `4.7.2-stable`，使用 `profile=` 加载 [模块配置](./custom.py)，用 `build_profile=` 加载 [Web 类配置](./web_build_profile.gdbuild)，再应用 [引擎补丁](./web-compiled-dependencies.patch)。桌面构建只应用补丁的 GDScript 部分。
 
-补丁还将语法节点类型中的方法签名副本限定在编辑器构建中，供代码补全使用。Web 导出保留编译后的方法参数、默认值和信号定义。下方浏览器回归会调用带默认参数的方法、连接并触发信号，并通过 `get_method_list()` 和 `get_signal_list()` 检查运行时签名。
+### Web 内存与加载
 
-读取二进制脚本时，词法缓冲区每项只保存编码和行号，共 8 字节。解析器读到该项时再还原完整词法单元，跳过已编译的函数体时无需构造其中的字面量。导出格式保持不变。浏览器回归覆盖大于 255 的标识符和常量索引、中文、`StringName`、`NodePath`、64 位整数、浮点值，以及裁剪后保留的全部核心能力（中文 `FontFile`/`FontVariation`、`TextEdit` 换行、RSA-2048 `Crypto`、`RegEx`、`WebSocketPeer`/`TLSOptions`、Ogg Vorbis、WebP `.ctex`、Zstd、`Geometry2D` 与 3D 物理）。
+- **指令存储**。单线程 Web 发布版将尚未运行的函数指令按 16 位存放。每个指令字保留低 14 位和地址类型的 2 位。只要有一个字无法完整还原，整个函数就沿用 32 位。少于 32 个字的函数也保持原样。首次调用时恢复可写的 32 位指令并释放压缩副本，后续调用沿用原解释器和动态运算缓存。
+- **脚本加载**。二进制脚本格式保持不变。读取时复用每个词法单元自带的行号，用按索引访问的列号表标记逻辑行首，校验两张原始表的对应关系。关键字和标点的名称在同一个脚本解析器内复用。依赖分析只读取需要的声明，符合条件的函数逐个解析、编译并释放语法树，协程和无法判断边界的函数仍完整解析。WASM 线性内存按 4 MiB 扩展。
+- **WebGL2**。着色器变体按绘制需求编译。程序链接成功后立即分离并删除顶点和片元着色器对象，保留已链接的绘制程序。单线程构建直接使用不透明画布，关闭多余的离屏拷贝和深度预通道，复用已验证的帧缓冲，纯 2D 视口延迟分配深度纹理。
+
+### 验证
+
+运行下方的 `check_web_dependencies.py` 检查真实导出包的脚本、超长分支、动态运算缓存、闭包、协程、反射、信号、字体排版和 WebGL2 对象释放。使用同一版本的资源包、浏览器、窗口和世界种子对照两版模板。
+
+```bash
+python3 tools/benchmark_web.py --dist web-dist --runs 1 --title-only
+python3 tools/benchmark_web.py --dist web-dist --runs 1 --profile --minute --seed 20261223
+```
+
+macOS 的 `sustained.resources` 在每段移镜结束时读取一次渲染进程的物理占用，报告 34 个样本的中位数和 P95。生命周期峰值包含启动阶段。WASM 容量、进程 RSS 和独立 GPU 进程 RSS 分列记录，不能累加。MiB 换算为十进制 MB 时乘以 1.048576。
 
 ## 1. 模块裁剪配置
 
 [`custom.py`](./custom.py) 定义实际启用的模块裁剪配置。Godot 4.7.2 通过 SCons 的 `profile=` 参数或源码根目录的 `custom.py` 读取配置，`custom_py=` 不会加载该文件（CI 与本地命令已统一改为 `profile=`）。
 
-基于全仓 `godot/` 283 份运行期 `.gd` 脚本与 402 份 `.import` 资源的真实符号扫描：
+基于全仓 `godot/` 308 份运行期 `.gd` 脚本与 402 份 `.import` 资源的真实符号扫描：
 
 | 类别 | 模块 / 选项 | 状态 | 依据 |
 | --- | --- | --- | --- |
 | 3D 与物理 | `disable_3d="no"`, `module_godot_physics_3d_enabled="yes"` | 保留 | 海岛/湖区 3D 体素世界与 `StaticBody3D`/`Area3D`/`CollisionShape3D` 拾取碰撞 |
 | 兼容接口与几何 | `deprecated="yes"`, `builtin_clipper2`（默认启用） | 保留 | 兼容运行期脚本中 `Image.create()` 等既有调用及 `Geometry2D.intersect_polygons()` |
-| 脚本与字体 | `module_gdscript_enabled="yes"`, `module_freetype_enabled="yes"`, `module_text_server_fb_enabled="yes"` | 保留 | 以轻量 fallback text server 替代约 `~10 MiB` 的 ICU/HarfBuzz `text_server_adv`，简中/英文/像素字体不受影响 |
+| 脚本与字体 | `module_gdscript_enabled="yes"`, `module_freetype_enabled="yes"`, `module_text_server_adv_enabled="yes"` | 保留 | 保留 ICU/HarfBuzz 排版，维持中文、拉丁字母和数字混排时的字距 |
 | 鉴权与联机 | `module_mbedtls_enabled="yes"`, `module_websocket_enabled="yes"`, `module_regex_enabled="yes"` | 保留 | 海港 RSA-2048 `Crypto`/`CryptoKey` 身份签名、HTTPS/WSS 通信与 `WebSocketPeer` 中继 |
 | 音频与纹理 | `module_ogg_enabled="yes"`, `module_vorbis_enabled="yes"`, `module_webp_enabled="yes"` | 保留 | 35 条零接缝 `.ogg` 自然音景循环，以及 Godot 4 `.ctex` 无损纹理所需的 WebP 解码器 |
-| 顶层子系统与文本 | `disable_physics_2d="yes"`, `disable_navigation_2d/3d="yes"`, `disable_xr="yes"`, `brotli="no"`, `minizip="no"`, `text_server_adv`, `openxr`, `webxr`, `mobile_vr`, `navigation_2d/3d`, `csg`, `gridmap`, `godot_physics_2d`, `jolt_physics` | 裁剪 | 全仓 0 引用（寻路为自研 `IsleTileNav`，无 WOFF2/Brotli） |
+| 顶层子系统与文本 | `disable_physics_2d="yes"`, `disable_navigation_2d/3d="yes"`, `disable_xr="yes"`, `brotli="no"`, `minizip="no"`, `text_server_fb`, `openxr`, `webxr`, `mobile_vr`, `navigation_2d/3d`, `csg`, `gridmap`, `godot_physics_2d`, `jolt_physics` | 裁剪 | 全仓 0 引用（寻路为自研 `IsleTileNav`，无 WOFF2/Brotli） |
 | 多人/音视频/导入器 | `jsonrpc`, `enet`, `multiplayer`, `webrtc`, `upnp`, `theora`, `mp3`, `interactive_music`, `camera`, `noise`, `gltf`, `fbx`, `zip`, `msdfgen`, `visual_shader`, `objectdb_profiler` | 裁剪 | 全仓 0 引用（网关为自研 NDJSON；`.glb` 在导出期已转为 `.scn`；像素字无 MSDF） |
 | 冗余图像/烘焙 | `astcenc`, `hdr`, `dds`, `ktx`, `tga`, `bmp`, `tinyexr`, `jpg`, `svg`, `basis_universal`, `bcdec`, `betsy`, `cvtt`, `etcpak`, `vhacd`, `xatlas_unwrap`, `meshoptimizer`, `lightmapper_rd`, `raycast` | 裁剪 | 运行期仅需 PNG/WebP `.ctex` 与内置着色器 |
 

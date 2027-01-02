@@ -9,6 +9,7 @@ at check-in with fixed Godot user arguments. All pages use a disposable profile.
 settled title on both visits and presses Enter on the second visit to verify a real slot opens.
 --profile adds renderer/GPU-process CPU time and RSS, plus WebGL work counters.
 On macOS it also reports the renderer's physical footprint and lifetime peak.
+With --profile --minute it samples footprint after each camera leg as well.
 --check-pan inspects Chrome composited images in a separate run from frame timing.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
@@ -238,6 +239,7 @@ def summarize(stamps, minimum_ms):
 
 
 def measure(page, scene, probe=None, idle_seconds=3):
+    footprints = []
     if probe:
         before = probe.snapshot()
         start = monotonic()
@@ -252,6 +254,11 @@ def measure(page, scene, probe=None, idle_seconds=3):
             page.keyboard.down(key)
             page.wait_for_timeout(min(1800, duration - elapsed))
             page.keyboard.up(key)
+            if probe and scene == "sustained":
+                # Read OS accounting between moves, without a browser round trip.
+                sample = physical_footprint(probe.pid)
+                if sample:
+                    footprints.append(sample["renderer_footprint_mib"])
     elif scene == "zoom":
         duration = 2300
         for delta in (-120, -120, 120, 120):
@@ -267,6 +274,12 @@ def measure(page, scene, probe=None, idle_seconds=3):
     result = {source: summarize(data[source], duration - 200) for source in ("raf", "webgl")}
     if probe:
         result["resources"] = {**counters, **data["resources"]}
+        if footprints:
+            result["resources"].update(
+                renderer_footprint_samples=len(footprints),
+                renderer_footprint_median_mib=round(median(footprints), 1),
+                renderer_footprint_p95_mib=sorted(footprints)[ceil(len(footprints) * 0.95) - 1],
+            )
     return result
 
 

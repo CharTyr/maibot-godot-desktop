@@ -1,8 +1,41 @@
 diff --git a/drivers/gles3/shader_gles3.cpp b/drivers/gles3/shader_gles3.cpp
-index 4fe333e..42e38d6 100644
+index 4fe333e..ab212a1 100644
 --- a/drivers/gles3/shader_gles3.cpp
 +++ b/drivers/gles3/shader_gles3.cpp
-@@ -709,9 +709,11 @@ void ShaderGLES3::_initialize_version(Version *p_version) {
+@@ -464,6 +464,17 @@ void ShaderGLES3::_compile_specialization(Version::Specialization &spec, uint32_
+ 		ERR_FAIL();
+ 	}
+ 
++#ifdef WEB_ENABLED
++	// Linking owns the executable. Keeping the stages attached also keeps
++	// WebGL's source strings and compiler objects alive for the whole scene.
++	glDetachShader(spec.id, spec.vert_id);
++	glDetachShader(spec.id, spec.frag_id);
++	glDeleteShader(spec.vert_id);
++	glDeleteShader(spec.frag_id);
++	spec.vert_id = 0;
++	spec.frag_id = 0;
++#endif
++
+ 	_get_uniform_locations(spec, p_version);
+ 
+ 	spec.ok = true;
+@@ -690,8 +701,12 @@ void ShaderGLES3::_clear_version(Version *p_version) {
+ 	for (int i = 0; i < variant_count; i++) {
+ 		for (KeyValue<uint64_t, Version::Specialization> &kv : p_version->variants[i]) {
+ 			if (kv.value.id != 0) {
+-				glDeleteShader(kv.value.vert_id);
+-				glDeleteShader(kv.value.frag_id);
++				if (kv.value.vert_id) {
++					glDeleteShader(kv.value.vert_id);
++				}
++				if (kv.value.frag_id) {
++					glDeleteShader(kv.value.frag_id);
++				}
+ 				glDeleteProgram(kv.value.id);
+ 			}
+ 		}
+@@ -709,9 +724,11 @@ void ShaderGLES3::_initialize_version(Version *p_version) {
  	p_version->variants.reserve(variant_count);
  	for (int i = 0; i < variant_count; i++) {
  		p_version->variants.push_back(AHashMap<uint64_t, Version::Specialization>());
@@ -274,7 +307,7 @@ index dee19ff..74df593 100644
  	Variant make_variable_default_value(GDScriptParser::VariableNode *p_variable);
  
 diff --git a/modules/gdscript/gdscript_byte_codegen.cpp b/modules/gdscript/gdscript_byte_codegen.cpp
-index 1b5da0e..eac6a0c 100644
+index 1b5da0e..58630a7 100644
 --- a/modules/gdscript/gdscript_byte_codegen.cpp
 +++ b/modules/gdscript/gdscript_byte_codegen.cpp
 @@ -200,9 +200,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
@@ -289,7 +322,24 @@ index 1b5da0e..eac6a0c 100644
  	} else {
  		function->_constants_ptr = nullptr;
  		function->_constant_count = 0;
-@@ -395,9 +397,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+@@ -222,9 +224,14 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
+ 	}
+ 
+ 	if (opcodes.size()) {
+-		function->code = opcodes;
+-		function->_code_ptr = &function->code.write[0];
+ 		function->_code_size = opcodes.size();
++#if defined(WEB_ENABLED) && !defined(THREADS_ENABLED) && !defined(DEBUG_ENABLED)
++		if (!function->_pack_code(opcodes))
++#endif
++		{
++			function->code = opcodes;
++			function->_code_ptr = &function->code.write[0];
++		}
+ 
+ 	} else {
+ 		function->_code_ptr = nullptr;
+@@ -395,9 +402,11 @@ GDScriptFunction *GDScriptByteCodeGenerator::write_end() {
  		function->_lambdas_count = 0;
  	}
  
@@ -465,10 +515,55 @@ index b29b1ce..5e79b4f 100644
  
  void GDScriptLanguage::debug_get_stack_level_members(int p_level, List<String> *p_members, List<Variant> *p_values, int p_max_subitems, int p_max_depth) {
 diff --git a/modules/gdscript/gdscript_function.cpp b/modules/gdscript/gdscript_function.cpp
-index 2925e2d..da9a83a 100644
+index 2925e2d..8872ee3 100644
 --- a/modules/gdscript/gdscript_function.cpp
 +++ b/modules/gdscript/gdscript_function.cpp
-@@ -177,6 +177,9 @@ struct _GDFKCS {
+@@ -34,6 +34,44 @@
+ 
+ #include "core/object/class_db.h"
+ 
++#if defined(WEB_ENABLED) && !defined(THREADS_ENABLED) && !defined(DEBUG_ENABLED)
++// The compiler uses 24 index bits and an address tag. Only fold words that
++// round-trip exactly, including jump offsets and non-address immediates.
++static constexpr unsigned int COMPACT_BITS = 14;
++static constexpr uint32_t COMPACT_MASK = (1u << COMPACT_BITS) - 1;
++
++bool GDScriptFunction::_pack_code(const Vector<int> &p_words) {
++	const int count = p_words.size();
++	const int *src = p_words.ptr();
++	if (count < 32 || compact_code.resize_uninitialized(count) != OK) {
++		return false;
++	}
++	uint16_t *dst = compact_code.ptrw();
++	for (int i = 0; i < count; i++) {
++		const uint32_t word = src[i];
++		if (unlikely(word & ~(COMPACT_MASK | (3u << ADDR_BITS)))) {
++			compact_code.clear();
++			return false;
++		}
++		dst[i] = (word & COMPACT_MASK) | ((word >> ADDR_BITS) << COMPACT_BITS);
++	}
++	return true;
++}
++
++bool GDScriptFunction::_expand_code() {
++	ERR_FAIL_COND_V(code.resize_uninitialized(_code_size) != OK, false);
++	int *dst = code.ptrw();
++	const uint16_t *src = compact_code.ptr();
++	for (int i = 0; i < _code_size; i++) {
++		const uint32_t word = src[i];
++		dst[i] = (word & COMPACT_MASK) | ((word >> COMPACT_BITS) << ADDR_BITS);
++	}
++	compact_code.clear();
++	_code_ptr = dst;
++	return true;
++}
++#endif
++
+ bool GDScriptDataType::is_type(const Variant &p_variant, bool p_allow_implicit_conversion) const {
+ 	switch (kind) {
+ 		case VARIANT: {
+@@ -177,6 +215,9 @@ struct _GDFKCS {
  };
  
  void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<StringName, int>> *r_stackvars) const {
@@ -478,7 +573,7 @@ index 2925e2d..da9a83a 100644
  	int oc = 0;
  	HashMap<StringName, _GDFKC> sdmap;
  	for (const StackDebug &sd : stack_debug) {
-@@ -221,6 +224,7 @@ void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<String
+@@ -221,6 +262,7 @@ void GDScriptFunction::debug_get_stack_member_state(int p_line, List<Pair<String
  		p.second = E.pos;
  		r_stackvars->push_back(p);
  	}
@@ -487,10 +582,10 @@ index 2925e2d..da9a83a 100644
  
  GDScriptFunction::GDScriptFunction() {
 diff --git a/modules/gdscript/gdscript_function.h b/modules/gdscript/gdscript_function.h
-index 8171a0f..24b55f7 100644
+index 8171a0f..f2555ea 100644
 --- a/modules/gdscript/gdscript_function.h
 +++ b/modules/gdscript/gdscript_function.h
-@@ -361,12 +361,16 @@ private:
+@@ -361,12 +361,22 @@ private:
  	SelfList<GDScriptFunction> function_list{ this };
  	mutable Variant nil;
  	TightLocalVector<Pair<int, Variant::Type>> temporary_slots;
@@ -498,6 +593,12 @@ index 8171a0f..24b55f7 100644
  	List<StackDebug> stack_debug;
 +#endif
  
++#if defined(WEB_ENABLED) && !defined(THREADS_ENABLED) && !defined(DEBUG_ENABLED)
++	// Only single-threaded Web exports can materialize code without synchronization.
++	Vector<uint16_t> compact_code;
++	bool _pack_code(const Vector<int> &p_words);
++	bool _expand_code();
++#endif
  	Vector<int> code;
  	Vector<int> default_arguments;
  	Vector<Variant> constants;
@@ -980,10 +1081,10 @@ index f93c77f..d2be947 100644
  	bool is_tool() const { return _is_tool; }
  	Ref<GDScriptParserRef> get_depended_parser_for(const String &p_path);
 diff --git a/modules/gdscript/gdscript_tokenizer_buffer.cpp b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-index 01ea731..564c4a1 100644
+index 01ea731..8ff6113 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.cpp
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.cpp
-@@ -85,18 +85,11 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
+@@ -85,25 +85,13 @@ int GDScriptTokenizerBuffer::_token_to_binary(const Token &p_token, Vector<uint8
  	return token_len;
  }
  
@@ -1005,8 +1106,54 @@ index 01ea731..564c4a1 100644
 +	token.start_line = p_token.line;
  	token.end_line = token.start_line;
  
- 	token.literal = token.get_name();
-@@ -220,15 +213,13 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+-	token.literal = token.get_name();
+-	if (token.type == Token::CONST_NAN) {
+-		token.literal = String("NAN"); // Special case since name and notation are different.
+-	}
+-
+ 	switch (token.type) {
+ 		case GDScriptTokenizer::Token::ANNOTATION:
+ 		case GDScriptTokenizer::Token::IDENTIFIER: {
+@@ -129,8 +117,17 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::_binary_to_token(const uint8_t
+ 			}
+ 			token.literal = constants[constant_pos];
+ 		} break;
+-		default:
+-			break;
++		default: {
++#ifdef WEB_ENABLED
++			String &literal = token_names[token.type];
++			if (literal.is_empty()) {
++				literal = token.type == Token::CONST_NAN ? "NAN" : token.get_name();
++			}
++			token.literal = literal;
++#else
++			token.literal = token.type == Token::CONST_NAN ? "NAN" : token.get_name();
++#endif
++		} break;
+ 	}
+ 
+ 	return token;
+@@ -199,6 +196,14 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+ 		constants.write[i] = v;
+ 	}
+ 
++#ifdef WEB_ENABLED
++	// Defer both tables until their indices can be checked against the tokens.
++	ERR_FAIL_COND_V(token_line_count > uint32_t(total_len) / 16, ERR_INVALID_DATA);
++	const uint8_t *layout = b;
++	b += token_line_count * 16;
++	total_len -= token_line_count * 16;
++	ERR_FAIL_COND_V(token_count > uint32_t(total_len) / 5, ERR_INVALID_DATA);
++#else
+ 	for (uint32_t i = 0; i < token_line_count; i++) {
+ 		ERR_FAIL_COND_V(total_len < 8, ERR_INVALID_DATA);
+ 		uint32_t token_index = decode_uint32(b);
+@@ -217,21 +222,39 @@ Error GDScriptTokenizerBuffer::set_code_buffer(const Vector<uint8_t> &p_buffer)
+ 		total_len -= 8;
+ 		token_columns[token_index] = column;
+ 	}
++#endif
  
  	tokens.resize(token_count);
  	for (uint32_t i = 0; i < token_count; i++) {
@@ -1027,7 +1174,29 @@ index 01ea731..564c4a1 100644
  		total_len -= token_len;
  	}
  
-@@ -411,6 +402,79 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
++#ifdef WEB_ENABLED
++	// Each line start has one column, regardless of the two tables' ordering.
++	start_columns.clear();
++	ERR_FAIL_COND_V(start_columns.resize_initialized(token_count) != OK, ERR_OUT_OF_MEMORY);
++	uint32_t *columns = start_columns.ptrw();
++	for (uint32_t i = 0; i < token_line_count; i++, layout += 8) {
++		const uint32_t index = decode_uint32(layout);
++		ERR_FAIL_UNSIGNED_INDEX_V(index, token_count, ERR_INVALID_DATA);
++		ERR_FAIL_COND_V(columns[index] || tokens[index].line != decode_uint32(layout + 4), ERR_INVALID_DATA);
++		columns[index] = UINT32_MAX;
++	}
++	for (uint32_t i = 0; i < token_line_count; i++, layout += 8) {
++		const uint32_t index = decode_uint32(layout);
++		const uint32_t column = decode_uint32(layout + 4);
++		ERR_FAIL_UNSIGNED_INDEX_V(index, token_count, ERR_INVALID_DATA);
++		ERR_FAIL_COND_V(columns[index] != UINT32_MAX || column == 0 || column == UINT32_MAX, ERR_INVALID_DATA);
++		columns[index] = column;
++	}
++#endif
+ 	ERR_FAIL_COND_V(total_len > 0, ERR_INVALID_DATA);
+ 
+ 	return OK;
+@@ -411,6 +434,83 @@ void GDScriptTokenizerBuffer::pop_expression_indented_block() {
  	indent_stack_stack.pop_back();
  }
  
@@ -1042,8 +1211,12 @@ index 01ea731..564c4a1 100644
 +	int depth = 0;
 +	int end = current;
 +	for (; end < tokens.size(); end++) {
++#ifdef WEB_ENABLED
++		if (depth == 0 && start_columns[end] == 1) {
++#else
 +		const int *column = token_columns.getptr(end);
 +		if (depth == 0 && column && *column == 1) {
++#endif
 +			break;
 +		}
 +		switch (tokens[end].type()) {
@@ -1107,7 +1280,23 @@ index 01ea731..564c4a1 100644
  GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  	// Add final newline.
  	if (current >= tokens.size() && !last_token_was_newline) {
-@@ -488,6 +552,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
+@@ -452,9 +552,15 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
+ 		return eof;
+ 	};
+ 
++#ifdef WEB_ENABLED
++	if (!last_token_was_newline && start_columns[current]) {
++		current_line = tokens[current].line;
++		const uint32_t current_column = start_columns[current];
++#else
+ 	if (!last_token_was_newline && token_lines.has(current)) {
+ 		current_line = token_lines[current];
+ 		uint32_t current_column = token_columns[current];
++#endif
+ 
+ 		// Check if there's a need to indent/dedent.
+ 		if (!multiline_mode) {
+@@ -488,6 +594,5 @@ GDScriptTokenizer::Token GDScriptTokenizerBuffer::scan() {
  
  	last_token_was_newline = false;
  
@@ -1116,14 +1305,22 @@ index 01ea731..564c4a1 100644
 +	return _binary_to_token(tokens[current++]);
  }
 diff --git a/modules/gdscript/gdscript_tokenizer_buffer.h b/modules/gdscript/gdscript_tokenizer_buffer.h
-index 4c2a9f3..50c4b32 100644
+index 4c2a9f3..1704406 100644
 --- a/modules/gdscript/gdscript_tokenizer_buffer.h
 +++ b/modules/gdscript/gdscript_tokenizer_buffer.h
-@@ -49,7 +49,15 @@ public:
+@@ -47,9 +47,23 @@ public:
+ 	Vector<StringName> identifiers;
+ 	Vector<Variant> constants;
  	Vector<int> continuation_lines;
++#ifdef WEB_ENABLED
++	// Line numbers are already part of BinaryToken. Zero marks a continuation.
++	Vector<uint32_t> start_columns;
++	String token_names[Token::TK_MAX];
++#else
  	HashMap<int, int> token_lines;
  	HashMap<int, int> token_columns;
 -	Vector<Token> tokens;
++#endif
 +	// Materialize the Variant only when scan() consumes this token. The
 +	// dependency parser can skip a compiled body using just kind and line.
 +	struct BinaryToken {
@@ -1136,7 +1333,7 @@ index 4c2a9f3..50c4b32 100644
  	int current = 0;
  	uint32_t current_line = 1;
  
-@@ -64,10 +72,13 @@ public:
+@@ -64,10 +78,13 @@ public:
  #endif // TOOLS_ENABLED
  
  	static int _token_to_binary(const Token &p_token, Vector<uint8_t> &r_buffer, int p_start, HashMap<StringName, uint32_t> &r_identifiers_map, HashMap<Variant, uint32_t> &r_constants_map);
@@ -1151,6 +1348,26 @@ index 4c2a9f3..50c4b32 100644
  	static Vector<uint8_t> parse_code_string(const String &p_code, CompressMode p_compress_mode);
  
  	virtual int get_cursor_line() const override;
+diff --git a/modules/gdscript/gdscript_vm.cpp b/modules/gdscript/gdscript_vm.cpp
+index 6019897..fc8c6fe 100644
+--- a/modules/gdscript/gdscript_vm.cpp
++++ b/modules/gdscript/gdscript_vm.cpp
+@@ -501,8 +501,14 @@ Variant GDScriptFunction::call(GDScriptInstance *p_instance, const Variant **p_a
+ 
+ 	OPCODES_TABLE;
+ 
+-	if (!_code_ptr) {
++	if (unlikely(!_code_ptr)) {
++#if defined(WEB_ENABLED) && !defined(THREADS_ENABLED) && !defined(DEBUG_ENABLED)
++		if (compact_code.is_empty() || !_expand_code()) {
++			return _get_default_variant_for_data_type(return_type);
++		}
++#else
+ 		return _get_default_variant_for_data_type(return_type);
++#endif
+ 	}
+ 
+ 	r_err.error = Callable::CallError::CALL_OK;
 diff --git a/platform/web/detect.py b/platform/web/detect.py
 index 57b79b2..5d2762b 100644
 --- a/platform/web/detect.py

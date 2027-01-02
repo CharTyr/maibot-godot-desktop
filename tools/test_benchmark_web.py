@@ -194,6 +194,21 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(page.keyboard.down.call_args_list, page.keyboard.up.call_args_list)
         self.assertEqual("".join(call.args[0] for call in page.keyboard.down.call_args_list), "wdsa" * 8 + "wd")
 
+    def test_minute_samples_footprint_separately_from_lifetime_peak(self):
+        page = Mock()
+        page.evaluate.return_value = {"focused": True, "webgl": [0, 60000], "raf": [0, 60000], "resources": {}}
+        probe = Mock(pid=23)
+        probe.metrics.return_value = {"renderer_peak_footprint_mib": 455}
+        with patch.object(bench, "hud_visible", return_value=True), patch.object(bench, "physical_footprint") as mem:
+            mem.side_effect = [{"renderer_footprint_mib": n} for n in reversed(range(100, 134))]
+            row = bench.measure(page, "sustained", probe)["resources"]
+            self.assertEqual(row, {"renderer_peak_footprint_mib": 455, "renderer_footprint_samples": 34,
+                                   "renderer_footprint_median_mib": 116.5, "renderer_footprint_p95_mib": 132})
+            self.assertTrue(all(call.args == (23,) for call in mem.call_args_list))
+            mem.side_effect = None
+            mem.return_value = {}
+            self.assertEqual(bench.measure(page, "sustained", probe)["resources"], probe.metrics.return_value)
+
     def test_distinguish_browser_ticks_and_canvas_draws(self):
         script = """
         const assert = require('node:assert/strict');

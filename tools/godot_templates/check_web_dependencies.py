@@ -24,6 +24,20 @@ var received := 0
 func receive(amount: int = VALUE) -> void:
     received = amount
 
+func accumulate(value: Variant, step: int = VALUE) -> int:
+    # Mix member, stack and constant addresses. The dynamic operator caches its
+    # specialization in the expanded instruction stream after the first call.
+    for i in range(3):
+        if i != 1:
+            received += int(value + step)
+    return received
+
+static func wide_jump(take_branch: bool) -> int:
+    var result := 1
+    if take_branch:
+{wide_body}
+    return result
+
 class Nested:
     func value() -> int:
         return VALUE
@@ -75,6 +89,8 @@ static func literals() -> Array:
 static func final_member() -> int:
     return 13
 """.format(
+    # A jump beyond 14 index bits must stay in the full-width representation.
+    wide_body="\n".join(["        result += 1"] * 4096),
     # Exercise both identifier and constant table indices above one byte.
     labels="\n".join(f'const LABEL_{i} = "岛屿{i}"' for i in range(257))
 )
@@ -242,6 +258,13 @@ func _ready() -> void:
     if not caller.check_signatures():
         push_error("Callable, signal or reflection mismatch")
         return
+    var counter = pin.new()
+    if counter.accumulate(2) != 18 or counter.accumulate(3.5, 1) != 26:
+        push_error("Repeated bytecode execution mismatch")
+        return
+    if pin.wide_jump(false) != 1 or pin.wide_jump(true) != 4097:
+        push_error("Wide bytecode jump mismatch")
+        return
     if not _check_trimmed_modules():
         return
     var literals = pin.literals()
@@ -351,6 +374,15 @@ def main():
             Thread(target=server.serve_forever, daemon=True).start()
             with pw.chromium.launch(executable_path=args.chromium, args=["--enable-gpu"]) as browser:
                 page = browser.new_page()
+                page.add_init_script("""(() => {
+                    const gl = WebGL2RenderingContext.prototype;
+                    const link = gl.linkProgram;
+                    window.linkedPrograms = [];
+                    gl.linkProgram = function(program) {
+                        link.call(this, program);
+                        window.linkedPrograms.push([this, program]);
+                    };
+                })()""")
                 errors = []
                 page.on("pageerror", lambda err: errors.append(str(err)))
                 page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
@@ -362,6 +394,16 @@ def main():
                         page.goto(f"http://127.0.0.1:{server.server_port}/")
                     if errors or msg.value.text.strip() != f"MV_DEPENDENCIES_OK {len(paths)}":
                         raise RuntimeError((errors[:5], msg.value.text))
+                    # Inspect live programs after the engine finishes the frame.
+                    page.wait_for_function("linkedPrograms.length > 0", timeout=10000)
+                    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+                    if errors:
+                        raise RuntimeError(f"Runtime error after script checks: {errors[:5]}")
+                    attached = page.evaluate("""() => linkedPrograms
+                        .filter(([gl, p]) => gl.isProgram(p) && gl.getProgramParameter(p, gl.LINK_STATUS))
+                        .map(([gl, p]) => gl.getAttachedShaders(p).length)""")
+                    if errors or not attached or any(attached):
+                        raise RuntimeError(f"WebGL shader cleanup failed: {attached}, {errors[:5]}")
                     print(msg.value.text)
                 finally:
                     server.shutdown()

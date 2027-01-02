@@ -110,7 +110,7 @@
 ## 当前加载、渲染与缓存
 
 - **分阶段启动与单帧协作流式预算**：原生路径仅预热 `7` 个核心架构脚本（首绘 `-707 ms`、内存 `-46.8 MiB`；6 轮切档解绑 `nook_miles.bind_session(null)` 后 `WeakRef` 残留 `0`、净增 `+0.022 MiB`）；Web 端先开放主界面与选档交互，再分帧检查 `13` 个候选脚本并在入岛时以 `8×8` 离屏视口一次性预编译室外材质着色器。主相机调度严格按「可见地形 `2.2 ms` → 物件锚点 `1.4 ms` → `15m` 前瞻地形（`<=1` 块/帧）与椰树/树根网格预热共享预算（0 同帧叠加）」协作推进，读档直接按最终季节/半球一次性建景（冬季冗余双建 `0 ms`）。
-- **WebGL2 `.gzp` 预压缩流式分发与桌面多架构发版**：`build_web_pages.py` 显式携带 `include_filter="*.mid,*.fstep"`，默认输出确定性 gzip-9 指纹化 `.gzp` 分片（单文件 `< 24 MiB`，总传输量 `58.9 → 29.0 MiB` `-50.8%`，仅改 `.pck` 时 `.wasm` 1 年 `immutable` 缓存 `100%` 复用，默认保留两代清单防灰度 `404`），由千禧风 `web/shell.html` 经原生 `DecompressionStream('gzip')` 流式直喂 `WebAssembly.instantiateStreaming` 并在首帧无感移交 `#canvas` 键盘焦点；桌面端支持定制精简 Godot `4.7.2` 模板自动探测回退、macOS `arm64` 单架构瘦身包（`79 MiB`，`-51%`）、Windows `x86_64` 与独立 `.pck` 增量更新包直发 GitHub Releases。
+- WebGL2 导出使用 Godot 4.7.2 单线程定制模板将未执行且能无损还原的函数指令压到 16 位，复用词法名称和行号，链接后释放临时着色器。M4、Chrome 159、1320×828、50 Mbps、40 ms，固定岛屿连续移镜 60 秒，渲染进程物理内存中位数 315.5 → 298.9 MB，启动至进岛两轮平均峰值 381.2 → 363.8 MB。用 `tools/benchmark_web.py --profile --minute --seed 20261223` 复测。导出保留 `*.mid,*.fstep`，小于 24 MiB 的 WASM 使用带指纹的单文件，高压缩率资源包按实际 gzip 收益选择直传或压缩，保留上代分片。桌面端支持定制精简 Godot `4.7.2` 模板自动探测回退、macOS `arm64` 单架构瘦身包（`79 MiB`，`-51%`）、Windows `x86_64` 与独立 `.pck` 增量更新包直发 GitHub Releases。
 - **验证**：`isle_boot_warmup_check.gd`、`isle_staged_startup_check.gd`、`isle_terrain_pregen_check.gd`、`isle_season_init_and_tree_prewarm_check.gd`、`isle_lake_horizon_culling_check.gd`、`isle_web_runtime_check.gd`、`test_web_pages_chunk_cache.py`、`test_build_macos_app.py`、`test_build_desktop_release.py`。
 
 ---

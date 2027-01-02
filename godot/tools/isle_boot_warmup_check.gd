@@ -268,6 +268,15 @@ func _run_all() -> void:
 		RenderingServer.force_draw(false)
 		await _frames(2)
 		_check(not is_instance_valid(warm), "web_temporary_viewport_released_after_draw")
+
+		# 8. Regression guard (ISS-01): deferred ambient BGM mount must succeed with zero script errors.
+		main_node.call("_ensure_ambient_bgm_mounted")
+		var bgm_node: Node = main_node.get("ambient_bgm") as Node
+		_check(bgm_node != null and is_instance_valid(bgm_node), "deferred_ambient_bgm_mounts_cleanly")
+		if bgm_node != null:
+			var cd_sec := float(bgm_node.get("ambient_countdown_sec"))
+			_check(cd_sec >= 45.0, "ambient_bgm_initial_countdown_set_cleanly", "got=%.2f" % cd_sec)
+
 		root.remove_child(main_node)
 		main_node.free()
 		await _frames(2)

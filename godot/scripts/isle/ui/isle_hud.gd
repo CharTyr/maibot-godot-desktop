@@ -1418,24 +1418,43 @@ func set_fishing_charge_state(active: bool, ratio: float = 0.0, valid_water: boo
 
 
 func _get_rest_state() -> Dictionary:
-	# Clover-only sleep/rest prompt MUST be hidden when controlling Partner or in hands-off mode!
-	if not _is_hero_control_active():
+	if not _is_playable_control_active():
 		return {}
-	if villagers == null or not bool(villagers.get("manager_only")):
-		return {}
-	var life: Variant = villagers.get("life")
-	if life == null:
-		return {}
-	var mode := String(life.get("mode"))
-	if mode == "awake" or mode.is_empty():
-		return {}
-	var body: Dictionary = life.call("body") if life.has_method("body") else {}
-	return {"mode": mode, "energy": clampi(roundi(float(body.get("energy", 100.0))), 0, 100)}
+	var ctl := _get_controlled_cid_norm()
+	if ctl == "clover" or ctl.is_empty():
+		if villagers == null or not bool(villagers.get("manager_only")):
+			return {}
+		var life: Variant = villagers.get("life")
+		if life == null:
+			return {}
+		var mode := String(life.get("mode"))
+		if mode == "awake" or mode.is_empty():
+			return {}
+		var body: Dictionary = life.call("body") if life.has_method("body") else {}
+		return {"mode": mode, "energy": clampi(roundi(float(body.get("energy", 100.0))), 0, 100)}
+	if kernel_ref != null and is_instance_valid(kernel_ref) and kernel_ref.has_method("get_resident_body"):
+		var bd: Variant = kernel_ref.call("get_resident_body", ctl)
+		if bd != null:
+			var rmode := String(bd.get("mode"))
+			if rmode == "awake" or rmode.is_empty():
+				return {}
+			var rbody: Dictionary = bd.call("body") if bd.has_method("body") else {}
+			return {"mode": rmode, "energy": clampi(roundi(float(rbody.get("energy", 100.0))), 0, 100)}
+	return {}
 
 
 func _resolve_active_whisper_hint() -> String:
-	if modal_blocking or dialogue_open or in_interior:
+	if modal_blocking or dialogue_open or in_interior or is_building_place_active():
 		return ""
+	if kernel_ref != null and is_instance_valid(kernel_ref):
+		var tf_h: Variant = kernel_ref.get("terraforming")
+		if tf_h != null and bool(tf_h.get("helmet_on")):
+			return ""
+		if kernel_ref.has_method("is_building_place_mode") and bool(kernel_ref.call("is_building_place_mode")):
+			return ""
+	if ui_root_ref != null and is_instance_valid(ui_root_ref) and ui_root_ref.has_method("is_modal_open"):
+		if bool(ui_root_ref.call("is_modal_open", "terraforming_bar")) or bool(ui_root_ref.call("is_modal_open", "outdoor_decor_ui")) or bool(ui_root_ref.call("is_modal_open", "camera_mode")):
+			return ""
 	if kernel_ref != null and is_instance_valid(kernel_ref) and kernel_ref.has_method("get_partner_stroll_whisper"):
 		var sh: String = String(kernel_ref.call("get_partner_stroll_whisper"))
 		if not sh.is_empty() and _place_banner.is_empty() and _get_rest_state().is_empty() and not (_catch_vis_t > 0.02 and not _catch_card.is_empty()):
@@ -1479,9 +1498,7 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 				cand.position.y = maxf(cand.position.y, roundf(sr_st0.end.y + M.SP_8))
 		_sleep_pill_rect = cand
 		if _wake_btn != null:
-			## R2-G.1: the wake keycap is a HERO-PERSONAL mutation; it is hidden unless the player
-			## actually controls Clover (the kernel handler guards it again).
-			_wake_btn.visible = _is_hero_control_active()
+			_wake_btn.visible = _is_playable_control_active()
 			_wake_btn.display_label = "唤醒" if is_sleep else "起身"
 			_wake_btn.set_key_size(Vector2(wk_w, wk_h))
 			_wake_btn.position = Vector2(roundf(_sleep_pill_rect.end.x - wk_w - M.SP_4), roundf(_sleep_pill_rect.position.y + (sp_h - wk_h) * 0.5))
@@ -1601,14 +1618,27 @@ func _notification(what: int) -> void:
 		_idle_sec = 0.0
 
 
-func _is_hero_control_active() -> bool:
-	## R2-G.1: true only while the player actually controls Clover.
+func _get_controlled_cid_norm() -> String:
 	if kernel_ref == null or not is_instance_valid(kernel_ref):
-		return true
+		return "clover"
 	var ctl: Variant = kernel_ref.get("controlled_cid")
 	if ctl == null:
-		return true
-	return String(ctl) == "clover"
+		return "clover"
+	return String(ctl).strip_edges().to_lower()
+
+
+func _is_playable_control_active() -> bool:
+	var ctl := _get_controlled_cid_norm()
+	if ctl.is_empty():
+		return false
+	if kernel_ref != null and is_instance_valid(kernel_ref) and kernel_ref.has_method("is_playable_resident"):
+		return bool(kernel_ref.call("is_playable_resident", ctl))
+	return ctl == "clover"
+
+
+func _is_hero_control_active() -> bool:
+	## R2-G.1: true only while the player actually controls Clover.
+	return _get_controlled_cid_norm() == "clover"
 
 
 func _resolve_player_actor() -> Node3D:

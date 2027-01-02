@@ -148,6 +148,32 @@ def build_isolated_env(iso_home: Path) -> Dict[str, str]:
     return env
 
 
+def ensure_godot_class_cache(godot_bin: str, godot_project_dir: Path, env: Dict[str, str], timeout_sec: int = 180) -> None:
+    """Auto-bootstrap godot/.godot/global_script_class_cache.cfg on fresh clones/worktrees."""
+    cache_cfg = godot_project_dir / ".godot" / "global_script_class_cache.cfg"
+    if cache_cfg.is_file() and cache_cfg.stat().st_size > 0:
+        return
+    print("-> Bootstrapping missing godot/.godot/global_script_class_cache.cfg via --import --quit...")
+    cmd = [
+        godot_bin,
+        "--headless",
+        "--audio-driver",
+        "Dummy",
+        "--path",
+        str(godot_project_dir),
+        "--import",
+        "--quit",
+    ]
+    subprocess.run(
+        cmd,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=timeout_sec,
+        check=False,
+    )
+
+
 def build_godot_command(
     godot_bin: str,
     godot_project_dir: Path,
@@ -765,6 +791,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     t0 = time.monotonic()
     try:
         env = build_isolated_env(iso_home)
+        ensure_godot_class_cache(godot_bin, godot_project_dir, env)
         for scene in scenes:
             utc_sec = int(SCENE_PRESETS[scene]["utc"])
             for renderer in RENDERERS:

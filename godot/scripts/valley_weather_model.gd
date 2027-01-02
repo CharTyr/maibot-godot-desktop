@@ -6,6 +6,7 @@ extends RefCounted
 const WEATHER_ALGO_VERSION: int = 1
 
 const WEATHER_CLEAR: String = "clear_pollen"
+const WEATHER_CLEAR_WINTER: String = "clear_winter"
 const WEATHER_AUTUMN: String = "falling_leaves"
 const WEATHER_RAIN: String = "summer_rain"
 const WEATHER_SNOW: String = "soft_snow"
@@ -19,6 +20,7 @@ const PHENOMENON_LABELS: Dictionary = {
 
 const WEATHER_LABELS: Dictionary = {
 	"clear_pollen": "晴朗",
+	"clear_winter": "冬日晴空",
 	"falling_leaves": "秋风落叶",
 	"summer_rain": "阵雨",
 	"soft_snow": "降雪",

@@ -2498,15 +2498,17 @@ func _draw_center_3d_stage(f: Font, _is_tiny: bool) -> void:
 		else:
 			draw_texture_rect(vp_tex, _stage_rect, false)
 
-	# Projected 2D Front Compass Pill ("正面") anchored to +Z turntable edge
+	# Projected 2D Front Compass Pill ("正面") anchored cleanly outside the +Z turntable edge
 	if not _sketchbook_open:
 		var cm := IsleCustomWoodcraftScript.studio_cell_m(_dim)
 		var org := IsleCustomWoodcraftScript.studio_grid_origin(_dim, cm)
 		var z_lim := IsleCustomWoodcraftScript.active_z_limit(_dim, _mount_mode)
-		var front_pt := project_world_to_stage(Vector3(0.0, 0.0, org.z + float(z_lim) * cm + 0.09))
-		if _stage_rect.grow(-16.0).has_point(front_pt):
-			var fp_r := Rect2(roundf(front_pt.x - 18.0), roundf(front_pt.y - 8.0), 36.0, 16.0)
-			draw_rect(fp_r, Color(0.95, 0.53, 0.35, 0.88), true)
+		var front_pt := project_world_to_stage(Vector3(0.0, 0.0, org.z + float(z_lim) * cm + 0.16))
+		if _stage_rect.grow(-4.0).has_point(front_pt):
+			var fp_x := clampf(roundf(front_pt.x - 18.0), _stage_rect.position.x + 4.0, _stage_rect.end.x - 40.0)
+			var fp_y := clampf(roundf(front_pt.y + 4.0), _stage_rect.position.y + 4.0, _stage_rect.end.y - 20.0)
+			var fp_r := Rect2(fp_x, fp_y, 36.0, 16.0)
+			draw_rect(fp_r, Color(0.95, 0.53, 0.35, 0.90), true)
 			M.draw_text(self, f, Vector2(fp_r.position.x, M.text_baseline_y(fp_r.position.y, fp_r.size.y, 12)), "正面", HORIZONTAL_ALIGNMENT_CENTER, fp_r.size.x, 12, Color("#FFFDF6"))
 
 	# Top-left floating toast banner inside stage when status flashes

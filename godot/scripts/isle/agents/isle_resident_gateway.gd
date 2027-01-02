@@ -1393,6 +1393,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"day_key": env_dk_o,
 		"season": String(env_sample_o.get("season", "")),
 		"sky": String(env_sample_o.get("sky", winfo_o.get("sky", "clear"))),
+		"forecast_sky": String(env_sample_o.get("forecast_sky", winfo_o.get("sky", "clear"))),
 		"weather_id": String(env_sample_o.get("weather_id", "clear_pollen")),
 		"is_raining_liquid": bool(env_sample_o.get("is_raining_liquid", false)),
 		"is_snowing": bool(env_sample_o.get("is_snowing", false)),
@@ -2324,6 +2325,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			var target := Navigation.destination(isle_kernel, args, _parse_optional_cell_coords(args, isle_kernel.tile_map))
 			if not target.ok:
 				return target
+			if target.get("cell") is Vector2i and isle_kernel.has_method("get_player_cell"):
+				target["cell"] = Navigation.resolve_unstacked_walk_cell(isle_kernel, cid, target["cell"] as Vector2i, isle_kernel.get_player_cell())
 			return isle_kernel.hero_life.walk_to(isle_kernel, target)
 		if verb not in ["say", "react", "emote"]:
 			return {"ok": false, "reason": "unsupported_hero_action"}
@@ -2409,7 +2412,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			var emo := String(args.get("reaction", args.get("emote", "sparkle"))).strip_edges().to_lower()
 			var act := _find_actor(cid)
 			if act != null:
-				act.show_pixel_bubble(emo if not emo.is_empty() else "sparkle", "", 2.4)
+				act.show_pixel_bubble(emo if not emo.is_empty() else "sparkle", "", 2.4, "", true)
 				act.trigger_greet_hop()
 			if (not stay_behind) and (cid_on_harbor or cid_visiting or (cid == "clover" and _multiplayer())) and isle_kernel.get("harbor_net") != null:
 				isle_kernel.get("harbor_net").call("send_state", {"reaction": emo if not emo.is_empty() else "sparkle"})
@@ -2474,6 +2477,9 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if act == null:
 				return {"ok": false, "reason": "resident_not_in_scene"}
 			var start_c: Vector2i = Navigation._resident_here_cell(isle_kernel, cid)
+			var unstacked_c: Vector2i = Navigation.resolve_unstacked_walk_cell(isle_kernel, cid, Vector2i(tx, tz), start_c)
+			tx = unstacked_c.x
+			tz = unstacked_c.y
 			if nav_m != null:
 				if bool(nav_m.call("is_walkable", start_c.x, start_c.y)):
 					var p_chk: Dictionary = nav_m.call("find_path_cells", start_c, Vector2i(tx, tz)) as Dictionary

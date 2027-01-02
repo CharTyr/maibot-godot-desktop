@@ -687,8 +687,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_shell(root, item_id)
 		"bells_bag_1000", "bells_bag_10000", "bells_bag_99000":
 			_build_bells_bag(root, item_id)
-		"camp_tent_kit", "partner_cabin_kit":
+		"camp_tent_kit":
 			_build_tent_kit(root)
+		"partner_cabin_kit":
+			_build_partner_cabin_kit(root)
 		"camp_cot":
 			_build_camp_cot(root)
 		"camp_lantern":
@@ -993,6 +995,22 @@ static func _build_tent_kit(root: Node3D) -> void:
 	_add_box(root, Vector3(-0.18, 0.24, 0.0), Vector3(0.08, 0.42, 0.48), Color("#7D513B"))
 	_add_box(root, Vector3(0.18, 0.24, 0.0), Vector3(0.08, 0.42, 0.48), Color("#7D513B"))
 	_add_box(root, Vector3(0.0, 0.46, 0.0), Vector3(0.26, 0.08, 0.12), Color("#6E4832"))
+
+
+static func _build_partner_cabin_kit(root: Node3D) -> void:
+	## Distinct jade-teal Partner Cabin site-kit crate with terracotta gable roof emblem & awning stripes
+	## so it is unmistakable from the yellow `camp_tent_kit` suitcase even at 32x32 pocket thumb size!
+	_add_box(root, Vector3(0.0, 0.23, 0.0), Vector3(0.68, 0.40, 0.46), Color("#589E84"))
+	# Warm cedar corner trim & base rail
+	_add_box(root, Vector3(0.0, 0.04, 0.0), Vector3(0.72, 0.08, 0.50), Color("#7C5338"))
+	_add_box(root, Vector3(-0.20, 0.23, 0.0), Vector3(0.07, 0.42, 0.49), Color("#3D7466"))
+	_add_box(root, Vector3(0.20, 0.23, 0.0), Vector3(0.07, 0.42, 0.49), Color("#3D7466"))
+	# Miniature pitched terracotta storefront roof lid + cream awning badge on front
+	_add_box(root, Vector3(-0.17, 0.49, 0.0), Vector3(0.42, 0.09, 0.50), Color("#D26D4C"), Vector3(0.0, 0.0, 0.42))
+	_add_box(root, Vector3(0.17, 0.49, 0.0), Vector3(0.42, 0.09, 0.50), Color("#D26D4C"), Vector3(0.0, 0.0, -0.42))
+	_add_box(root, Vector3(0.0, 0.56, 0.0), Vector3(0.14, 0.08, 0.52), Color("#B8583B"))
+	_add_box(root, Vector3(0.0, 0.26, 0.24), Vector3(0.26, 0.18, 0.04), Color("#FAF2DF"))
+	_add_box(root, Vector3(0.0, 0.34, 0.25), Vector3(0.28, 0.06, 0.05), Color("#D26D4C"))
 
 
 static func _build_camp_cot(root: Node3D) -> void:

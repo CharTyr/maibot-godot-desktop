@@ -551,3 +551,105 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: Stri
 	if doors.has(name):
 		return {"ok": true, "cell": Vector2i(doors[name][0], doors[name][1])}
 	return {"ok": false, "reason": "unknown_destination"}
+
+
+static func _collect_other_outdoor_resident_cells(k: Node, walker_cid: String) -> Array[Vector2i]:
+	## Collects current & active-walk target cells of all OTHER outdoor residents on the same map
+	## so concurrent multi-Agent navigation never stacks two bodies onto the same tile.
+	var cells: Array[Vector2i] = []
+	var key := walker_cid.strip_edges().to_lower()
+	var stay_behind := _is_stay_behind(k, key)
+	var all_cids: Array[String] = []
+	if k.has_method("list_resident_ids"):
+		for rv in (k.call("list_resident_ids") as Array):
+			all_cids.append(String(rv).strip_edges().to_lower())
+	else:
+		all_cids = ["clover", "starter_uchi"]
+	var pc_ctrl: Variant = k.get("player_controller")
+	for ocid in all_cids:
+		if ocid.is_empty() or ocid == key:
+			continue
+		if _is_stay_behind(k, ocid) != stay_behind:
+			continue
+		if k.has_method("_is_resident_indoors") and bool(k.call("_is_resident_indoors", ocid)):
+			continue
+		var act_o: Variant = null
+		if stay_behind:
+			if k.has_method("get_stay_behind_actor"):
+				act_o = k.call("get_stay_behind_actor", ocid)
+		elif ocid == "clover":
+			act_o = k.get("player_actor")
+		elif k.get("world_props") != null and k.world_props.has_method("get_npc_actor"):
+			act_o = k.world_props.get_npc_actor(ocid)
+		if is_instance_valid(act_o) and act_o is Node3D and (stay_behind or bool((act_o as Node3D).is_visible_in_tree())):
+			var ap: Vector3 = act_o.get("current_anchor_pos") as Vector3 if act_o.get("current_anchor_pos") is Vector3 else (act_o as Node3D).position
+			var ac := Map.world_to_cell(ap.x, ap.z)
+			if not cells.has(ac):
+				cells.append(ac)
+		if pc_ctrl != null and pc_ctrl.has_method("get_mover"):
+			var mv_o: Variant = pc_ctrl.call("get_mover", ocid)
+			if mv_o != null and mv_o.has_method("is_moving") and bool(mv_o.call("is_moving")):
+				var wps_v: Variant = mv_o.get("_nav_waypoints")
+				if wps_v is Array and not (wps_v as Array).is_empty():
+					var last_wp: Vector3 = (wps_v as Array)[(wps_v as Array).size() - 1] as Vector3
+					var gc := Map.world_to_cell(last_wp.x, last_wp.z)
+					if not cells.has(gc):
+						cells.append(gc)
+	return cells
+
+
+static func resolve_unstacked_walk_cell(k: Node, walker_cid: String, raw_cell: Vector2i, here: Vector2i) -> Vector2i:
+	## If `raw_cell` is already occupied or claimed as a walk destination by another outdoor resident,
+	## pick the closest reachable unoccupied walkable cell at the same elevation (preferring E/W offset
+	## |dx| >= 1, dz == 0 for |Δx| >= 1.15m anti-stacking readability).
+	var tm = _resident_map(k, walker_cid)
+	var nav = _resident_nav(k, walker_cid)
+	if tm == null or nav == null or not bool(tm.call("in_bounds", raw_cell.x, raw_cell.y)):
+		return raw_cell
+	var occupied := _collect_other_outdoor_resident_cells(k, walker_cid)
+	if occupied.is_empty():
+		return raw_cell
+	var conflicts := false
+	for oc in occupied:
+		if oc == raw_cell:
+			conflicts = true
+			break
+	if not conflicts:
+		return raw_cell
+	var base_h: int = int(tm.call("get_height", raw_cell.x, raw_cell.y))
+	var cands: Array = []
+	for dz in range(-2, 3):
+		for dx in range(-2, 3):
+			if dx == 0 and dz == 0:
+				continue
+			var cand := raw_cell + Vector2i(dx, dz)
+			if not bool(tm.call("in_bounds", cand.x, cand.y)) or not bool(nav.call("is_walkable", cand.x, cand.y)):
+				continue
+			if int(tm.call("get_height", cand.x, cand.y)) != base_h:
+				continue
+			var blocked_by_peer := false
+			for oc in occupied:
+				if oc == cand:
+					blocked_by_peer = true
+					break
+			if blocked_by_peer:
+				continue
+			var ring := maxi(absi(dx), absi(dz))
+			var pen := 0.0
+			if absi(dx) == 1 and dz == 0:
+				pen = 0.0
+			elif ring == 1 and absi(dx) == 1:
+				pen = 4.5
+			elif dx == 0 and absi(dz) == 1:
+				pen = 6.0
+			elif absi(dx) == 2 and dz == 0:
+				pen = 7.5
+			else:
+				pen = 9.0 + float(ring)
+			cands.append({"cell": cand, "bias": pen})
+	if cands.is_empty():
+		return raw_cell
+	var res: Dictionary = nav.call("find_path_to_any_cell", here, cands) as Dictionary
+	if bool(res.get("ok", false)) and res.get("goal_cell") is Vector2i:
+		return res["goal_cell"] as Vector2i
+	return raw_cell

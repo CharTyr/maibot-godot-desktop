@@ -2700,15 +2700,23 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 	var step_dock := _make_palette_box(Vector3(1.95, 0.10, 1.05), "wood_cedar")
 	step_dock.position = Vector3(-0.65, -0.04, 7.05)
 	root.add_child(step_dock)
+	# Place the lakeside pier beacon on a dedicated outer-west cedar piling so it frames the pier warmly
+	# without crossing in front of onboarding/title preview residents standing on the timber deck!
+	var lamp_piling := _make_palette_box(Vector3(0.42, 1.18, 0.42), "wood_dark")
+	lamp_piling.position = Vector3(-2.62, -0.06, 5.88)
+	root.add_child(lamp_piling)
+	var lamp_cap := _make_palette_box(Vector3(0.46, 0.08, 0.46), "wood_cedar")
+	lamp_cap.position = Vector3(-2.62, 0.52, 5.88)
+	root.add_child(lamp_cap)
 	if catalog != null:
-		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-1.92, 0.06, 6.28), 6.0, Vector3.ONE * 1.12)
-		_add_solid_box_collider(root, "LakePierLampSolid", Vector3(0.32, 2.00, 0.32), Vector3(-1.92, 1.06, 6.28))
+		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-2.62, 0.56, 5.88), 6.0, Vector3.ONE * 0.98)
+		_add_solid_box_collider(root, "LakePierLampSolid", Vector3(0.44, 2.20, 0.44), Vector3(-2.62, 1.16, 5.88))
 		if catalog.has_block("prop_fish_creel"):
 			var f_cr := _add_catalog_piece(root, "prop_fish_creel", Vector3(1.56, 0.08, 5.45), -22.0, Vector3.ONE * 1.12)
 			if f_cr != null:
 				_attach_model_solid_collider(root, f_cr, "LakeCreelSolid", 0.04, 1.00)
 	var pier_lt := OmniLight3D.new()
-	pier_lt.position = Vector3(-1.92, 2.40, 6.28)
+	pier_lt.position = Vector3(-2.62, 2.66, 5.88)
 	pier_lt.light_color = Color("#FFBA60"); pier_lt.light_energy = 0.56; pier_lt.omni_range = 5.2; pier_lt.omni_attenuation = 1.68
 	root.add_child(pier_lt)
 

@@ -2705,6 +2705,13 @@ func open_tailor(p_mode: String = "wardrobe", p_base_recipe: Dictionary = {}) ->
 		return
 	close_all_modals(true)
 	_apply_modal_setup("tailor_modal", tailor_modal)
+	var k_ref_t: Variant = _ctx.get("kernel", null)
+	if k_ref_t != null and is_instance_valid(k_ref_t) and k_ref_t.has_method("get_resident_closet"):
+		var ctl_t := String(k_ref_t.get("controlled_cid")).strip_edges().to_lower()
+		if not ctl_t.is_empty():
+			var cl_t: Variant = k_ref_t.call("get_resident_closet", ctl_t)
+			if cl_t != null:
+				tailor_modal.closet = cl_t
 	tailor_modal.open_modal("wardrobe", p_base_recipe)
 	_sync_hud_modal_flags()
 
@@ -3022,7 +3029,7 @@ func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode:
 			ValleyPocketUiTheme.play_sfx("deny", self)
 			return
 	var eff_st := station_mode if not station_mode.is_empty() else ("workbench" if at_workbench else "book")
-	if ctl == "clover" and initial_tab.strip_edges() in ["custom", "customize", "woodcraft"] and eff_st != "stove":
+	if not ctl.is_empty() and initial_tab.strip_edges() in ["custom", "customize", "woodcraft"] and eff_st != "stove":
 		open_woodcraft_studio(at_workbench, eff_st)
 		return
 	close_all_modals(true)
@@ -3054,6 +3061,13 @@ func open_woodcraft_studio(at_workbench: bool = true, station_mode: String = "wo
 	close_all_modals(true)
 	_woodcraft_return_diy_state = return_diy_state.duplicate(true)
 	_apply_modal_setup("woodcraft_studio_modal", woodcraft_studio_modal)
+	var k_ref_w: Variant = _ctx.get("kernel", null)
+	if k_ref_w != null and is_instance_valid(k_ref_w) and k_ref_w.has_method("get_resident_pockets"):
+		var ctl_w := String(k_ref_w.get("controlled_cid")).strip_edges().to_lower()
+		if not ctl_w.is_empty():
+			var pk_w: Variant = k_ref_w.call("get_resident_pockets", ctl_w)
+			if pk_w != null:
+				woodcraft_studio_modal.pockets = pk_w
 	woodcraft_studio_modal.open_modal(at_workbench, station_mode)
 	_sync_hud_modal_flags()
 

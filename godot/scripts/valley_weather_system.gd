@@ -303,6 +303,8 @@ func _rebuild_particle_pools() -> void:
 
 	if effective_mode == "clear_pollen":
 		mode_idx = 1; count = 96
+	elif effective_mode == "clear_winter":
+		mode_idx = 1; count = 48
 	elif effective_mode == "falling_leaves":
 		mode_idx = 2; count = 128
 	elif effective_mode == "summer_rain":
@@ -370,6 +372,8 @@ func _get_tinted_mode_colors(mode: String, night_w: float, dusk_w: float) -> Arr
 func _get_mode_colors(mode: String) -> Array[Color]:
 	if mode == "clear_pollen":
 		return [Color("#FFF9D6"), Color("#FAF4E6"), Color("#F6DC8C")]
+	elif mode == "clear_winter":
+		return [Color("#FDFBF4"), Color("#EAF3F8"), Color("#CFE1EE")]
 	elif mode == "falling_leaves":
 		if current_biome_id == "autumn_ochre":
 			return [Color("#DC5B46"), Color("#EE8658"), Color("#B9483B"), Color("#FFF0A6"), Color("#D97A3E")]

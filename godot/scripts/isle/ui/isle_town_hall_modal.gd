@@ -35,10 +35,6 @@ const ORDINANCE_EFFECT_ZH: Dictionary = {
 	"bell_boom": "买卖与收购价格提升 20%",
 }
 
-const STAR_STAMP_DUR_S: float = 0.180
-const STAR_STAMP_STAGGER_S: float = 0.045
-const STAR_STAMP_START_SCALE: float = 0.88
-
 var db: IsleContentDBScript
 var town_hall: IsleTownHallScript
 var construction: IsleConstructionScript
@@ -48,7 +44,6 @@ var concert: Variant = null
 var diy: Variant = null
 var thumb_baker: Variant = null
 var tile_map: Variant = null
-var _star_anim_t: float = 1.0
 
 var is_open: bool = false
 var active_tab: String = "tune"

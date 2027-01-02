@@ -330,7 +330,7 @@ static func sample_at(world_seed: int, local_sec: int, hemisphere: String = "nor
 	var hour_f := float(sec_of_day) / 3600.0
 
 	var season := String(plan["season"])
-	var weather_id := "falling_leaves" if season == "autumn" else "clear_pollen"
+	var weather_id := "falling_leaves" if season == "autumn" else ("clear_winter" if season == "winter" else "clear_pollen")
 	var rain_amount := 0.0
 	var snow_amount := 0.0
 	var wet := 0.0
@@ -403,11 +403,13 @@ static func sample_at(world_seed: int, local_sec: int, hemisphere: String = "nor
 	elif bool(lunar["is_full_moon"]) and moon_glow_mix >= 0.45:
 		phenomenon = "full_moon"
 
+	var live_sky := "snow" if is_snowing else ("rain" if is_raining_liquid else ("cloudy" if cover >= 0.52 else ("partly" if cover >= 0.24 else "clear")))
 	return {
 		"day_key": dk,
 		"local_sec": local_sec,
 		"season": season,
-		"sky": String(plan["sky"]),
+		"sky": live_sky,
+		"forecast_sky": String(plan["sky"]),
 		"precipitation": String(plan["precipitation"]),
 		"weather_id": weather_id,
 		"is_raining_liquid": is_raining_liquid,

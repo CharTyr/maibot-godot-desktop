@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Cloudflare Workers + SQLite Durable Objects multiplayer server for MaiValley Harbor",
+  "engines": {
+    "node": ">=20.12.0"
+  },
   "scripts": {
     "dev": "wrangler dev --local",
     "dev:multi": "wrangler dev --local --var ALLOW_LOCAL_MULTI_CLIENT:1",

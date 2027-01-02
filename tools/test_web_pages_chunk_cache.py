@@ -1426,7 +1426,7 @@ run().catch((err) => {{
                 os.environ.pop(k, None)
             self.assertEqual(
                 bwp.resolve_custom_web_template_url("4.7.2-stable"),
-                "https://github.com/Majowaveon/MaiValley/releases/download/godot-templates-4.7.2-stable/web_nothreads_release.zip",
+                "https://github.com/CharTyr/MaiValley/releases/download/godot-templates-4.7.2-stable/web_nothreads_release.zip",
             )
             self.assertEqual(
                 bwp.resolve_custom_web_template_url("4.7.2-stable", custom_template_repo="acme/custom-repo"),
@@ -1566,6 +1566,48 @@ run().catch((err) => {{
                     code,
                     f"{gd_path.name}:{lineno} must use M.make_pixel_input_style / stepped pixel boxes instead of StyleBoxFlat",
                 )
+
+
+    def test_09_tpz_chunked_range_fetch_and_retry_recovery(self) -> None:
+        """Large TPZ members fetch in bounded Range chunks and recover from transient connection resets."""
+        import random
+        payload = random.Random(20261223).randbytes(200_000)
+        archive = _make_valid_zip_bytes({"templates/web_nothreads_release.zip": payload})
+        seen_ranges: List[str] = []
+        fail_once = {"done": False}
+        sleeps: List[float] = []
+
+        def fake_urlopen(req, timeout=None):
+            rng = req.get_header("Range") or ""
+            seen_ranges.append(rng)
+            if not rng.startswith("bytes="):
+                raise AssertionError(f"Expected Range header, got {rng!r}")
+            s_s, e_s = rng[6:].split("-", 1)
+            start, end = int(s_s), int(e_s)
+            # Simulate a transient network reset on the first large data chunk
+            if (end - start + 1) >= 65536 and not fail_once["done"]:
+                fail_once["done"] = True
+                raise ConnectionResetError("simulated CDN reset mid-chunk")
+            chunk = archive[start:end + 1]
+            resp = _FakeHttpResponse(chunk, status=206)
+            resp.headers["Content-Range"] = f"bytes {start}-{end}/{len(archive)}"
+            return resp
+
+        with tempfile.TemporaryDirectory(prefix="mv_tpz_chunk_") as td:
+            dst = Path(td) / "web_nothreads_release.zip"
+            bwp._extract_tpz_members_via_range(
+                "https://example.invalid/godot.tpz",
+                {"templates/web_nothreads_release.zip": dst},
+                urlopen_fn=fake_urlopen,
+                chunk_bytes=65536,
+                max_retries=3,
+                sleep_fn=sleeps.append,
+            )
+            self.assertEqual(dst.read_bytes(), payload)
+        self.assertTrue(fail_once["done"])
+        self.assertEqual(len(sleeps), 1)
+        # Multiple Range chunks were requested for the 200 KB member (> 64 KB chunk cap)
+        self.assertGreaterEqual(len(seen_ranges), 6)
 
 
 if __name__ == "__main__":

@@ -286,6 +286,72 @@ def resolve_python_bin() -> str:
     return sys.executable or "python3"
 
 
+def parse_node_version(raw: str) -> Optional[Tuple[int, int, int]]:
+    m = re.search(r"v?(\d+)\.(\d+)\.(\d+)", raw.strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def check_node_min_version(node_bin: str, min_ver: Tuple[int, int, int] = (20, 12, 0)) -> Tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            [node_bin, "-v"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=10,
+        )
+    except Exception as exc:
+        return False, f"Failed to probe node version ({node_bin}): {exc}"
+    ver = parse_node_version(proc.stdout or "")
+    if ver is None:
+        return False, f"Could not parse node version from output: {(proc.stdout or '').strip()!r}"
+    if ver < min_ver:
+        want = ".".join(str(x) for x in min_ver)
+        got = ".".join(str(x) for x in ver)
+        return (
+            False,
+            f"Node >= {want} is required for harbor-worker (wrangler uses util.styleText), found v{got}",
+        )
+    return True, f"v{ver[0]}.{ver[1]}.{ver[2]}"
+
+
+def ensure_godot_class_cache(repo_root: Path, godot_bin: Optional[str]) -> Tuple[bool, str]:
+    """Auto-bootstrap godot/.godot/global_script_class_cache.cfg on fresh clones/worktrees."""
+    godot_dir = repo_root / "godot"
+    if not (godot_dir / "project.godot").is_file():
+        return True, ""
+    cache_cfg = godot_dir / ".godot" / "global_script_class_cache.cfg"
+    if cache_cfg.is_file() and cache_cfg.stat().st_size > 0:
+        return True, ""
+    if not godot_bin:
+        return False, "Missing godot/.godot/global_script_class_cache.cfg and Godot binary not found"
+    cmd = [
+        godot_bin,
+        "--headless",
+        "--audio-driver",
+        "Dummy",
+        "--path",
+        str(godot_dir),
+        "--import",
+        "--quit",
+    ]
+    rc, out, _dt = run_subprocess_isolated(
+        cmd,
+        cwd=repo_root,
+        timeout_s=180,
+        label="godot_import_bootstrap",
+        isolate_home=True,
+    )
+    if cache_cfg.is_file() and cache_cfg.stat().st_size > 0:
+        return True, "bootstrapped godot/.godot/global_script_class_cache.cfg"
+    return (
+        False,
+        f"Auto-bootstrap failed (rc={rc}): godot/.godot/global_script_class_cache.cfg still missing. Tail: {_tail_text(out, 6)}",
+    )
+
+
 def scan_godot_log(log_text: str) -> Tuple[int, int, List[str]]:
     """Scan Godot stdout/stderr for anti-false-green violations.
 
@@ -667,6 +733,18 @@ def build_tier0_plan(repo_root: Path) -> VerificationPlan:
 # Check Executors
 # =============================================================================
 def run_lint_check(repo_root: Path, mode: str) -> CheckResult:
+    if mode == "godot":
+        gbin = resolve_godot_bin()
+        ok_boot, boot_msg = ensure_godot_class_cache(repo_root, gbin)
+        if not ok_boot:
+            return CheckResult(
+                name="lint_valley_contracts (--with-godot)",
+                kind="lint",
+                ok=False,
+                rc=2,
+                elapsed_s=0.0,
+                errors=[boot_msg],
+            )
     py_bin = resolve_python_bin()
     flag = "--with-godot" if mode == "godot" else "--no-godot"
     cmd = [py_bin, str(repo_root / "tools" / "lint_valley_contracts.py"), flag]
@@ -822,6 +900,29 @@ def run_web_shell_check(repo_root: Path) -> CheckResult:
 
 def run_footsteps_verify(repo_root: Path) -> CheckResult:
     py_bin = resolve_python_bin()
+    has_zstd_cli = shutil.which("zstd") is not None
+    has_py_zstd = False
+    if not has_zstd_cli:
+        rc_z, _out_z, _dt_z = run_subprocess_isolated(
+            [py_bin, "-c", "import zstandard"],
+            cwd=repo_root,
+            timeout_s=15,
+            label="check_py_zstd",
+            isolate_home=False,
+        )
+        has_py_zstd = rc_z == 0
+    if not has_zstd_cli and not has_py_zstd:
+        return CheckResult(
+            name="pack_footsteps_zstd.py --verify",
+            kind="python_tool",
+            ok=False,
+            rc=127,
+            elapsed_s=0.0,
+            errors=[
+                "Missing zstd dependency: install `zstd` CLI (e.g. `brew install zstd` / `apt install zstd`) "
+                "or Python `zstandard` package to verify .fstep footstep banks."
+            ],
+        )
     cmd = [py_bin, str(repo_root / "tools" / "pack_footsteps_zstd.py"), "--verify"]
     rc, out, dt = run_subprocess_isolated(cmd, cwd=repo_root, timeout_s=60, label="footsteps_verify", isolate_home=False)
     return CheckResult(
@@ -889,6 +990,18 @@ def run_harbor_worker_checks(repo_root: Path) -> CheckResult:
             skipped=True,
             errors=["npm not installed; skipped"],
         )
+    node_bin = shutil.which("node")
+    if node_bin:
+        ok_node, node_msg = check_node_min_version(node_bin, (20, 12, 0))
+        if not ok_node:
+            return CheckResult(
+                name="harbor-worker (typecheck+test)",
+                kind="harbor",
+                ok=False,
+                rc=2,
+                elapsed_s=0.0,
+                errors=[node_msg],
+            )
 
     t0 = time.perf_counter()
     if (hw_dir / "node_modules").is_dir():
@@ -992,6 +1105,18 @@ def run_godot_batch(
     if not checks:
         return []
     gbin = resolve_godot_bin()
+    ok_boot, boot_msg = ensure_godot_class_cache(repo_root, gbin)
+    if not ok_boot:
+        return [
+            CheckResult(
+                name="godot_class_cache_bootstrap",
+                kind="godot",
+                ok=False,
+                rc=2,
+                elapsed_s=0.0,
+                errors=[boot_msg],
+            )
+        ]
     ser = serial_checks or set()
     to_map = timeouts or {}
     norm_checks = [normalize_check_name(c) for c in checks]

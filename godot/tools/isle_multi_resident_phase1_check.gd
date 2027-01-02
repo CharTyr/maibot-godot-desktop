@@ -2183,7 +2183,8 @@ func _check_round3_hero_personal_ui_guards() -> void:
 	k.set_free_wardrobe_enabled(true, true)
 	var name_before: String = k.onboarding.player_name
 
-	## NEGATIVE controls: while the PARTNER is controlled nothing hero-personal may mutate.
+	## Partner-controlled parity + Clover isolation: partner tabletop/woodcraft actions work for the
+	## partner without ever mutating Clover's pockets/wallet, while hands-off refuses both.
 	var box_count_before := _count_tabletop_box_in_pockets(box_id)
 	k.take_player_control("starter_uchi")
 	check(not k._require_hero_control(), "hero guard refuses while the partner is controlled")
@@ -2191,8 +2192,14 @@ func _check_round3_hero_personal_ui_guards() -> void:
 	k.ui_root.tabletop_box_take_to_pocket_requested.emit(box_id)
 	check(_count_tabletop_box_in_pockets(box_id) == box_count_before, "R4-12: tabletop box take-to-pocket does NOT mutate Clover's pockets while partner-controlled", [_count_tabletop_box_in_pockets(box_id), box_count_before])
 	k.ui_root.woodcraft_sketch_save_requested.emit(sketch_entry)
-	k.ui_root.woodcraft_sketch_delete_requested.emit("sk_missing")
-	check(int(k.ugc_registry.sketches.size()) == sketches_before, "R3-06: a woodcraft sketch save is refused while the partner is controlled")
+	check(int(k.ugc_registry.sketches.size()) == sketches_before + 1, "ISS-02: partner-controlled resident can save woodcraft sketches", [k.ugc_registry.sketches.size(), sketches_before])
+	var partner_sk_id := String((k.ugc_registry.sketches[k.ugc_registry.sketches.size() - 1] as Dictionary).get("id", "")) if int(k.ugc_registry.sketches.size()) > sketches_before else ""
+	k.ui_root.woodcraft_sketch_delete_requested.emit(partner_sk_id)
+	check(int(k.ugc_registry.sketches.size()) == sketches_before, "ISS-02: partner-controlled resident can delete woodcraft sketches", [k.ugc_registry.sketches.size(), sketches_before])
+	k.release_player_control_of("starter_uchi")
+	k.ui_root.woodcraft_sketch_save_requested.emit(sketch_entry)
+	check(int(k.ugc_registry.sketches.size()) == sketches_before, "ISS-02: hands-off mode still refuses woodcraft sketch save")
+	k.take_player_control("starter_uchi")
 	check(k.wallet.pocket_bells == wallet_before, "R3-06: guarded player UI signals never spend Clover's wallet")
 	check(CabinUiRef._hero_control_ok(k) == false, "R3-06: the cabin shelf / counter mutation site refuses a player UI callback")
 	if sell_slot >= 0:

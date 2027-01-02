@@ -646,8 +646,11 @@ func set_pixel_perfect_mode(enabled: bool, cam_pitch_deg: float = -28.5) -> void
 		# Compensate orthographic camera pitch foreshortening so vertical 16-texel faces render at exact 16.000 game px tall!
 		var y_comp := 1.0 / maxf(cos(deg_to_rad(absf(cam_pitch_deg))), 0.72)
 		target_scale = Vector3(1.0, y_comp, 1.0)
-	if not scale.is_equal_approx(target_scale):
+	var scale_changed := not scale.is_equal_approx(target_scale)
+	if scale_changed:
 		scale = target_scale
+		if _occlusion_enabled:
+			_sync_occlusion_xform(true)
 	if changed:
 		for m_v in [solid] + ([_atlas_mat] if _atlas_mat != null else []) + mats.values() + ([solid_occ] if solid_occ != null else []) + ([_atlas_occ_mat] if _atlas_occ_mat != null else []) + occ_mats.values():
 			var m := m_v as ShaderMaterial

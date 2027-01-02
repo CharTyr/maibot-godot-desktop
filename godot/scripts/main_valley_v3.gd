@@ -907,7 +907,7 @@ func _ensure_ambient_bgm_mounted() -> void:
 	sub_viewport.add_child(ambient_bgm)
 	ambient_bgm.setup_ambient_director(self)
 	# Preserve the exact 90-180s first-track silence budget after the 45s deferred mount.
-	ambient_bgm._ambient_cooldown_s = maxf(45.0, float(ambient_bgm._ambient_cooldown_s) - 45.0)
+	ambient_bgm.ambient_countdown_sec = maxf(45.0, float(ambient_bgm.ambient_countdown_sec) - 45.0)
 
 
 func _report_boot_failure(result: Dictionary) -> void:

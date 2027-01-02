@@ -5,7 +5,7 @@ Works identically on local macOS dev machines and Cloudflare Pages Linux build c
   1. Locates Godot 4.7.2 (or downloads official Linux binary when CF_PAGES=1 / --install-godot-if-missing).
   2. Automatically prefers slim custom Web export templates (from `--custom-template-url`,
      `MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL`, or GitHub Releases of `--custom-template-repo`, default
-     `Majowaveon/MaiValley`, with an 8s probe timeout and automatic fallback to official Godot
+     `CharTyr/MaiValley`, with an 8s probe timeout and automatic fallback to official Godot
      `4.7.2-stable` templates fetched via HTTP 206 Range ZIP/ZIP64 Central Directory extraction).
      A server that ignores Range requires explicit `--allow-full-template-download` for the full TPZ.
   3. Temporarily writes deterministic `godot/export_presets.cfg` (threads=false, custom shell,
@@ -38,6 +38,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -55,7 +56,9 @@ DEFAULT_OUT_DIR = VALLEY_ROOT / "web-dist"
 DEFAULT_CACHE_DIR = REPO_ROOT / ".web-build-cache"
 
 DEFAULT_GODOT_VERSION = os.environ.get("GODOT_VERSION", "4.7.2-stable").strip() or "4.7.2-stable"
-DEFAULT_CUSTOM_TEMPLATE_REPO = "Majowaveon/MaiValley"
+DEFAULT_CUSTOM_TEMPLATE_REPO = "CharTyr/MaiValley"
+TPZ_RANGE_CHUNK_BYTES = 2 * 1024 * 1024  # 2 MiB per Range request for CDN resilience
+TPZ_RANGE_MAX_RETRIES = 3
 CUSTOM_TEMPLATE_PROBE_TIMEOUT_S = 8.0
 PRECOMPRESS_THRESHOLD_BYTES = 1 * 1024 * 1024  # 1 MiB
 PRECOMPRESS_EXTENSIONS = (".wasm", ".pck")
@@ -198,14 +201,54 @@ def _publish_template(path: Path, payload: bytes) -> None:
 
 
 def _extract_tpz_members_via_range(
-    tpz_url: str, wanted: Dict[str, Path], *, urlopen_fn: Optional[Callable[..., Any]] = None,
+    tpz_url: str,
+    wanted: Dict[str, Path],
+    *,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
+    chunk_bytes: int = TPZ_RANGE_CHUNK_BYTES,
+    max_retries: int = TPZ_RANGE_MAX_RETRIES,
+    sleep_fn: Optional[Callable[[float], None]] = None,
 ) -> None:
     """Extract the selected ZIP members. Only HTTP 200 permits an explicit full download."""
     _, total_size, final_url = _http_range_get(tpz_url, 0, 0, 45.0, urlopen_fn=urlopen_fn)
+    sleeper = sleep_fn or time.sleep
+    eff_chunk = max(65536, int(chunk_bytes))
+    eff_retries = max(1, int(max_retries))
+
+    def fetch_once(offset: int, size: int, timeout: float = 120.0) -> bytes:
+        last_exc: Optional[BaseException] = None
+        for attempt in range(1, eff_retries + 1):
+            try:
+                return _http_range_get(
+                    final_url,
+                    offset,
+                    offset + size - 1,
+                    timeout,
+                    total_size=total_size,
+                    urlopen_fn=urlopen_fn,
+                )[0]
+            except _RangeUnsupported:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if attempt >= eff_retries:
+                    raise
+                sleeper(0.5 * attempt)
+        assert last_exc is not None
+        raise last_exc
 
     def fetch(offset: int, size: int, timeout: float = 120.0) -> bytes:
-        return _http_range_get(final_url, offset, offset + size - 1, timeout,
-                               total_size=total_size, urlopen_fn=urlopen_fn)[0]
+        if size <= eff_chunk:
+            return fetch_once(offset, size, timeout)
+        parts: List[bytes] = []
+        pos = offset
+        remaining = size
+        while remaining > 0:
+            take = min(remaining, eff_chunk)
+            parts.append(fetch_once(pos, take, timeout))
+            pos += take
+            remaining -= take
+        return b"".join(parts)
 
     print(f"  [Templates] HTTP 206 Range active on TPZ ({total_size / 1048576:.1f} MiB total)")
     tail_len = min(65558, total_size)
@@ -239,8 +282,9 @@ def _extract_tpz_members_via_range(
         data_start = lhoff + 30 + lnlen + lelen
         if data_start + meta["csize"] > cd_offset:
             raise RuntimeError(f"TPZ member {member_name} overlaps central directory")
-        print(f"  [Templates] Range-fetching {member_name} ({meta['csize'] / 1048576:.2f} MiB)...")
-        raw = fetch(data_start, meta["csize"], 240.0)
+        n_chunks = max(1, (meta["csize"] + eff_chunk - 1) // eff_chunk)
+        print(f"  [Templates] Range-fetching {member_name} ({meta['csize'] / 1048576:.2f} MiB, {n_chunks} chunk(s))...")
+        raw = fetch(data_start, meta["csize"], 90.0)
         if meta["comp"] == 0:
             payload = raw
         elif meta["comp"] == 8:

@@ -98,6 +98,7 @@ var feedback_is_error: bool = false
 var preview_yaw_idx: int = 0
 
 const CANDIDATE_SLICE_USEC := 3200
+const CANDIDATE_SLICE_ACTIVE_USEC := 7500
 const CANDIDATE_CACHE_SETS := 2
 var _candidate_texs: Array[ImageTexture] = []
 var _candidate_states: Dictionary = {}
@@ -201,13 +202,14 @@ func _ensure_controls() -> void:
 
 	_island_name_edit = LineEdit.new()
 	_island_name_edit.max_length = 12
+	_island_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_island_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_island_name_edit.add_theme_font_size_override("font_size", 12)
 	_island_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
 	_island_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	_island_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 10, 4))
-	_island_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 10, 4))
-	M.apply_read_only_input_style(_island_name_edit, 10, 4)
+	_island_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 12, 4))
+	_island_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 12, 4))
+	M.apply_read_only_input_style(_island_name_edit, 12, 4)
 	_island_name_edit.text_changed.connect(func(t: String) -> void:
 		if _updating_island_name_edit:
 			return
@@ -397,6 +399,7 @@ func _sync_island_name_edit() -> void:
 		return
 	_updating_island_name_edit = true
 	_island_name_edit.text = def_nm
+	_island_name_edit.caret_column = 0
 	_updating_island_name_edit = false
 
 
@@ -463,12 +466,13 @@ func _step_candidates() -> void:
 			region_preview_changed.emit(chosen_lake, idx)
 			return
 		idx = _candidate_texs.find(null)
+	var slice_usec := CANDIDATE_SLICE_ACTIVE_USEC if step == 3 else CANDIDATE_SLICE_USEC
 	if _candidate_jobs.has(idx):
-		_candidate_jobs[idx].advance(CANDIDATE_SLICE_USEC)
+		_candidate_jobs[idx].advance(slice_usec)
 	else:
 		var budget := Budget.new()
 		_candidate_jobs[idx] = budget
-		budget.advance(CANDIDATE_SLICE_USEC)
+		budget.advance(slice_usec)
 		_generate_candidate(idx, budget)
 
 
@@ -1260,7 +1264,11 @@ func _sync_controls() -> void:
 	if _partner_name_edit != null:
 		_partner_name_edit.visible = (mode == "checkin" and step == 1)
 	if _island_name_edit != null:
-		_island_name_edit.visible = (mode == "checkin" and step == 3)
+		var show_isl_edit := (mode == "checkin" and step == 3)
+		var was_hidden := not _island_name_edit.visible
+		_island_name_edit.visible = show_isl_edit
+		if show_isl_edit and was_hidden and not _island_name_edit.has_focus():
+			_island_name_edit.caret_column = 0
 
 	if is_right_docked:
 		_sync_controls_right_docked(vs, is_tiny, is_ultra, is_wide_short, is_wide_raw)
@@ -1887,8 +1895,7 @@ func _draw() -> void:
 				if i < _candidate_texs.size() and _candidate_texs[i] != null:
 					draw_texture_rect(_candidate_texs[i], map_r, false)
 				else:
-					draw_rect(map_r, Color("#EAE4D4"), true)
-					M.draw_text(self, f, Vector2(map_r.position.x, M.text_baseline_y(map_r.position.y, map_r.size.y, 12)), "···", HORIZONTAL_ALIGNMENT_CENTER, map_r.size.x, 12, M.COL_SCREEN_DIM)
+					_draw_candidate_map_placeholder(map_r, i, f)
 				if sel:
 					M.draw_led(self, Vector2(face.end.x - 10.0, face.position.y + 4.0), true)
 				if show_lbl:
@@ -1904,7 +1911,7 @@ func _draw() -> void:
 				if i < _candidate_texs.size() and _candidate_texs[i] != null:
 					draw_texture_rect(_candidate_texs[i], Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), false)
 				else:
-					M.draw_text(self, f, Vector2(map_frame.position.x, M.text_baseline_y(map_frame.position.y, map_frame.size.y, 12)), "···", HORIZONTAL_ALIGNMENT_CENTER, map_frame.size.x, 12, M.COL_SCREEN_DIM)
+					_draw_candidate_map_placeholder(Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), i, f)
 				var tx := roundf(map_frame.end.x + 10.0)
 				var tw_avail := maxf(32.0, face.end.x - tx - 8.0)
 				if face.size.y < 62.0 or tw_avail < 64.0:
@@ -2003,6 +2010,56 @@ func _draw_stepper_key(f: Font, r: Rect2, glyph: String, tag: String) -> void:
 	var face := M.draw_keycap(self, r, "normal", _kstate.is_pressed(tag), _kstate.is_hovered(tag))
 	var ty := M.text_baseline_y(face.position.y, face.size.y, 12)
 	M.draw_text(self, f, Vector2(face.position.x, ty), glyph, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_INK_DEEP)
+
+
+func _draw_candidate_map_placeholder(r: Rect2, layout_idx: int, _f: Font) -> void:
+	## Instant stylized terrain silhouette shown for the few frames while background minimap
+	## thumbnails bake, avoiding empty "···" beige boxes on step 3.
+	if r.size.x <= 2.0 or r.size.y <= 2.0:
+		return
+	var sea_col := Color("#83C5C6") if not chosen_lake else Color("#8BC4A6")
+	var land_col := Color("#B8D79C") if not chosen_lake else Color("#C8DC9E")
+	var sand_col := Color("#EFE0B7") if not chosen_lake else Color("#95CFE0")
+	var water_col := Color("#6EB3C4")
+	draw_rect(r, sea_col, true)
+	var px := r.position.x
+	var py := r.position.y
+	var pw := r.size.x
+	var ph := r.size.y
+	var pad_x := maxf(3.0, roundf(pw * 0.10))
+	var pad_y := maxf(3.0, roundf(ph * 0.11))
+	var core := Rect2(px + pad_x, py + pad_y, maxf(4.0, pw - pad_x * 2.0), maxf(4.0, ph - pad_y * 2.0))
+	if chosen_lake:
+		# Meadow basin + distinct stylized lake contour per layout index (0..5)
+		draw_rect(core.grow(1.0), land_col, true)
+		var l_w := roundf(core.size.x * (0.52 + float(layout_idx % 3) * 0.08))
+		var l_h := roundf(core.size.y * (0.42 + float((layout_idx + 1) % 3) * 0.07))
+		var l_ox := roundf(core.position.x + (core.size.x - l_w) * (0.32 + float(layout_idx % 2) * 0.34))
+		var l_oy := roundf(core.position.y + (core.size.y - l_h) * (0.28 + float((layout_idx / 2) % 2) * 0.24))
+		M._draw_round_box(self, Rect2(l_ox, l_oy, l_w, l_h), water_col, sand_col, 1, 6)
+		if layout_idx >= 3:
+			var isl_w := maxf(4.0, roundf(l_w * 0.34))
+			var isl_h := maxf(4.0, roundf(l_h * 0.36))
+			M._draw_round_box(self, Rect2(roundf(l_ox + (l_w - isl_w) * 0.5), roundf(l_oy + (l_h - isl_h) * 0.5), isl_w, isl_h), land_col, Color("#DFD4AE"), 1, 3)
+	else:
+		# Sand rim + green island body + distinct river cut per layout index (0..5)
+		M._draw_round_box(self, core, sand_col, Color("#73B4B8"), 1, 6)
+		var green_r := core.grow(-maxf(2.0, roundf(minf(pw, ph) * 0.06)))
+		if green_r.size.x > 2.0 and green_r.size.y > 2.0:
+			M._draw_round_box(self, green_r, land_col, Color("#99BF80"), 1, 4)
+			var rv_x := roundf(green_r.position.x + green_r.size.x * (0.30 + float(layout_idx % 3) * 0.20))
+			var rv_y := roundf(green_r.position.y + green_r.size.y * (0.28 + float((layout_idx / 2) % 2) * 0.24))
+			var rw := maxf(2.0, roundf(pw * 0.06))
+			draw_rect(Rect2(rv_x, green_r.position.y, rw, green_r.size.y), water_col, true)
+			if layout_idx % 2 == 1:
+				draw_rect(Rect2(green_r.position.x, rv_y, rv_x - green_r.position.x + rw, rw), water_col, true)
+			else:
+				draw_rect(Rect2(rv_x, rv_y, green_r.end.x - rv_x, rw), water_col, true)
+	# Subtle warm shimmer band indicating background map bake is actively running
+	var pulse := 0.5 + 0.5 * sin(_anim_t * 4.2 + float(layout_idx) * 0.7)
+	var shim_w := maxf(6.0, roundf(pw * 0.28))
+	var shim_x := roundf(px + (pw - shim_w) * pulse)
+	draw_rect(Rect2(shim_x, py + ph - 3.0, shim_w, 2.0), Color(0.99, 0.96, 0.87, 0.55), true)
 
 
 func _q3(v: float) -> float:

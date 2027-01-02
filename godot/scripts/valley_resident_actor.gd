@@ -167,6 +167,9 @@ var active_bubble_info: Dictionary = {}
 var symbol_only_reactions := false
 var hud_bubble_delegate: bool = false
 var _bubble_ttl: float = 0.0
+var _speech_protect_ttl: float = 0.0
+var _pending_react_bubble: Dictionary = {}
+const SPEECH_REACT_PROTECT_SEC: float = 2.2
 var _bubble_permanent: bool = false
 var _bubble_base_y: float = 2.98
 var _bubble_pages: Array[String] = []
@@ -1487,11 +1490,30 @@ func _apply_bubble_page(emote_id: String, page_text: String, full_text: String, 
 	return _apply_bubble_visual_and_info(emote_id, page_text, full_text, page_dur, style_tone)
 
 
-func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:
-	return _display_bubble(emote_id, "" if symbol_only_reactions else text_str, duration_s, style_tone)
+func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "", preserve_speech: bool = false) -> Dictionary:
+	var eff_text := "" if symbol_only_reactions else text_str
+	if preserve_speech and eff_text.strip_edges().is_empty() and _speech_protect_ttl > 0.0 and not active_bubble_info.is_empty():
+		var cur_full := String(active_bubble_info.get("full_text", active_bubble_info.get("text", ""))).strip_edges()
+		if not cur_full.is_empty() and String(active_bubble_info.get("kind", "speech")) != "wish":
+			# Preserve active spoken line during its minimum readability window; show reaction icon alongside it and replay after.
+			var keep_text := String(active_bubble_info.get("text", cur_full))
+			var keep_dur := maxf(_bubble_ttl, _speech_protect_ttl)
+			var keep_style := String(active_bubble_info.get("style", style_tone))
+			_pending_react_bubble = {"emote": emote_id, "duration": duration_s, "style": style_tone}
+			return _apply_bubble_visual_and_info(emote_id, keep_text, cur_full, keep_dur, keep_style)
+	if not eff_text.strip_edges().is_empty():
+		_speech_protect_ttl = minf(SPEECH_REACT_PROTECT_SEC, maxf(duration_s, 0.0)) if duration_s > 0.0 else SPEECH_REACT_PROTECT_SEC
+		_pending_react_bubble.clear()
+	else:
+		_speech_protect_ttl = 0.0
+		_pending_react_bubble.clear()
+	return _display_bubble(emote_id, eff_text, duration_s, style_tone)
 
 
 func show_dialogue_bubble(text: String, duration_s: float) -> Dictionary:
+	var clean_t := text.strip_edges()
+	_speech_protect_ttl = minf(SPEECH_REACT_PROTECT_SEC, maxf(duration_s, 0.0)) if (not clean_t.is_empty() and duration_s > 0.0) else (SPEECH_REACT_PROTECT_SEC if not clean_t.is_empty() else 0.0)
+	_pending_react_bubble.clear()
 	return _display_bubble("chat", text, duration_s, "")
 
 
@@ -1515,6 +1537,8 @@ func clear_pixel_bubble() -> void:
 	if bubble_mat != null:
 		bubble_mat.set_shader_parameter("bubble_tex", null)
 	_bubble_ttl = 0.0
+	_speech_protect_ttl = 0.0
+	_pending_react_bubble.clear()
 	_bubble_permanent = false
 	_bubble_pages.clear()
 	_bubble_page_idx = 0
@@ -2950,6 +2974,8 @@ func _process(delta: float) -> void:
 			_gaze_target_world = Vector3.INF
 			_gaze_happy_squint = false
 
+	if _speech_protect_ttl > 0.0:
+		_speech_protect_ttl = maxf(0.0, _speech_protect_ttl - delta)
 	if not active_bubble_info.is_empty() and not _bubble_permanent:
 		_bubble_ttl -= delta
 		if _bubble_ttl <= 0.0:
@@ -2962,6 +2988,11 @@ func _process(delta: float) -> void:
 					_bubble_page_dur,
 					String(active_bubble_info.get("style", ""))
 				)
+			elif not _pending_react_bubble.is_empty():
+				var pr := _pending_react_bubble.duplicate(true)
+				_pending_react_bubble.clear()
+				_speech_protect_ttl = 0.0
+				_display_bubble(String(pr.get("emote", "sparkle")), "", maxf(1.2, float(pr.get("duration", 2.0))), String(pr.get("style", "")))
 			else:
 				clear_pixel_bubble()
 

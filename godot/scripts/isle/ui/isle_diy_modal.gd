@@ -978,7 +978,7 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 		freeform_mode = true
 	elif want_tab == "cooking_book":
 		freeform_mode = false
-	elif station_mode == "stove" and at_workbench and diy != null and diy.cooking_unlocked and want_tab in ["", "cooking"]:
+	elif station_mode == "stove" and at_workbench and diy != null and want_tab in ["", "cooking"]:
 		freeform_mode = _stove_prefer_freeform
 	else:
 		freeform_mode = false
@@ -1316,7 +1316,7 @@ func _empty_state_copy() -> Dictionary:
 	var cat_list := _category_recipes()
 	if cat_list.is_empty():
 		if _cat_filter == "cooking" and not diy.cooking_unlocked:
-			return {"title": "尚未解锁料理", "sub": ""}
+			return {"title": "尚未解锁经典食谱", "sub": "可在掌机「生活印记」兑换料理入门，或切回「自由创菜」"}
 		if diy.learned_recipes.is_empty():
 			return {"title": "暂无配方", "sub": ""}
 		return {"title": "此分类暂无配方", "sub": ""}
@@ -1382,7 +1382,7 @@ func _compute_layout() -> void:
 	var filt_w := 0.0 if freeform_mode else (28.0 if is_tiny else 60.0)
 	_filter_rect = Rect2() if freeform_mode else Rect2(_close_rect.position.x - filt_w - M.SP_8, py + pad, filt_w, hdr_h)
 
-	var can_show_cook_toggle := (station_mode == "stove" or _cat_filter == "cooking" or freeform_mode) and (diy != null and diy.cooking_unlocked)
+	var can_show_cook_toggle := (station_mode == "stove" or _cat_filter == "cooking" or freeform_mode) and diy != null and (station_mode == "stove" or freeform_mode or diy.cooking_unlocked)
 	if freeform_mode:
 		_studio_btn_rect = Rect2()
 		_tabletop_btn_rect = Rect2()

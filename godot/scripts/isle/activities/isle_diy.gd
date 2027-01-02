@@ -745,7 +745,7 @@ func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, stat
 	if not (station_kind in ["craft", "cooking"]):
 		return {"ok": false, "reason": "invalid_station"}
 	var req_station := String(recipe.get("workbench_kind", "craft"))
-	if req_station == "cooking" and not cooking_unlocked:
+	if req_station == "cooking" and not cooking_unlocked and not bool(recipe.get("custom", false)):
 		return {"ok": false, "reason": "cooking_locked"}
 	if req_station != station_kind:
 		return {"ok": false, "reason": "wrong_station"}

@@ -24,6 +24,37 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleHomeOpsScript = preload("res://scripts/isle/social/isle_home_ops.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleAgentNavigationScript = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
+const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
+const ValleyResidentActorScript = preload("res://scripts/valley_resident_actor.gd")
+const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
+
+
+class MinimalWorldPropsMock extends RefCounted:
+	var npcs: Dictionary = {}
+
+	func get_npc_actor(cid: String) -> Node3D:
+		return npcs.get(cid, null) as Node3D
+
+
+class MinimalNavKernelMock extends Node:
+	var tile_map: IsleTileMapScript = null
+	var tile_nav: IsleTileNavScript = null
+	var player_actor: Node3D = null
+	var world_props: MinimalWorldPropsMock = null
+	var resident_ids: Array[String] = ["clover", "starter_uchi", "res_000001"]
+
+	func list_resident_ids() -> Array:
+		return resident_ids.duplicate()
+
+	func _active_outdoor_map():
+		return tile_map
+
+	func _active_outdoor_nav():
+		return tile_nav
+
+	func _is_resident_indoors(_cid: String) -> bool:
+		return false
 
 
 class ModelGateway extends "res://scripts/valley_resident_gateway.gd":
@@ -111,6 +142,7 @@ func _run_all() -> void:
 	_run_model_2_storage_fridge_commerce()
 	_run_model_3a_voxel_masonry_undo_redo()
 	_run_model_3b_home_visit_permissions()
+	_run_model_4_multi_agent_nav_bubbles_weather()
 
 	var elapsed_ms := Time.get_ticks_msec() - _start_msec
 	print("--- Model Checking Stats ---")
@@ -1239,3 +1271,132 @@ func _run_model_3b_home_visit_permissions() -> void:
 
 	_model_stats["model_3b_home_visit_perms"] = "sequences=%d steps=%d failed=%d" % [seq_count, total_steps, failed_seeds]
 	_check(failed_seeds == 0, "model_3b_home_visit_permission_and_ownership_invariants", first_minimal)
+
+
+# ==============================================================================
+# MODEL 4: Multi-Agent Anti-Stacking, Speech+Emote Non-Clobber & Weather Truth
+# ==============================================================================
+func _run_model_4_multi_agent_nav_bubbles_weather() -> void:
+	# 4A. Multi-Agent spatial anti-stacking across randomized target collisions
+	var tm := IsleTileMapScript.new()
+	IsleIslandGenScript.generate_island(tm, 20261223, 0, "north", "MaiValley", false)
+	var nav := IsleTileNavScript.new()
+	nav.setup(tm)
+	var po := tm.get_plaza_origin()
+	var open_cells: Array[Vector2i] = []
+	for dz in range(0, 7):
+		for dx in range(0, 7):
+			var c := Vector2i(po.x + dx, po.y + dz)
+			if tm.in_bounds(c.x, c.y) and nav.is_walkable(c.x, c.y):
+				open_cells.append(c)
+
+	var mk := MinimalNavKernelMock.new()
+	mk.tile_map = tm
+	mk.tile_nav = nav
+	mk.world_props = MinimalWorldPropsMock.new()
+	var a_clover := Node3D.new()
+	var a_partner := Node3D.new()
+	var a_res1 := Node3D.new()
+	mk.player_actor = a_clover
+	mk.world_props.npcs["starter_uchi"] = a_partner
+	mk.world_props.npcs["res_000001"] = a_res1
+	root.add_child(mk)
+	mk.add_child(a_clover)
+	mk.add_child(a_partner)
+	mk.add_child(a_res1)
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 0x44002027
+	var trials := 80
+	var nav_violations: Array[String] = []
+	for ti in range(trials):
+		if open_cells.size() < 4:
+			break
+		var target := open_cells[rng.randi_range(0, open_cells.size() - 1)]
+		var start_p := open_cells[rng.randi_range(0, open_cells.size() - 1)]
+		var wp_t := tm.cell_center_world(target.x, target.y)
+		a_clover.position = wp_t
+		a_partner.position = tm.cell_center_world(start_p.x, start_p.y)
+		var other_c := open_cells[(ti * 7 + 3) % open_cells.size()]
+		a_res1.position = tm.cell_center_world(other_c.x, other_c.y)
+
+		var resolved := IsleAgentNavigationScript.resolve_unstacked_walk_cell(mk, "starter_uchi", target, start_p)
+		if resolved == target or resolved == other_c:
+			nav_violations.append("trial %d stacked on occupied cell target=%s other=%s got=%s" % [ti, str(target), str(other_c), str(resolved)])
+			break
+		if not nav.is_walkable(resolved.x, resolved.y):
+			nav_violations.append("trial %d resolved non-walkable cell %s" % [ti, str(resolved)])
+			break
+		if tm.get_height(resolved.x, resolved.y) != tm.get_height(target.x, target.y):
+			nav_violations.append("trial %d elevation mismatch at %s" % [ti, str(resolved)])
+			break
+		# If an E/W neighbor (|dx|==1, dz==0) is unoccupied & walkable at same height, it must be preferred.
+		var ew_free := false
+		for sgn in [-1, 1]:
+			var ew := target + Vector2i(sgn, 0)
+			if ew != other_c and tm.in_bounds(ew.x, ew.y) and nav.is_walkable(ew.x, ew.y) and tm.get_height(ew.x, ew.y) == tm.get_height(target.x, target.y):
+				ew_free = true
+				break
+		if ew_free and not (absi(resolved.x - target.x) == 1 and resolved.y == target.y):
+			nav_violations.append("trial %d missed E/W preference target=%s got=%s" % [ti, str(target), str(resolved)])
+			break
+
+	root.remove_child(mk)
+	mk.free()
+	_check(nav_violations.is_empty(), "model_4a_multi_agent_walk_anti_stacking", String(nav_violations[0]) if not nav_violations.is_empty() else "")
+
+	# 4B. Speech + Emote bubble non-clobber & queued reaction replay (ISS-06)
+	var actor := ValleyResidentActorScript.new()
+	actor.show_pixel_bubble("sparkle", "今天海风真舒服呀", 4.5)
+	var protected_info: Dictionary = actor.show_pixel_bubble("heart", "", 1.8, "", true)
+	var kept_text := String(actor.active_bubble_info.get("text", "")) == "今天海风真舒服呀"
+	var updated_emote := String(actor.active_bubble_info.get("emote", "")) == "heart"
+	var queued_ok := not actor._pending_react_bubble.is_empty() and String(actor._pending_react_bubble.get("emote", "")) == "heart"
+	_check(
+		kept_text and updated_emote and queued_ok and not protected_info.is_empty(),
+		"model_4b_speech_bubble_protected_from_immediate_react_clobber",
+		"info=%s pending=%s" % [str(actor.active_bubble_info), str(actor._pending_react_bubble)]
+	)
+	# Default (preserve_speech=false) symbol-only wave/small-talk call DOES clear old speech text.
+	actor.show_pixel_bubble("happy", "", 2.0)
+	_check(
+		String(actor.active_bubble_info.get("text", "")).is_empty() and actor._pending_react_bubble.is_empty(),
+		"model_4b_default_symbol_bubble_clears_old_speech"
+	)
+	# Explicit new speech DOES replace previous speech cleanly and clears pending react.
+	actor.show_pixel_bubble("sparkle", "先说一句", 4.0)
+	actor.show_pixel_bubble("heart", "", 1.8, "", true)
+	actor.show_pixel_bubble("music", "换一句新台词", 3.5)
+	_check(
+		String(actor.active_bubble_info.get("text", "")) == "换一句新台词" and actor._pending_react_bubble.is_empty(),
+		"model_4b_new_speech_replaces_speech_and_clears_pending_react"
+	)
+	actor.free()
+
+	# 4C. Winter clear-sky weather semantic coherence across all 12 months x 24 hours (ISS-07)
+	var w_violations: Array[String] = []
+	for month in range(1, 13):
+		for hour in range(0, 24, 3):
+			var local_sec := int(Time.get_unix_time_from_datetime_dict({
+				"year": 2026, "month": month, "day": 15, "hour": hour, "minute": 0, "second": 0,
+			}))
+			var samp := IsleWeatherScript.sample_at(20261223, local_sec, "north", false)
+			var wid := String(samp.get("weather_id", ""))
+			var sky := String(samp.get("sky", ""))
+			var fsky := String(samp.get("forecast_sky", ""))
+			if month in [12, 1, 2] and wid == "clear_pollen":
+				w_violations.append("winter month=%d hr=%d emitted clear_pollen" % [month, hour])
+				break
+			if sky.is_empty() or fsky.is_empty():
+				w_violations.append("month=%d hr=%d missing sky/forecast_sky: %s" % [month, hour, str(samp)])
+				break
+			if wid == "clear_winter" and (not (sky in ["clear", "partly", "cloudy"]) or bool(samp.get("is_precipitating_now", false))):
+				w_violations.append("clear_winter sky mismatch: %s" % str(samp))
+				break
+			if bool(samp.get("is_precipitating_now", false)) and not (sky in ["rain", "snow"]):
+				w_violations.append("is_precipitating_now=true but sky=%s at month=%d hr=%d" % [sky, month, hour])
+				break
+		if not w_violations.is_empty():
+			break
+	_check(w_violations.is_empty(), "model_4c_weather_sky_and_winter_id_coherence", String(w_violations[0]) if not w_violations.is_empty() else "")
+	_model_stats["model_4_nav_bubbles_weather"] = "nav_trials=%d nav_fail=%d weather_fail=%d" % [trials, nav_violations.size(), w_violations.size()]

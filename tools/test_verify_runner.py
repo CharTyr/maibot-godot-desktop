@@ -234,5 +234,60 @@ class TestSuiteParsingAndOutput(unittest.TestCase):
             self.assertIn("verify_qa_visual.py", data["error"])
 
 
+class TestBootstrapAndPrerequisites(unittest.TestCase):
+    def test_ensure_godot_class_cache_skips_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "godot" / ".godot").mkdir(parents=True)
+            (root / "godot" / "project.godot").write_text("; proj\n", encoding="utf-8")
+            (root / "godot" / ".godot" / "global_script_class_cache.cfg").write_text("list=[]\n", encoding="utf-8")
+            with mock.patch.object(verify, "run_subprocess_isolated") as m_sub:
+                ok, msg = verify.ensure_godot_class_cache(root, "/usr/bin/true")
+            self.assertTrue(ok)
+            self.assertEqual(msg, "")
+            m_sub.assert_not_called()
+
+    def test_ensure_godot_class_cache_auto_imports_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "godot").mkdir(parents=True)
+            (root / "godot" / "project.godot").write_text("; proj\n", encoding="utf-8")
+            cache_cfg = root / "godot" / ".godot" / "global_script_class_cache.cfg"
+
+            def _fake_import(cmd, **_kwargs):
+                self.assertIn("--import", cmd)
+                self.assertIn("--quit", cmd)
+                cache_cfg.parent.mkdir(parents=True, exist_ok=True)
+                cache_cfg.write_text("list=[]\n", encoding="utf-8")
+                return (0, "imported ok", 0.5)
+
+            with mock.patch.object(verify, "run_subprocess_isolated", side_effect=_fake_import) as m_sub:
+                ok, msg = verify.ensure_godot_class_cache(root, "/usr/bin/true")
+            self.assertTrue(ok)
+            self.assertIn("bootstrapped", msg)
+            m_sub.assert_called_once()
+
+    def test_parse_node_version_and_old_node_fails_clearly(self) -> None:
+        self.assertEqual(verify.parse_node_version("v20.11.1\n"), (20, 11, 1))
+        self.assertEqual(verify.parse_node_version("v26.11.0"), (26, 11, 0))
+        with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name in ("npm", "node") else None):
+            with mock.patch.object(
+                verify,
+                "check_node_min_version",
+                return_value=(False, "Node >= 20.12.0 is required for harbor-worker (wrangler uses util.styleText), found v20.11.1"),
+            ):
+                res = verify.run_harbor_worker_checks(REPO_ROOT)
+        self.assertFalse(res.ok)
+        self.assertTrue(any("20.12.0" in e and "styleText" in e for e in res.errors))
+
+    def test_missing_zstd_produces_actionable_diagnostic(self) -> None:
+        with mock.patch("shutil.which", return_value=None):
+            with mock.patch.object(verify, "run_subprocess_isolated", return_value=(1, "ModuleNotFoundError", 0.01)):
+                res = verify.run_footsteps_verify(REPO_ROOT)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.rc, 127)
+        self.assertTrue(any("zstd" in e for e in res.errors))
+
+
 if __name__ == "__main__":
     unittest.main()

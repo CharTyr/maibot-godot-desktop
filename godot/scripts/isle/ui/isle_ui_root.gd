@@ -3660,20 +3660,27 @@ func _ensure_character_studio() -> Control:
 	var sc: Script = load("res://scripts/valley_character_studio.gd") as Script
 	if sc == null:
 		return null
-	_character_studio = sc.new() as Control
-	_character_studio.name = "IsleCharacterStudio"
+	var cs_inst: Control = sc.new() as Control
+	_character_studio = cs_inst
+	cs_inst.name = "IsleCharacterStudio"
 	if ui_sub_viewport != null:
-		ui_sub_viewport.add_child(_character_studio)
+		ui_sub_viewport.add_child(cs_inst)
 		_reorder_ui_layers()
-	_bind_idle_process_gate(_character_studio, true)
-	_character_studio.canceled.connect(func() -> void: close_character_studio())
-	_character_studio.applied.connect(func(rec_d: Dictionary, disp_nm: String, _mk_copy: bool) -> void:
+	_bind_idle_process_gate(cs_inst, true)
+	cs_inst.canceled.connect(func() -> void:
+		if cs_inst != _character_studio:
+			return
+		close_character_studio()
+	)
+	cs_inst.applied.connect(func(rec_d: Dictionary, disp_nm: String, _mk_copy: bool) -> void:
+		if cs_inst != _character_studio:
+			return
 		close_character_studio()
 		studio_applied.emit(rec_d, disp_nm)
 	)
-	if ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0 and _character_studio.has_method("adapt_to_viewport"):
-		_character_studio.call("adapt_to_viewport", ui_viewport_size)
-	return _character_studio
+	if ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0 and cs_inst.has_method("adapt_to_viewport"):
+		cs_inst.call("adapt_to_viewport", ui_viewport_size)
+	return cs_inst
 
 
 func setup_tabletop(p_bridge: Variant, p_player_id: String = "local_player", p_display_name: String = "旅人") -> void:

@@ -66,11 +66,17 @@ func _run() -> void:
 	check(k.onboarding.phase == "active" and not k.closet.owns("dress_starcat") and k.closet.equipped.back == "back_backpack" and k.closet.equipped.bottom == "pants_long", "fresh check-in enforces ownership")
 	var prior := k.onboarding.player_recipe.duplicate(true)
 	var clothes := k.closet.to_dict()
+	var evicted_studio = studio
 	k._on_studio_open_requested("vanity")
+	studio = k.ui_root.character_studio
+	evicted_studio.canceled.emit()
+	evicted_studio.applied.emit(prior, "僵尸实例", false)
+	check(studio != evicted_studio and studio.visible and k.onboarding.player_recipe == prior and k.onboarding.player_name == "小满" and k.closet.to_dict() == clothes, "evicted onboarding studio cannot mutate state or close rebuilt studio")
 	k.ui_root.close_character_studio()
 	k._on_studio_applied(special, "不应保存")
 	check(k.onboarding.player_recipe == prior and k.onboarding.player_name == "小满" and k.closet.to_dict() == clothes, "reject entire locked outfit and name")
 	k._on_studio_open_requested("vanity")
+	studio = k.ui_root.character_studio
 	studio._select_style(Bridge.OUTFIT_ID_TO_TOP.hoodie_casual, "top")
 	studio._select_style(5, "ratio")
 	k.save_store._test_fail_before_rename = true
@@ -78,6 +84,7 @@ func _run() -> void:
 	k.save_store._test_fail_before_rename = false
 	check(k.onboarding.player_recipe == prior and k.closet.to_dict() == clothes and k.player_actor.voxel_book.settings.top == 0, "failed save rolls back body, closet and actor")
 	k._on_studio_open_requested("vanity")
+	studio = k.ui_root.character_studio
 	studio._select_style(Bridge.OUTFIT_ID_TO_TOP.hoodie_casual, "top")
 	studio._select_style(5, "ratio")
 	studio._on_apply(false)
@@ -96,6 +103,7 @@ func _run() -> void:
 			wore_coat = submit(hero, "wear", {"slot":entry.slot, "item":entry.item}, "coat").ok
 	check(wore_coat, "wear actual inventory item")
 	k._on_studio_open_requested("vanity")
+	studio = k.ui_root.character_studio
 	check(studio.book.settings.top == Bridge.OUTFIT_ID_TO_TOP.coat_check and studio.book.settings.back == 0 and studio.book.settings.bottom == Bridge.P.Wardrobe.EMPTY.bottom, "opens on agent's current outfit")
 	studio._select_style(Bridge.OUTFIT_ID_TO_TOP.tee_stripe, "top")
 	studio._select_style(Bridge.OUTFIT_ID_TO_TOP.coat_check, "top")

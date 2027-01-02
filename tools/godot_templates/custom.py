@@ -3,7 +3,7 @@
 # =============================================================================
 # Usage (from a Godot 4.7.2-stable source checkout):
 #   scons platform=web target=template_release threads=no lto=full \
-#         stack_size=1024 accesskit=no graphite=no \
+#         stack_size=2048 accesskit=no graphite=no \
 #         profile=/abs/path/to/tools/godot_templates/custom.py \
 #         build_profile=/abs/path/to/tools/godot_templates/web_build_profile.gdbuild
 #   scons platform=macos target=template_release arch=arm64 lto=full \
@@ -31,7 +31,7 @@
 #                              BC/ETC/CVTT/ASTC).
 #
 # Note: `lto`, `stack_size`, `accesskit`, and `graphite` are passed per-platform in
-# `.github/workflows/build-custom-godot-templates.yml` (e.g. `lto=full stack_size=1024
+# `.github/workflows/build-custom-godot-templates.yml` (e.g. `lto=full stack_size=2048
 # accesskit=no graphite=no` on Web, `lto=full` on macOS, `lto=none` on MinGW-w64) to
 # keep desktop platforms unaffected and avoid toolchain pitfalls.
 # Note: `module_glslang_enabled` is intentionally NOT disabled here because desktop

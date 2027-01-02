@@ -8,7 +8,7 @@ Provides four composable CLI subcommands for CI and local release packaging:
                          graceful fallback to official Godot `<ver>` `.tpz`.
   - `export-windows`   : Exports `MaiValley-Windows-x86_64.zip` with standalone
                          (non-embedded) `.pck` (`binary_format/embed_pck=false`),
-                         `include_filter="*.mid,*.fstep"`, `exclude_filter="tools/*"`,
+                         `include_filter="*.mid,*.fstep"`, `exclude_filter="tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"`,
                          `script_export_mode=2`, and automatic `export_presets.cfg`
                          cleanup/restoration.
   - `export-pck`       : Exports standalone cross-platform `MaiValley-data-<version>.pck`
@@ -59,7 +59,7 @@ DEFAULT_GITHUB_REPO = os.environ.get("MAIVALLEY_GITHUB_REPO", "Majowaveon/MaiVal
 DEFAULT_APP_NAME = "MaiValley"
 
 INCLUDE_FILTER = "*.mid,*.fstep"
-EXCLUDE_FILTER = "tools/*"
+EXCLUDE_FILTER = "tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"
 USER_AGENT = "MaiValleyDesktopReleaseBuilder/1.0"
 
 _VERSION_LINE_RE = re.compile(r'^config/version="([^"]+)"', re.MULTILINE)

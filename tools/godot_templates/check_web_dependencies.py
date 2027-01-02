@@ -141,12 +141,37 @@ static func check() -> Array:
     return [UDep.with_lambda(10), UDep.untyped_dep(), UDep.Tag.B]
 """
 
+CYC_A = """extends RefCounted
+class_name ProbeCycA
+static func val(peer: ProbeCycB = null) -> int:
+    return (1 + ProbeCycB.leaf()) if peer == null else 0
+static func leaf() -> int:
+    return 10
+"""
+
+CYC_B = """extends RefCounted
+class_name ProbeCycB
+static func val(peer: ProbeCycC = null) -> int:
+    return (2 + ProbeCycC.leaf()) if peer == null else 0
+static func leaf() -> int:
+    return 20
+"""
+
+CYC_C = """extends RefCounted
+class_name ProbeCycC
+static func val(peer: ProbeCycA = null) -> int:
+    return (3 + ProbeCycA.leaf()) if peer == null else 0
+static func leaf() -> int:
+    return 30
+"""
+
 MAIN = """extends Node
 
 func _check_trimmed_modules() -> bool:
     # 1. Preserve the editor's mixed-script text shaping in release builds.
-    if not TextServerManager.get_primary_interface().has_feature(TextServer.FEATURE_SHAPING):
-        push_error("Missing text shaping support")
+    var ts := TextServerManager.get_primary_interface()
+    if ts == null or not ts.has_feature(TextServer.FEATURE_SHAPING) or ts.get_class() != "TextServerAdvanced":
+        push_error("Missing TextServerAdvanced shaping support: %s" % [ts.get_class() if ts != null else "null"])
         return false
     const OTF_FONT := "res://assets/fonts/fusion-pixel-12px-zh_hans.otf"
     var font := load(OTF_FONT if ResourceLoader.exists(OTF_FONT) else "res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
@@ -224,8 +249,26 @@ func _check_trimmed_modules() -> bool:
     body.queue_free()
 
     # 6. Retained UI / 3D / Audio classes (guard against accidental .gdbuild pruning)
+    # LineEdit & TextEdit depend on PopupMenu for context menus; verify get_menu() + layout sizing do not trap.
+    var le := LineEdit.new()
+    add_child(le)
+    var le_menu := le.get_menu()
+    if le_menu == null or le_menu.get_contents_minimum_size().x <= 0.0:
+        le.queue_free()
+        push_error("LineEdit PopupMenu context menu failed")
+        return false
+    var te_menu_host := TextEdit.new()
+    add_child(te_menu_host)
+    var te_menu := te_menu_host.get_menu()
+    if te_menu == null or te_menu.get_contents_minimum_size().x <= 0.0:
+        le.queue_free()
+        te_menu_host.queue_free()
+        push_error("TextEdit PopupMenu context menu failed")
+        return false
+    le.queue_free()
+    te_menu_host.queue_free()
     var kept_nodes: Array[Node] = [
-        LineEdit.new(), TextEdit.new(), ScrollContainer.new(),
+        ScrollContainer.new(),
         Sprite3D.new(), Label3D.new(), AudioStreamPlayer3D.new(),
     ]
     if not OS.has_feature("web") and ClassDB.class_exists(&"FileDialog"):
@@ -278,6 +321,22 @@ func _ready() -> void:
     if ucaller == null or not ucaller.can_instantiate() or ucaller.check() != [15, 8, 5]:
         push_error("Uncompiled dependency view mismatch")
         return
+    # Exercise 3-node cyclic dependency chain loaded in non-topological order + reload (ReloadParserGuard safety).
+    var cyc_a = load("res://cyc_a.gd")
+    var cyc_b = load("res://cyc_b.gd")
+    var cyc_c = load("res://cyc_c.gd")
+    if cyc_a == null or cyc_b == null or cyc_c == null:
+        push_error("Cyclic scripts failed to load")
+        return
+    if [cyc_a.val(), cyc_b.val(), cyc_c.val()] != [21, 32, 13]:
+        push_error("Cyclic script results mismatch")
+        return
+    if cyc_a.reload(true) != OK or cyc_b.reload(true) != OK or cyc_c.reload(true) != OK:
+        push_error("Cyclic script reload failed")
+        return
+    if [cyc_a.val(), cyc_b.val(), cyc_c.val()] != [21, 32, 13]:
+        push_error("Cyclic script post-reload results mismatch")
+        return
     # Let Lib.delayed()'s synchronous completed.emit() frame unwind before reloading dep.gd.
     await get_tree().process_frame
     # Exercise reload() fallback after release binary_tokens.clear().
@@ -327,6 +386,9 @@ def main():
             ("caller", CALLER),
             ("uncompiled_dep", UNCOMPILED_DEP),
             ("uncompiled_caller", UNCOMPILED_CALLER),
+            ("cyc_a", CYC_A),
+            ("cyc_b", CYC_B),
+            ("cyc_c", CYC_C),
             ("probe", MAIN.replace("SCRIPT_PATHS", json.dumps(paths))),
         ]:
             (project / (name + ".gd")).write_text(src)

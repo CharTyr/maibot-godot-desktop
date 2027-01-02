@@ -8,7 +8,7 @@ Zero external dependencies (Python 3 standard library only), mirroring
      `templates/version.txt` and `templates/macos.zip` from Godot's official `.tpz` via HTTP 206 Range
      ZIP/ZIP64 Central Directory extraction into `.macos-build-cache/` (with full-stream fallback).
   3. Temporarily writes deterministic `godot/export_presets.cfg` with
-     `include_filter="*.mid,*.fstep"` and `exclude_filter="tools/*"`, and restores/removes it in
+     `include_filter="*.mid,*.fstep"` and `exclude_filter="tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"`, and restores/removes it in
      `finally` so the git working tree stays spotless.
   4. Exports the `.app` bundle, thins the universal (~162 MiB) Mach-O executable via
      `lipo -thin arm64` (default, ~79 MiB) or `lipo -thin x86_64`, or skips `lipo` for
@@ -51,7 +51,7 @@ DEFAULT_ARCH = "arm64"
 DEFAULT_APP_NAME = "MaiValley"
 DEFAULT_BUNDLE_ID = "com.maivalley.game"
 INCLUDE_FILTER = "*.mid,*.fstep"
-EXCLUDE_FILTER = "tools/*"
+EXCLUDE_FILTER = "tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"
 MACOS_ALLOCATOR_ENV: Dict[str, str] = {
     "MallocNanoZone": "1",
     "MallocSpaceEfficient": "1",

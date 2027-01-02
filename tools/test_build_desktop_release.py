@@ -86,7 +86,6 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
             "module_text_server_adv_enabled": "yes",
             "module_mbedtls_enabled": "yes",
             "module_websocket_enabled": "yes",
-            "module_regex_enabled": "yes",
             "module_ogg_enabled": "yes",
             "module_vorbis_enabled": "yes",
             "module_webp_enabled": "yes",
@@ -96,6 +95,8 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
 
         # Safely stripped 0-reference modules
         must_disable = [
+            "deprecated",
+            "module_regex_enabled",
             "module_jsonrpc_enabled",
             "module_text_server_fb_enabled",
             "module_openxr_enabled",
@@ -141,9 +142,9 @@ class TestCustomGodotTemplateConfig(unittest.TestCase):
             self.assertEqual(ns.get(key), "no", f"Stripped module {key} must be 'no'")
 
         # General size optimization flags; `lto` stays workflow-controlled per platform.
-        # `deprecated = "yes"` stays enabled because runtime GDScript still uses Image.create().
+        # Runtime GDScript migrated off Image.create()/Color8() and RegEx.
         self.assertEqual(ns.get("optimize"), "size")
-        self.assertEqual(ns.get("deprecated"), "yes")
+        self.assertEqual(ns.get("deprecated"), "no")
         self.assertEqual(ns.get("minizip"), "no")
         self.assertEqual(ns.get("debug_symbols"), "no")
         self.assertNotIn("lto", ns, "lto should be passed per-platform in CI workflow, not hardcoded in custom.py")
@@ -302,7 +303,7 @@ class TestExportPresetsAndMockedExports(unittest.TestCase):
             self.assertIn('name="Windows Desktop"', cfg)
             self.assertIn('platform="Windows Desktop"', cfg)
             self.assertIn('include_filter="*.mid,*.fstep"', cfg)
-            self.assertIn('exclude_filter="tools/*"', cfg)
+            self.assertIn('exclude_filter="tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"', cfg)
             self.assertIn("script_export_mode=2", cfg)
             self.assertIn("binary_format/embed_pck=false", cfg)
             self.assertIn('binary_format/architecture="x86_64"', cfg)
@@ -310,7 +311,7 @@ class TestExportPresetsAndMockedExports(unittest.TestCase):
 
             pck_cfg = bdr.build_pck_export_presets_cfg(root / "MaiValley-data-v0.9.0.pck")
             self.assertIn('include_filter="*.mid,*.fstep"', pck_cfg)
-            self.assertIn('exclude_filter="tools/*"', pck_cfg)
+            self.assertIn('exclude_filter="tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"', pck_cfg)
             self.assertIn("script_export_mode=2", pck_cfg)
             self.assertIn("binary_format/embed_pck=false", pck_cfg)
 

@@ -1335,6 +1335,15 @@
 		}
 	}
 
+	window._mvIslandReady = false;
+	window._mvNotifyIslandReady = function () {
+		if (window._mvIslandReady) return;
+		window._mvIslandReady = true;
+		if (typeof window._mvOnIslandReady === 'function') {
+			try { window._mvOnIslandReady(); } catch (_e) {}
+		}
+	};
+
 	loaderEl.addEventListener('transitionend', function (ev) {
 		if (!ev || !ev.target || ev.target === loaderEl) {
 			removeLoaderIfReady();

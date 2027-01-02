@@ -26,6 +26,8 @@ var nature
 var ambient_bgm = null
 var _ambient_bgm_delay_s: float = 45.0
 var _ambient_bgm_mounted: bool = false
+var _web_island_ready_notified: bool = false
+var _web_island_ready_frames: int = 0
 
 # Legacy V2 null-compat slots kept for shared ValleyNature/IsleKernel property probes.
 var workbench = null
@@ -2542,6 +2544,19 @@ func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
 
 
 func _process(delta: float) -> void:
+	if OS.has_feature("web") and not _web_island_ready_notified and DisplayServer.get_name() != "headless":
+		if isle_kernel != null and is_instance_valid(isle_kernel) \
+				and bool(isle_kernel.get("_is_booted")) \
+				and not bool(isle_kernel.get("_startup_select_mode")) \
+				and not bool(isle_kernel.get("_checkin_vista_active")) \
+				and not bool(isle_kernel.call("_is_checkin_vista_open")) \
+				and not _startup_3d_paused:
+			_web_island_ready_frames += 1
+			if _web_island_ready_frames >= 2:
+				_web_island_ready_notified = true
+				JavaScriptBridge.eval("typeof window._mvNotifyIslandReady === 'function' && window._mvNotifyIslandReady()", true)
+		else:
+			_web_island_ready_frames = 0
 	if not _ambient_bgm_mounted and sub_viewport != null and not _startup_3d_paused and DisplayServer.get_name() != "headless":
 		_ambient_bgm_delay_s -= minf(delta, 0.25)
 		if _ambient_bgm_delay_s <= 0.0:

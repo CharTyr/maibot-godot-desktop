@@ -1610,7 +1610,7 @@ run().catch((err) => {{
         self.assertGreaterEqual(len(seen_ranges), 6)
 
     def test_10_paged_pckfs_directmap_eviction_transfer_and_refill(self) -> None:
-        """Verifies DirectMap PagedPCKFS keeps zero-miss reads at boot, detaches via transfer(0) when quiet, and refills via HTTP 206 Range."""
+        """Verifies PagedPCKFS holds bootBytes on title/selector, detaches via transfer(0) after island ready, handles XHR/200/Content-Range/mmap errors cleanly, and cancels non-206 probe streams."""
         loader = """
 function load(response, file, fileSize, tracker, raw = false) {
     tracker[file] = {loaded: 0, done: false};
@@ -1640,49 +1640,99 @@ let fakeNow = 1000;
 global.performance = { now: () => fakeNow };
 let rangeReqCount = 0;
 let intervalCb = null;
+let xhrMode = 'ok';
+let failOnce = false;
 global.setTimeout = (fn) => { fn(); return 1; };
 global.setInterval = (fn) => { intervalCb = fn; return 2; };
 global.XMLHttpRequest = class {
-    open(method, url, asyncFlag) { this.url = url; this.asyncFlag = asyncFlag; this.headers = {}; }
+    open(method, url, asyncFlag) { this.url = url; this.asyncFlag = asyncFlag; this.headers = {}; this.respHeaders = {}; }
     setRequestHeader(k, v) { this.headers[k.toLowerCase()] = v; }
+    getResponseHeader(k) { return this.respHeaders[k.toLowerCase()] || null; }
     overrideMimeType() {}
     send() {
         rangeReqCount++;
         const m = /^bytes=(\\d+)-(\\d+)$/.exec(this.headers['range'] || '');
         const s = Number(m[1]), e = Number(m[2]);
+        if (xhrMode === 'network_error') {
+            throw new Error('NetworkError: offline');
+        }
+        if (xhrMode === 'flaky_once' && !failOnce) {
+            failOnce = true;
+            throw new Error('Transient NetworkError');
+        }
+        if (xhrMode === 'truncated_200') {
+            this.status = 200;
+            this.respHeaders['content-range'] = '';
+            this.responseText = 'x'.repeat(e - s + 1);
+            return;
+        }
+        if (xhrMode === 'bad_content_range') {
+            this.status = 206;
+            this.respHeaders['content-range'] = 'bytes 0-' + (e - s) + '/' + pckLen;
+            let out = '';
+            for (let i = s; i <= e; i++) out += String.fromCharCode(pckRef[i]);
+            this.responseText = out;
+            return;
+        }
+        if (xhrMode === 'short_206') {
+            this.status = 206;
+            this.respHeaders['content-range'] = 'bytes ' + s + '-' + e + '/' + pckLen;
+            this.responseText = 'short';
+            return;
+        }
         this.status = 206;
+        this.respHeaders['content-range'] = 'bytes ' + s + '-' + e + '/' + pckLen;
         let out = '';
         for (let i = s; i <= e; i++) out += String.fromCharCode(pckRef[i]);
         this.responseText = out;
     }
 };
+let probeStatus = 206;
+let probeBodyCancelled = false;
 global.window = {
     _mvPckRangeUrl: '/chunks/index.pck.00.test.part',
     _mvLoaderRemoved: true,
+    _mvIslandReady: false,
     _mvNativeFetch: async (url, opts) => {
         const hdr = (opts && opts.headers && opts.headers.Range) || '';
         assert.equal(hdr, 'bytes=0-3');
         return {
-            status: 206,
-            headers: { get: (k) => k.toLowerCase() === 'content-range' ? ('bytes 0-3/' + pckLen) : '' },
+            status: probeStatus,
+            headers: { get: (k) => k.toLowerCase() === 'content-range' ? (probeStatus === 206 ? ('bytes 0-3/' + pckLen) : '') : '' },
+            body: { cancel: async () => { probeBodyCancelled = true; } },
             arrayBuffer: async () => pckRef.slice(0, 4).buffer,
         };
     },
 };
 const nodes = {};
 const FS = {
-    ErrnoError: class extends Error { constructor(c) { super('E' + c); this.errno = c; } },
+    ErrnoError: class extends Error { constructor(c) { super('E' + c); this.name = 'ErrnoError'; this.errno = c; } },
     writeFile(path, bytes) { nodes[path] = { usedBytes: bytes.byteLength, contents: bytes, stream_ops: {} }; },
     lookupPath(path) { return { node: nodes[path] }; },
 };
 
 (async () => {
+    // Part A: Title/selector stay (>10s after _mvLoaderRemoved) MUST NOT evict bootBytes!
     const bootAb = pckRef.slice().buffer;
     mount('index.pck', 'index.pck', bootAb);
-    // Let async 4-byte Range probe resolve
+    await new Promise(r => setImmediate(r));
+    fakeNow += 15000;
+    const stTitle = window._mvPagedPckStats();
+    assert.equal(stTitle.islandReady, false);
+    assert.equal(stTitle.rangeReady, false);
+    assert.equal(stTitle.bootAlive, true);
+    assert.equal(intervalCb, null);
+
+    // mmap must fail cleanly with ENODEV (19) instead of touching node.contents === null
+    assert.throws(() => nodes['index.pck'].stream_ops.mmap(), (err) => err.name === 'ErrnoError' && err.errno === 19);
+
+    // Enter island -> fires _mvOnIslandReady -> 4-byte Range probe resolves
+    window._mvIslandReady = true;
+    window._mvOnIslandReady();
     await new Promise(r => setImmediate(r));
     await new Promise(r => setImmediate(r));
     const st0 = window._mvPagedPckStats();
+    assert.equal(st0.islandReady, true);
     assert.equal(st0.rangeReady, true);
     assert.equal(st0.bootAlive, true);
     assert.equal(st0.missCount, 0);
@@ -1709,18 +1759,61 @@ const FS = {
     assert.deepEqual([...hdrOut], [...pckRef.subarray(0, 16)]);
     assert.equal(rangeReqCount, 0);
 
-    // Non-header read after eviction refills via HTTP 206 Range and returns identical bytes
+    // XHR NetworkError -> must catch DOMException/Error, retry once, and throw FS.ErrnoError(5)
+    xhrMode = 'network_error';
+    const beforeNet = rangeReqCount;
+    assert.throws(
+        () => nodes['index.pck'].stream_ops.read(null, new Uint8Array(64), 0, 64, 130000),
+        (err) => err.name === 'ErrnoError' && err.errno === 5
+    );
+    assert.equal(rangeReqCount - beforeNet, 2);
+
+    // Truncated HTTP 200 -> must reject with FS.ErrnoError(5), zero silent zero-fill
+    xhrMode = 'truncated_200';
+    assert.throws(
+        () => nodes['index.pck'].stream_ops.read(null, new Uint8Array(64), 0, 64, 130000),
+        (err) => err.name === 'ErrnoError' && err.errno === 5
+    );
+
+    // Mismatched Content-Range -> must reject with FS.ErrnoError(5)
+    xhrMode = 'bad_content_range';
+    assert.throws(
+        () => nodes['index.pck'].stream_ops.read(null, new Uint8Array(64), 0, 64, 130000),
+        (err) => err.name === 'ErrnoError' && err.errno === 5
+    );
+
+    // Short 206 body -> must reject with FS.ErrnoError(5)
+    xhrMode = 'short_206';
+    assert.throws(
+        () => nodes['index.pck'].stream_ops.read(null, new Uint8Array(64), 0, 64, 130000),
+        (err) => err.name === 'ErrnoError' && err.errno === 5
+    );
+
+    // Transient failure once -> retries once and returns exact bytes
+    xhrMode = 'flaky_once';
     const out2 = new Uint8Array(128);
     const n2 = nodes['index.pck'].stream_ops.read(null, out2, 0, 128, 130000);
     assert.equal(n2, 128);
     assert.deepEqual([...out2], [...pckRef.subarray(130000, 130128)]);
-    assert.equal(rangeReqCount, 1);
     assert.equal(window._mvPagedPckStats().missCount, 1);
 
     // Idle > 4000ms clears LRU pages too
     fakeNow += 4200;
     intervalCb();
     assert.equal(window._mvPagedPckStats().lruPages, 0);
+
+    // Part B: Non-206 Range probe MUST cancel response body and keep bootBytes alive!
+    probeStatus = 200;
+    probeBodyCancelled = false;
+    intervalCb = null;
+    window._mvIslandReady = true;
+    const bootAb2 = pckRef.slice().buffer;
+    mount('index.pck', 'index.pck', bootAb2);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(probeBodyCancelled, true);
+    assert.equal(window._mvPagedPckStats().rangeReady, false);
+    assert.equal(window._mvPagedPckStats().bootAlive, true);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         subprocess.run(["node", "-e", script], check=True, timeout=10)

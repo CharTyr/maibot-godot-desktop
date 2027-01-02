@@ -436,7 +436,7 @@ index 1346d81..9cfa14f 100644
  
      if env["brotli"]:
 diff --git a/modules/gdscript/gdscript.cpp b/modules/gdscript/gdscript.cpp
-index f9f9567..75b73b5 100644
+index f9f9567..b554998 100644
 --- a/modules/gdscript/gdscript.cpp
 +++ b/modules/gdscript/gdscript.cpp
 @@ -788,7 +788,9 @@ Error GDScript::reload(bool p_keep_state) {
@@ -450,7 +450,7 @@ index f9f9567..75b73b5 100644
  					} else {
  						source_hash = source.hash();
  					}
-@@ -809,75 +811,155 @@ Error GDScript::reload(bool p_keep_state) {
+@@ -809,75 +811,194 @@ Error GDScript::reload(bool p_keep_state) {
  #endif
  
  	valid = false;
@@ -475,17 +475,56 @@ index f9f9567..75b73b5 100644
 +		struct ReloadParserGuard {
 +			String key;
 +			Ref<GDScriptParserRef> ref;
++			bool tracked = false;
++			ReloadParserGuard() {
++				if (GDScriptCache::singleton != nullptr) {
++					MutexLock lock(GDScriptCache::singleton->mutex);
++					GDScriptCache::singleton->active_reloads++;
++					tracked = true;
++				}
++			}
 +			~ReloadParserGuard() {
-+				if (ref.is_valid()) {
-+					if (!key.is_empty() && GDScriptCache::singleton != nullptr) {
-+						MutexLock lock(GDScriptCache::singleton->mutex);
-+						if (GDScriptCache::singleton->parser_map.has(key) && GDScriptCache::singleton->parser_map[key] == ref.ptr()) {
-+							GDScriptCache::singleton->parser_map.erase(key);
-+						}
-+						GDScriptCache::singleton->parser_inverse_dependencies.erase(key);
++				Vector<Ref<GDScriptParserRef>> to_clear;
++				if (GDScriptCache::singleton != nullptr) {
++					MutexLock lock(GDScriptCache::singleton->mutex);
++					if (tracked) {
++						GDScriptCache::singleton->active_reloads--;
 +					}
++					if (ref.is_valid() && !key.is_empty() && GDScriptCache::singleton->parser_map.has(key) && GDScriptCache::singleton->parser_map[key] == ref.ptr()) {
++						GDScriptCache::remove_parser(key);
++					}
++					if (GDScriptCache::singleton->active_reloads == 0) {
++						for (const KeyValue<String, Vector<ObjectID>> &KV : GDScriptCache::singleton->abandoned_parser_map) {
++							for (ObjectID parser_ref_id : KV.value) {
++								Ref<GDScriptParserRef> parser_ref = { ObjectDB::get_instance(parser_ref_id) };
++								if (parser_ref.is_valid()) {
++									to_clear.push_back(parser_ref);
++								}
++							}
++						}
++						GDScriptCache::singleton->abandoned_parser_map.clear();
++						if (ref.is_valid()) {
++							ref->abandoned = true;
++							to_clear.push_back(ref);
++						}
++					} else if (ref.is_valid() && ref->get_reference_count() == 1) {
++						if (!key.is_empty()) {
++							if (HashMap<String, Vector<ObjectID>>::Iterator E = GDScriptCache::singleton->abandoned_parser_map.find(key)) {
++								E->value.erase(ref->get_instance_id());
++								if (E->value.is_empty()) {
++									GDScriptCache::singleton->abandoned_parser_map.erase(key);
++								}
++							}
++						}
++						ref->abandoned = true;
++						to_clear.push_back(ref);
++					}
++				} else if (ref.is_valid() && ref->get_reference_count() == 1) {
 +					ref->abandoned = true;
-+					ref->clear();
++					to_clear.push_back(ref);
++				}
++				for (Ref<GDScriptParserRef> &pr : to_clear) {
++					pr->clear();
 +				}
 +			}
 +		} reload_guard;
@@ -658,7 +697,7 @@ index f9f9567..75b73b5 100644
  
  	if (can_run) {
  		err = _static_init();
-@@ -1164,6 +1246,7 @@ Error GDScript::load_source_code(const String &p_path) {
+@@ -1164,6 +1285,7 @@ Error GDScript::load_source_code(const String &p_path) {
  
  void GDScript::set_binary_tokens_source(const Vector<uint8_t> &p_binary_tokens) {
  	binary_tokens = p_binary_tokens;
@@ -666,7 +705,7 @@ index f9f9567..75b73b5 100644
  }
  
  const Vector<uint8_t> &GDScript::get_binary_tokens_source() const {
-@@ -2247,8 +2330,8 @@ void GDScriptLanguage::finish() {
+@@ -2247,8 +2369,8 @@ void GDScriptLanguage::finish() {
  		if (scr.is_valid()) {
  			for (KeyValue<StringName, GDScriptFunction *> &E : scr->member_functions) {
  				GDScriptFunction *func = E.value;
@@ -1116,8 +1155,20 @@ index efa4ff3..d44707f 100644
  	if (p_update_from_disk) {
  		if (remapped_path.has_extension("gdc")) {
  			Vector<uint8_t> buffer = get_binary_tokens(remapped_path);
+diff --git a/modules/gdscript/gdscript_cache.h b/modules/gdscript/gdscript_cache.h
+index 7a96442..f11e000 100644
+--- a/modules/gdscript/gdscript_cache.h
++++ b/modules/gdscript/gdscript_cache.h
+@@ -100,6 +100,7 @@ class GDScriptCache {
+ 	static GDScriptCache *singleton;
+ 
+ 	bool cleared = false;
++	int active_reloads = 0;
+ 
+ public:
+ 	static const int BINARY_MUTEX_TAG = 2;
 diff --git a/modules/gdscript/gdscript_compiler.cpp b/modules/gdscript/gdscript_compiler.cpp
-index 563d1ac..73f525b 100644
+index 563d1ac..b6445f8 100644
 --- a/modules/gdscript/gdscript_compiler.cpp
 +++ b/modules/gdscript/gdscript_compiler.cpp
 @@ -2319,16 +2319,28 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
@@ -1177,7 +1228,7 @@ index 563d1ac..73f525b 100644
  	}
  
  	// Parse initializer if applies.
-@@ -2511,14 +2531,28 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
+@@ -2511,14 +2531,26 @@ GDScriptFunction *GDScriptCompiler::_parse_function(Error &r_error, GDScript *p_
  
  	if (p_func) {
  		gd_function->return_type = _gdtype_from_datatype(p_func->get_datatype(), p_script);
@@ -1193,11 +1244,9 @@ index 563d1ac..73f525b 100644
 +#if defined(WEB_ENABLED) && !defined(DEBUG_ENABLED)
 +	gd_function->_method_flags = method_flags;
 +	if (p_func && !p_func->default_arg_values.is_empty()) {
-+		if (!p_func->default_arg_values.is_empty()) {
-+			gd_function->_default_arg_values.resize(p_func->default_arg_values.size());
-+			for (int i = 0; i < p_func->default_arg_values.size(); i++) {
-+				gd_function->_default_arg_values[i] = p_func->default_arg_values[i];
-+			}
++		gd_function->_default_arg_values.resize(p_func->default_arg_values.size());
++		for (int i = 0; i < p_func->default_arg_values.size(); i++) {
++			gd_function->_default_arg_values[i] = p_func->default_arg_values[i];
 +		}
 +	}
 +#else
@@ -1206,7 +1255,7 @@ index 563d1ac..73f525b 100644
  
  	if (!is_implicit_initializer && !is_implicit_ready && !p_for_lambda) {
  		p_script->member_functions[func_name] = gd_function;
-@@ -3011,9 +3045,30 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
+@@ -3011,9 +3043,30 @@ Error GDScriptCompiler::_compile_class(GDScript *p_script, const GDScriptParser:
  	for (int i = 0; i < p_class->members.size(); i++) {
  		const GDScriptParser::ClassNode::Member &member = p_class->members[i];
  		if (member.type == member.FUNCTION) {
@@ -1238,7 +1287,7 @@ index 563d1ac..73f525b 100644
  			if (err) {
  				return err;
  			}
-@@ -3184,7 +3239,7 @@ GDScriptCompiler::FunctionLambdaInfo GDScriptCompiler::_get_function_replacement
+@@ -3184,7 +3237,7 @@ GDScriptCompiler::FunctionLambdaInfo GDScriptCompiler::_get_function_replacement
  Vector<GDScriptCompiler::FunctionLambdaInfo> GDScriptCompiler::_get_function_lambda_replacement_info(GDScriptFunction *p_func, int p_depth, GDScriptFunction *p_parent_func) {
  	Vector<FunctionLambdaInfo> result;
  	// Only scrape the lambdas inside p_func.
@@ -1247,7 +1296,7 @@ index 563d1ac..73f525b 100644
  		result.push_back(_get_function_replacement_info(p_func->lambdas[i], i, p_depth + 1, p_func));
  	}
  	return result;
-@@ -3279,11 +3334,13 @@ void GDScriptCompiler::_get_function_ptr_replacements(HashMap<GDScriptFunction *
+@@ -3279,11 +3332,13 @@ void GDScriptCompiler::_get_function_ptr_replacements(HashMap<GDScriptFunction *
  	}
  }
  
@@ -1262,7 +1311,7 @@ index 563d1ac..73f525b 100644
  	main_script = p_script;
  	const GDScriptParser::ClassNode *root = parser->get_tree();
  
-@@ -3302,9 +3359,19 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
+@@ -3302,9 +3357,19 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
  	}
  
  	err = _compile_class(main_script, root, p_keep_state);
@@ -1282,7 +1331,7 @@ index 563d1ac..73f525b 100644
  
  	ScriptLambdaInfo new_lambda_info = _get_script_lambda_replacement_info(p_script);
  
-@@ -3316,9 +3383,11 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
+@@ -3316,9 +3381,11 @@ Error GDScriptCompiler::compile(const GDScriptParser *p_parser, GDScript *p_scri
  		GDScriptCache::add_static_script(p_script);
  	}
  

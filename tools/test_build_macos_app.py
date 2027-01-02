@@ -58,7 +58,7 @@ class TestBuildMacOSApp(unittest.TestCase):
             )
             self.assertIn('platform="macOS"', cfg)
             self.assertIn('include_filter="*.mid,*.fstep"', cfg)
-            self.assertIn('exclude_filter="tools/*"', cfg)
+            self.assertIn('exclude_filter="tools/*,assets/fonts/fusion-pixel-12px-zh_hans.ttf"', cfg)
             self.assertIn('binary_format/architecture="universal"', cfg)
             self.assertIn(f'export_path="{bma._cfg_escape(str(app_path.resolve()))}"', cfg)
             self.assertIn(f'custom_template/release="{bma._cfg_escape(str(tpl_zip.resolve()))}"', cfg)
